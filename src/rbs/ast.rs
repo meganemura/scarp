@@ -1,0 +1,380 @@
+//! The syntax tree of an RBS file, as the rbs gem 4.2 parser builds it.
+//! It holds what was written and where; names are not resolved here.
+
+/// Byte offsets into the source. Lines and columns come from `LineIndex`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub struct Loc {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeName {
+    pub absolute: bool,
+    pub path: Vec<String>,
+    pub name: String,
+}
+
+impl TypeName {
+    pub fn to_s(&self) -> String {
+        let mut s = String::new();
+        if self.absolute {
+            s.push_str("::");
+        }
+        for p in &self.path {
+            s.push_str(p);
+            s.push_str("::");
+        }
+        s.push_str(&self.name);
+        s
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Literal {
+    Integer(String),
+    String(String),
+    Symbol(String),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Type {
+    pub kind: TypeKind,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TypeKind {
+    Bool,
+    Bot,
+    Class,
+    Instance,
+    Nil,
+    SelfType,
+    Top,
+    Void,
+    Any { todo: bool },
+    Literal(Literal),
+    Variable(String),
+    ClassInstance { name: TypeName, args: Vec<Type> },
+    Interface { name: TypeName, args: Vec<Type> },
+    Alias { name: TypeName, args: Vec<Type> },
+    ClassSingleton { name: TypeName, args: Vec<Type> },
+    Tuple(Vec<Type>),
+    Record(Vec<(Literal, RecordField)>),
+    Proc { func: Function, block: Option<Box<Block>>, self_type: Option<Box<Type>> },
+    Optional(Box<Type>),
+    Union(Vec<Type>),
+    Intersection(Vec<Type>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordField {
+    pub ty: Type,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Param {
+    pub ty: Type,
+    pub name: Option<String>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Params {
+    pub required: Vec<Param>,
+    pub optional: Vec<Param>,
+    pub rest: Option<Param>,
+    pub trailing: Vec<Param>,
+    pub required_keywords: Vec<(String, Param)>,
+    pub optional_keywords: Vec<(String, Param)>,
+    pub rest_keywords: Option<Param>,
+    pub forwarding: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Function {
+    Typed { params: Box<Params>, ret: Box<Type>, loc: Loc },
+    Untyped { ret: Box<Type>, loc: Loc },
+}
+
+impl Function {
+    pub fn return_type(&self) -> &Type {
+        match self {
+            Function::Typed { ret, .. } | Function::Untyped { ret, .. } => ret,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub func: Function,
+    pub required: bool,
+    pub self_type: Option<Type>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variance {
+    Invariant,
+    Covariant,
+    Contravariant,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
+    pub variance: Variance,
+    pub unchecked: bool,
+    pub upper_bound: Option<Type>,
+    pub lower_bound: Option<Type>,
+    pub default_type: Option<Type>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodType {
+    pub type_params: Vec<TypeParam>,
+    pub func: Function,
+    pub block: Option<Block>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annotation {
+    pub string: String,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comment {
+    pub string: String,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodKind {
+    Instance,
+    Singleton,
+    SingletonInstance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Unspecified,
+    Public,
+    Private,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overload {
+    pub annotations: Vec<Annotation>,
+    pub method_type: MethodType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttrKind {
+    Reader,
+    Writer,
+    Accessor,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IvarName {
+    Unspecified,
+    Empty,
+    Name(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixinKind {
+    Include,
+    Extend,
+    Prepend,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Member {
+    MethodDefinition {
+        name: String,
+        kind: MethodKind,
+        overloads: Vec<Overload>,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        overloading: bool,
+        visibility: Visibility,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    InstanceVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
+    ClassInstanceVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
+    ClassVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
+    Mixin {
+        kind: MixinKind,
+        name: TypeName,
+        args: Vec<Type>,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    Attribute {
+        attr: AttrKind,
+        name: String,
+        ty: Type,
+        ivar_name: IvarName,
+        kind: MethodKind,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        visibility: Visibility,
+        loc: Loc,
+    },
+    Public(Loc),
+    Private(Loc),
+    Alias {
+        new_name: String,
+        old_name: String,
+        kind: MethodKind,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    Decl(Box<Decl>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleSelf {
+    pub name: TypeName,
+    pub args: Vec<Type>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Super {
+    pub name: TypeName,
+    pub args: Vec<Type>,
+    pub loc: Loc,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Decl {
+    Class {
+        name: TypeName,
+        type_params: Vec<TypeParam>,
+        super_class: Option<Super>,
+        members: Vec<Member>,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    Module {
+        name: TypeName,
+        type_params: Vec<TypeParam>,
+        self_types: Vec<ModuleSelf>,
+        members: Vec<Member>,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    Interface {
+        name: TypeName,
+        type_params: Vec<TypeParam>,
+        members: Vec<Member>,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    TypeAlias {
+        name: TypeName,
+        type_params: Vec<TypeParam>,
+        ty: Type,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+        name_loc: Loc,
+    },
+    Constant { name: TypeName, ty: Type, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
+    Global { name: String, ty: Type, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
+    ClassAlias { new_name: TypeName, old_name: TypeName, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
+    ModuleAlias { new_name: TypeName, old_name: TypeName, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UseClause {
+    Single { type_name: TypeName, new_name: Option<String> },
+    Wildcard { namespace: (bool, Vec<String>) },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    pub uses: Vec<Vec<UseClause>>,
+    pub decls: Vec<Decl>,
+}
+
+impl Function {
+    /// Every type the function names directly: parameters, then the return.
+    pub fn types_mut(&mut self) -> Vec<&mut Type> {
+        match self {
+            Function::Untyped { ret, .. } => vec![ret.as_mut()],
+            Function::Typed { params, ret, .. } => {
+                let p = params.as_mut();
+                let mut v: Vec<&mut Type> = Vec::new();
+                v.extend(p.required.iter_mut().map(|p| &mut p.ty));
+                v.extend(p.optional.iter_mut().map(|p| &mut p.ty));
+                v.extend(p.rest.iter_mut().map(|p| &mut p.ty));
+                v.extend(p.trailing.iter_mut().map(|p| &mut p.ty));
+                v.extend(p.required_keywords.iter_mut().map(|(_, p)| &mut p.ty));
+                v.extend(p.optional_keywords.iter_mut().map(|(_, p)| &mut p.ty));
+                v.extend(p.rest_keywords.iter_mut().map(|p| &mut p.ty));
+                v.push(ret.as_mut());
+                v
+            }
+        }
+    }
+}
+
+impl Type {
+    /// The types directly inside this one, as `map_type` visits them in the gem.
+    pub fn children_mut(&mut self) -> Vec<&mut Type> {
+        match &mut self.kind {
+            TypeKind::ClassInstance { args, .. }
+            | TypeKind::Interface { args, .. }
+            | TypeKind::Alias { args, .. }
+            | TypeKind::ClassSingleton { args, .. }
+            | TypeKind::Tuple(args)
+            | TypeKind::Union(args)
+            | TypeKind::Intersection(args) => args.iter_mut().collect(),
+            TypeKind::Optional(t) => vec![t.as_mut()],
+            TypeKind::Record(fs) => fs.iter_mut().map(|(_, f)| &mut f.ty).collect(),
+            TypeKind::Proc { func, block, self_type } => {
+                let mut v = func.types_mut();
+                if let Some(b) = block {
+                    v.extend(b.func.types_mut());
+                    v.extend(b.self_type.iter_mut());
+                }
+                v.extend(self_type.iter_mut().map(|t| t.as_mut()));
+                v
+            }
+            _ => vec![],
+        }
+    }
+}
+
+/// `TypeParam.subst_var` of the gem: a bare class name that is one of `vars`
+/// becomes a type variable.
+pub fn subst_var(vars: &[String], t: &mut Type) {
+    if let TypeKind::ClassInstance { name, .. } = &t.kind {
+        if !name.absolute && name.path.is_empty() && vars.contains(&name.name) {
+            t.kind = TypeKind::Variable(name.name.clone());
+            return;
+        }
+    }
+    for c in t.children_mut() {
+        subst_var(vars, c);
+    }
+}
