@@ -19,6 +19,9 @@ use crate::types::{Block, FreeVar, MethodType, Params, Substitution, Ty, TypePar
 /// `MethodContext#forward_arg_type`: `true` for a method without a type,
 /// or the params and block `...` forwards.
 #[derive(Clone, Debug)]
+// A method context holds one of these, so the size difference costs nothing
+// worth a box.
+#[allow(clippy::large_enum_variant)]
 pub enum ForwardArgType {
     Untyped,
     Typed(Params, Option<Block>),

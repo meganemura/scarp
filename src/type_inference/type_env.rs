@@ -389,7 +389,7 @@ impl<'a> TypeEnv<'a> {
         let mut out = StructMap::new();
         for node in nodes {
             if let Some((call, _)) = self.pure_method_calls.get(node) {
-                out.insert(*node, (call.clone(), None));
+                out.insert(node, (call.clone(), None));
             }
         }
         out

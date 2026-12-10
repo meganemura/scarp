@@ -8,7 +8,7 @@
 use crate::annotation::collection::Collection;
 use crate::ruby::ast::{Node, Value};
 use crate::types::builtin::ARRAY;
-use crate::types::{Block, Factory, NameKind, Params, Proc, Ty};
+use crate::types::{Block, Factory, Params, Proc, Ty};
 
 use super::node_key;
 
@@ -384,7 +384,7 @@ fn expandable_params(params_type: &Params, factory: &Factory<'_>) -> Option<Ty> 
     let t = factory.deep_expand_alias(&t).unwrap_or(t);
     match &t {
         Ty::Tuple(_) => Some(t),
-        Ty::Name { kind, .. } if matches!(kind, NameKind::Instance | NameKind::Singleton | NameKind::Interface | NameKind::Alias) => {
+        Ty::Name { .. } => {
             ARRAY.instance_type_of(&t).cloned()
         }
         _ => None,

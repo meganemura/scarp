@@ -56,11 +56,14 @@ pub fn expand<'a>(mlhs: &'a Node, rhs_type: &Ty, optional: bool) -> Option<Assig
 /// Splits the targets around the splat: leading from the front and
 /// trailing from the back, each paired by `pair`, which advances its own
 /// side of the element list.
+/// Leading pairs, trailing pairs (last first), and the splat target.
+type Split<'a> = (Vec<(&'a Node, Ty)>, Vec<(&'a Node, Ty)>, Option<&'a Node>);
+
 fn split<'a>(
     mut lhss: Vec<&'a Node>,
     mut front: impl FnMut() -> Ty,
     mut back: impl FnMut() -> Ty,
-) -> Option<(Vec<(&'a Node, Ty)>, Vec<(&'a Node, Ty)>, Option<&'a Node>)> {
+) -> Option<Split<'a>> {
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
     while let Some(first) = lhss.first().copied() {

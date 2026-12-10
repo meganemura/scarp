@@ -24,6 +24,9 @@ use crate::types::Ty;
 /// each branch. `Logic::Env` holds type environments, which `crate::types`
 /// does not know about, so it lives here rather than in `Ty`.
 #[derive(Clone)]
+// An `Env` is rare beside plain types, but boxing it would make every
+// reader of a test unbox it; the size is the cheaper cost.
+#[allow(clippy::large_enum_variant)]
 pub enum NodeType<'a> {
     Plain(Ty),
     Env {

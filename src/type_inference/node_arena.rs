@@ -13,6 +13,9 @@ use crate::ruby::ast::Node;
 
 #[derive(Default)]
 pub struct NodeArena {
+    // Each node is boxed on its own: a `Vec<Node>` moves its nodes when it
+    // grows, which would leave the references `alloc` handed out dangling.
+    #[allow(clippy::vec_box)]
     nodes: RefCell<Vec<Box<Node>>>,
 }
 
