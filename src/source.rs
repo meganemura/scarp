@@ -14,7 +14,10 @@ impl LineIndex {
                 line_starts.push(i + 1);
             }
         }
-        LineIndex { line_starts, text: text.to_string() }
+        LineIndex {
+            line_starts,
+            text: text.to_string(),
+        }
     }
 
     /// 1-based line and 0-based character column of a byte offset.

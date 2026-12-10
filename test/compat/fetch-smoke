@@ -1,0 +1,11 @@
+#!/bin/sh
+# Clones Steep at the tag scarp follows into tmp/steep, for its smoke projects.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+dest="$root/tmp/steep"
+if [ -d "$dest/smoke" ]; then
+  echo "$dest already exists"
+  exit 0
+fi
+git clone --quiet --depth 1 --branch v2.1.0 https://github.com/soutaro/steep.git "$dest"
+echo "cloned Steep v2.1.0 into $dest"

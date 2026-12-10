@@ -1,0 +1,93 @@
+//! A diagnostic as `steep check` reports it, and how a target's configuration decides whether a
+//! Ruby diagnostic is reported and at which severity.
+
+pub mod presets;
+
+/// LSP severities, in LSP order: a smaller number is more severe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    Error = 1,
+    Warning = 2,
+    Information = 3,
+    Hint = 4,
+}
+
+impl Level {
+    /// The name Steep writes in `--save-expectations` YAML.
+    pub fn expectation_name(self) -> &'static str {
+        match self {
+            Level::Error => "ERROR",
+            Level::Warning => "WARNING",
+            Level::Information => "INFORMATION",
+            Level::Hint => "HINT",
+        }
+    }
+
+    pub fn from_symbol(name: &str) -> Option<Level> {
+        match name {
+            "error" => Some(Level::Error),
+            "warning" => Some(Level::Warning),
+            "information" => Some(Level::Information),
+            "hint" => Some(Level::Hint),
+            _ => None,
+        }
+    }
+}
+
+/// A position as LSP counts it: zero-based line, and character in UTF-16 code units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Position {
+    pub line: usize,
+    pub character: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Diagnostic {
+    pub start: Position,
+    pub end: Position,
+    pub severity: Level,
+    pub message: String,
+    /// `Ruby::NoMethod`, `RBS::DuplicatedMethodDefinition`, and so on.
+    pub code: String,
+}
+
+/// The Ruby diagnostics configuration of a target: a severity, or none to hide it, per
+/// diagnostic name (`NoMethod`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RubyConfig {
+    levels: Vec<(&'static str, Option<Level>)>,
+}
+
+impl RubyConfig {
+    pub fn preset(name: &str) -> Option<RubyConfig> {
+        let column = presets::PRESETS.iter().position(|p| *p == name)?;
+        Some(RubyConfig {
+            levels: presets::TABLE
+                .iter()
+                .map(|(n, row)| (*n, row[column]))
+                .collect(),
+        })
+    }
+
+    pub fn default_preset() -> RubyConfig {
+        RubyConfig::preset("default").expect("the default preset exists")
+    }
+
+    /// Sets one diagnostic's severity; false when no Ruby diagnostic has that name.
+    pub fn set(&mut self, name: &str, level: Option<Level>) -> bool {
+        match self.levels.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => {
+                slot.1 = level;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn level(&self, name: &str) -> Option<Level> {
+        self.levels
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, l)| *l)
+    }
+}

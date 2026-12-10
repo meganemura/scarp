@@ -54,16 +54,34 @@ pub enum TypeKind {
     SelfType,
     Top,
     Void,
-    Any { todo: bool },
+    Any {
+        todo: bool,
+    },
     Literal(Literal),
     Variable(String),
-    ClassInstance { name: TypeName, args: Vec<Type> },
-    Interface { name: TypeName, args: Vec<Type> },
-    Alias { name: TypeName, args: Vec<Type> },
-    ClassSingleton { name: TypeName, args: Vec<Type> },
+    ClassInstance {
+        name: TypeName,
+        args: Vec<Type>,
+    },
+    Interface {
+        name: TypeName,
+        args: Vec<Type>,
+    },
+    Alias {
+        name: TypeName,
+        args: Vec<Type>,
+    },
+    ClassSingleton {
+        name: TypeName,
+        args: Vec<Type>,
+    },
     Tuple(Vec<Type>),
     Record(Vec<(Literal, RecordField)>),
-    Proc { func: Function, block: Option<Box<Block>>, self_type: Option<Box<Type>> },
+    Proc {
+        func: Function,
+        block: Option<Box<Block>>,
+        self_type: Option<Box<Type>>,
+    },
     Optional(Box<Type>),
     Union(Vec<Type>),
     Intersection(Vec<Type>),
@@ -96,8 +114,15 @@ pub struct Params {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Function {
-    Typed { params: Box<Params>, ret: Box<Type>, loc: Loc },
-    Untyped { ret: Box<Type>, loc: Loc },
+    Typed {
+        params: Box<Params>,
+        ret: Box<Type>,
+        loc: Loc,
+    },
+    Untyped {
+        ret: Box<Type>,
+        loc: Loc,
+    },
 }
 
 impl Function {
@@ -208,9 +233,24 @@ pub enum Member {
         loc: Loc,
         name_loc: Loc,
     },
-    InstanceVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
-    ClassInstanceVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
-    ClassVariable { name: String, ty: Type, comment: Option<Comment>, loc: Loc },
+    InstanceVariable {
+        name: String,
+        ty: Type,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    ClassInstanceVariable {
+        name: String,
+        ty: Type,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    ClassVariable {
+        name: String,
+        ty: Type,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
     Mixin {
         kind: MixinKind,
         name: TypeName,
@@ -298,16 +338,45 @@ pub enum Decl {
         loc: Loc,
         name_loc: Loc,
     },
-    Constant { name: TypeName, ty: Type, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
-    Global { name: String, ty: Type, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
-    ClassAlias { new_name: TypeName, old_name: TypeName, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
-    ModuleAlias { new_name: TypeName, old_name: TypeName, annotations: Vec<Annotation>, comment: Option<Comment>, loc: Loc },
+    Constant {
+        name: TypeName,
+        ty: Type,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    Global {
+        name: String,
+        ty: Type,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    ClassAlias {
+        new_name: TypeName,
+        old_name: TypeName,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
+    ModuleAlias {
+        new_name: TypeName,
+        old_name: TypeName,
+        annotations: Vec<Annotation>,
+        comment: Option<Comment>,
+        loc: Loc,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum UseClause {
-    Single { type_name: TypeName, new_name: Option<String> },
-    Wildcard { namespace: (bool, Vec<String>) },
+    Single {
+        type_name: TypeName,
+        new_name: Option<String>,
+    },
+    Wildcard {
+        namespace: (bool, Vec<String>),
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -351,7 +420,11 @@ impl Type {
             | TypeKind::Intersection(args) => args.iter_mut().collect(),
             TypeKind::Optional(t) => vec![t.as_mut()],
             TypeKind::Record(fs) => fs.iter_mut().map(|(_, f)| &mut f.ty).collect(),
-            TypeKind::Proc { func, block, self_type } => {
+            TypeKind::Proc {
+                func,
+                block,
+                self_type,
+            } => {
                 let mut v = func.types_mut();
                 if let Some(b) = block {
                     v.extend(b.func.types_mut());

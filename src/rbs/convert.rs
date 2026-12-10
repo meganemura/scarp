@@ -4,8 +4,8 @@
 //! a parse error comes with the token it stopped at, and an attribute's
 //! instance variable name is read back from the source.
 
-use super::ast::*;
 use super::ast::subst_var;
+use super::ast::*;
 use ruby_rbs::node::{self as n, Node};
 use ruby_rbs_sys::bindings as sys;
 
@@ -18,7 +18,10 @@ pub struct ParseError {
 }
 
 fn loc(r: n::RBSLocationRange) -> Loc {
-    Loc { start: r.start() as usize, end: r.end() as usize }
+    Loc {
+        start: r.start() as usize,
+        end: r.end() as usize,
+    }
 }
 
 struct Conv<'s> {
@@ -39,21 +42,31 @@ fn type_name(t: n::TypeNameNode) -> TypeName {
             _ => unreachable!("a namespace path holds symbols"),
         })
         .collect();
-    TypeName { absolute: ns.absolute(), path, name: sym(t.name()) }
+    TypeName {
+        absolute: ns.absolute(),
+        path,
+        name: sym(t.name()),
+    }
 }
 
 impl<'s> Conv<'s> {
     fn annotations(&self, l: n::NodeList) -> Vec<Annotation> {
         l.iter()
             .map(|a| match a {
-                Node::Annotation(a) => Annotation { string: a.string().as_str().to_string(), loc: loc(a.location()) },
+                Node::Annotation(a) => Annotation {
+                    string: a.string().as_str().to_string(),
+                    loc: loc(a.location()),
+                },
                 _ => unreachable!(),
             })
             .collect()
     }
 
     fn comment(&self, c: Option<n::CommentNode>) -> Option<Comment> {
-        c.map(|c| Comment { string: c.string().as_str().to_string(), loc: loc(c.location()) })
+        c.map(|c| Comment {
+            string: c.string().as_str().to_string(),
+            loc: loc(c.location()),
+        })
     }
 
     fn types(&self, l: n::NodeList) -> Vec<Type> {
@@ -72,7 +85,11 @@ impl<'s> Conv<'s> {
 
     fn param(&self, node: Node) -> Param {
         match node {
-            Node::FunctionParam(p) => Param { ty: self.ty(p.type_()), name: p.name().map(sym), loc: loc(p.location()) },
+            Node::FunctionParam(p) => Param {
+                ty: self.ty(p.type_()),
+                name: p.name().map(sym),
+                loc: loc(p.location()),
+            },
             _ => unreachable!(),
         }
     }
@@ -93,10 +110,22 @@ impl<'s> Conv<'s> {
         match node {
             Node::FunctionType(f) => Function::Typed {
                 params: Box::new(Params {
-                    required: f.required_positionals().iter().map(|p| self.param(p)).collect(),
-                    optional: f.optional_positionals().iter().map(|p| self.param(p)).collect(),
+                    required: f
+                        .required_positionals()
+                        .iter()
+                        .map(|p| self.param(p))
+                        .collect(),
+                    optional: f
+                        .optional_positionals()
+                        .iter()
+                        .map(|p| self.param(p))
+                        .collect(),
                     rest: f.rest_positionals().map(|p| self.param(p)),
-                    trailing: f.trailing_positionals().iter().map(|p| self.param(p)).collect(),
+                    trailing: f
+                        .trailing_positionals()
+                        .iter()
+                        .map(|p| self.param(p))
+                        .collect(),
                     required_keywords: self.keywords(f.required_keywords()),
                     optional_keywords: self.keywords(f.optional_keywords()),
                     rest_keywords: f.rest_keywords().map(|p| self.param(p)),
@@ -105,13 +134,21 @@ impl<'s> Conv<'s> {
                 ret: Box::new(self.ty(f.return_type())),
                 loc: loc(f.location()),
             },
-            Node::UntypedFunctionType(f) => Function::Untyped { ret: Box::new(self.ty(f.return_type())), loc: loc(f.location()) },
+            Node::UntypedFunctionType(f) => Function::Untyped {
+                ret: Box::new(self.ty(f.return_type())),
+                loc: loc(f.location()),
+            },
             _ => unreachable!("not a function"),
         }
     }
 
     fn block(&self, b: n::BlockTypeNode) -> Block {
-        Block { func: self.function(b.type_()), required: b.required(), self_type: b.self_type().map(|t| self.ty(t)), loc: loc(b.location()) }
+        Block {
+            func: self.function(b.type_()),
+            required: b.required(),
+            self_type: b.self_type().map(|t| self.ty(t)),
+            loc: loc(b.location()),
+        }
     }
 
     fn ty(&self, node: Node) -> Type {
@@ -127,21 +164,53 @@ impl<'s> Conv<'s> {
             Node::AnyType(t) => (TypeKind::Any { todo: t.todo() }, t.location()),
             Node::LiteralType(t) => (TypeKind::Literal(self.literal(t.literal())), t.location()),
             Node::VariableType(t) => (TypeKind::Variable(sym(t.name())), t.location()),
-            Node::ClassInstanceType(t) => (TypeKind::ClassInstance { name: type_name(t.name()), args: self.types(t.args()) }, t.location()),
-            Node::InterfaceType(t) => (TypeKind::Interface { name: type_name(t.name()), args: self.types(t.args()) }, t.location()),
-            Node::AliasType(t) => (TypeKind::Alias { name: type_name(t.name()), args: self.types(t.args()) }, t.location()),
-            Node::ClassSingletonType(t) => (TypeKind::ClassSingleton { name: type_name(t.name()), args: self.types(t.args()) }, t.location()),
+            Node::ClassInstanceType(t) => (
+                TypeKind::ClassInstance {
+                    name: type_name(t.name()),
+                    args: self.types(t.args()),
+                },
+                t.location(),
+            ),
+            Node::InterfaceType(t) => (
+                TypeKind::Interface {
+                    name: type_name(t.name()),
+                    args: self.types(t.args()),
+                },
+                t.location(),
+            ),
+            Node::AliasType(t) => (
+                TypeKind::Alias {
+                    name: type_name(t.name()),
+                    args: self.types(t.args()),
+                },
+                t.location(),
+            ),
+            Node::ClassSingletonType(t) => (
+                TypeKind::ClassSingleton {
+                    name: type_name(t.name()),
+                    args: self.types(t.args()),
+                },
+                t.location(),
+            ),
             Node::TupleType(t) => (TypeKind::Tuple(self.types(t.types())), t.location()),
             Node::UnionType(t) => (TypeKind::Union(self.types(t.types())), t.location()),
-            Node::IntersectionType(t) => (TypeKind::Intersection(self.types(t.types())), t.location()),
-            Node::OptionalType(t) => (TypeKind::Optional(Box::new(self.ty(t.type_()))), t.location()),
+            Node::IntersectionType(t) => {
+                (TypeKind::Intersection(self.types(t.types())), t.location())
+            }
+            Node::OptionalType(t) => (
+                TypeKind::Optional(Box::new(self.ty(t.type_()))),
+                t.location(),
+            ),
             Node::RecordType(t) => {
                 let fields = t
                     .all_fields()
                     .iter()
                     .map(|(k, v)| {
                         let f = match v {
-                            Node::RecordFieldType(f) => RecordField { ty: self.ty(f.type_()), required: f.required() },
+                            Node::RecordFieldType(f) => RecordField {
+                                ty: self.ty(f.type_()),
+                                required: f.required(),
+                            },
                             _ => unreachable!(),
                         };
                         (self.literal(k), f)
@@ -170,7 +239,10 @@ impl<'s> Conv<'s> {
         let mut params = self.type_params0(l);
         let vars: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
         for p in params.iter_mut() {
-            for t in [&mut p.upper_bound, &mut p.lower_bound, &mut p.default_type].into_iter().flatten() {
+            for t in [&mut p.upper_bound, &mut p.lower_bound, &mut p.default_type]
+                .into_iter()
+                .flatten()
+            {
                 subst_var(&vars, t);
             }
         }
@@ -238,8 +310,25 @@ impl<'s> Conv<'s> {
         }
     }
 
-    fn mixin(&self, kind: MixinKind, name: n::TypeNameNode, args: n::NodeList, anns: n::NodeList, c: Option<n::CommentNode>, l: Loc, name_loc: Loc) -> Member {
-        Member::Mixin { kind, name: type_name(name), args: self.types(args), annotations: self.annotations(anns), comment: self.comment(c), loc: l, name_loc }
+    fn mixin(
+        &self,
+        kind: MixinKind,
+        name: n::TypeNameNode,
+        args: n::NodeList,
+        anns: n::NodeList,
+        c: Option<n::CommentNode>,
+        l: Loc,
+        name_loc: Loc,
+    ) -> Member {
+        Member::Mixin {
+            kind,
+            name: type_name(name),
+            args: self.types(args),
+            annotations: self.annotations(anns),
+            comment: self.comment(c),
+            loc: l,
+            name_loc,
+        }
     }
 
     fn member(&self, node: Node) -> Member {
@@ -255,7 +344,10 @@ impl<'s> Conv<'s> {
                     .overloads()
                     .iter()
                     .map(|o| match o {
-                        Node::MethodDefinitionOverload(o) => Overload { annotations: self.annotations(o.annotations()), method_type: self.method_type(o.method_type()) },
+                        Node::MethodDefinitionOverload(o) => Overload {
+                            annotations: self.annotations(o.annotations()),
+                            method_type: self.method_type(o.method_type()),
+                        },
                         _ => unreachable!(),
                     })
                     .collect(),
@@ -270,12 +362,51 @@ impl<'s> Conv<'s> {
                 loc: loc(m.location()),
                 name_loc: loc(m.name_location()),
             },
-            Node::InstanceVariable(v) => Member::InstanceVariable { name: sym(v.name()), ty: self.ty(v.type_()), comment: self.comment(v.comment()), loc: loc(v.location()) },
-            Node::ClassInstanceVariable(v) => Member::ClassInstanceVariable { name: sym(v.name()), ty: self.ty(v.type_()), comment: self.comment(v.comment()), loc: loc(v.location()) },
-            Node::ClassVariable(v) => Member::ClassVariable { name: sym(v.name()), ty: self.ty(v.type_()), comment: self.comment(v.comment()), loc: loc(v.location()) },
-            Node::Include(m) => self.mixin(MixinKind::Include, m.name(), m.args(), m.annotations(), m.comment(), loc(m.location()), loc(m.name_location())),
-            Node::Extend(m) => self.mixin(MixinKind::Extend, m.name(), m.args(), m.annotations(), m.comment(), loc(m.location()), loc(m.name_location())),
-            Node::Prepend(m) => self.mixin(MixinKind::Prepend, m.name(), m.args(), m.annotations(), m.comment(), loc(m.location()), loc(m.name_location())),
+            Node::InstanceVariable(v) => Member::InstanceVariable {
+                name: sym(v.name()),
+                ty: self.ty(v.type_()),
+                comment: self.comment(v.comment()),
+                loc: loc(v.location()),
+            },
+            Node::ClassInstanceVariable(v) => Member::ClassInstanceVariable {
+                name: sym(v.name()),
+                ty: self.ty(v.type_()),
+                comment: self.comment(v.comment()),
+                loc: loc(v.location()),
+            },
+            Node::ClassVariable(v) => Member::ClassVariable {
+                name: sym(v.name()),
+                ty: self.ty(v.type_()),
+                comment: self.comment(v.comment()),
+                loc: loc(v.location()),
+            },
+            Node::Include(m) => self.mixin(
+                MixinKind::Include,
+                m.name(),
+                m.args(),
+                m.annotations(),
+                m.comment(),
+                loc(m.location()),
+                loc(m.name_location()),
+            ),
+            Node::Extend(m) => self.mixin(
+                MixinKind::Extend,
+                m.name(),
+                m.args(),
+                m.annotations(),
+                m.comment(),
+                loc(m.location()),
+                loc(m.name_location()),
+            ),
+            Node::Prepend(m) => self.mixin(
+                MixinKind::Prepend,
+                m.name(),
+                m.args(),
+                m.annotations(),
+                m.comment(),
+                loc(m.location()),
+                loc(m.name_location()),
+            ),
             Node::AttrReader(a) => Member::Attribute {
                 attr: AttrKind::Reader,
                 name: sym(a.name()),
@@ -335,7 +466,11 @@ impl<'s> Conv<'s> {
             Node::Class(c) => Decl::Class {
                 name: type_name(c.name()),
                 type_params: self.type_params(c.type_params()),
-                super_class: c.super_class().map(|s| Super { name: type_name(s.name()), args: self.types(s.args()), loc: loc(s.location()) }),
+                super_class: c.super_class().map(|s| Super {
+                    name: type_name(s.name()),
+                    args: self.types(s.args()),
+                    loc: loc(s.location()),
+                }),
                 members: self.members(c.members()),
                 annotations: self.annotations(c.annotations()),
                 comment: self.comment(c.comment()),
@@ -349,7 +484,11 @@ impl<'s> Conv<'s> {
                     .self_types()
                     .iter()
                     .map(|s| match s {
-                        Node::ModuleSelf(s) => ModuleSelf { name: type_name(s.name()), args: self.types(s.args()), loc: loc(s.location()) },
+                        Node::ModuleSelf(s) => ModuleSelf {
+                            name: type_name(s.name()),
+                            args: self.types(s.args()),
+                            loc: loc(s.location()),
+                        },
                         _ => unreachable!(),
                     })
                     .collect(),
@@ -377,10 +516,34 @@ impl<'s> Conv<'s> {
                 loc: loc(t.location()),
                 name_loc: loc(t.name_location()),
             },
-            Node::Constant(c) => Decl::Constant { name: type_name(c.name()), ty: self.ty(c.type_()), annotations: self.annotations(c.annotations()), comment: self.comment(c.comment()), loc: loc(c.location()) },
-            Node::Global(g) => Decl::Global { name: sym(g.name()), ty: self.ty(g.type_()), annotations: self.annotations(g.annotations()), comment: self.comment(g.comment()), loc: loc(g.location()) },
-            Node::ClassAlias(a) => Decl::ClassAlias { new_name: type_name(a.new_name()), old_name: type_name(a.old_name()), annotations: self.annotations(a.annotations()), comment: self.comment(a.comment()), loc: loc(a.location()) },
-            Node::ModuleAlias(a) => Decl::ModuleAlias { new_name: type_name(a.new_name()), old_name: type_name(a.old_name()), annotations: self.annotations(a.annotations()), comment: self.comment(a.comment()), loc: loc(a.location()) },
+            Node::Constant(c) => Decl::Constant {
+                name: type_name(c.name()),
+                ty: self.ty(c.type_()),
+                annotations: self.annotations(c.annotations()),
+                comment: self.comment(c.comment()),
+                loc: loc(c.location()),
+            },
+            Node::Global(g) => Decl::Global {
+                name: sym(g.name()),
+                ty: self.ty(g.type_()),
+                annotations: self.annotations(g.annotations()),
+                comment: self.comment(g.comment()),
+                loc: loc(g.location()),
+            },
+            Node::ClassAlias(a) => Decl::ClassAlias {
+                new_name: type_name(a.new_name()),
+                old_name: type_name(a.old_name()),
+                annotations: self.annotations(a.annotations()),
+                comment: self.comment(a.comment()),
+                loc: loc(a.location()),
+            },
+            Node::ModuleAlias(a) => Decl::ModuleAlias {
+                new_name: type_name(a.new_name()),
+                old_name: type_name(a.old_name()),
+                annotations: self.annotations(a.annotations()),
+                comment: self.comment(a.comment()),
+                loc: loc(a.location()),
+            },
             _ => unreachable!("not a declaration"),
         }
     }
@@ -388,7 +551,10 @@ impl<'s> Conv<'s> {
     fn use_clauses(&self, l: n::NodeList) -> Vec<UseClause> {
         l.iter()
             .map(|c| match c {
-                Node::UseSingleClause(c) => UseClause::Single { type_name: type_name(c.type_name()), new_name: c.new_name().map(sym) },
+                Node::UseSingleClause(c) => UseClause::Single {
+                    type_name: type_name(c.type_name()),
+                    new_name: c.new_name().map(sym),
+                },
                 Node::UseWildcardClause(c) => {
                     let ns = c.namespace();
                     let path = ns
@@ -399,7 +565,9 @@ impl<'s> Conv<'s> {
                             _ => unreachable!(),
                         })
                         .collect();
-                    UseClause::Wildcard { namespace: (ns.absolute(), path) }
+                    UseClause::Wildcard {
+                        namespace: (ns.absolute(), path),
+                    }
                 }
                 _ => unreachable!(),
             })
@@ -423,7 +591,11 @@ pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
             let decls = sig.declarations().iter().map(|d| c.decl(d)).collect();
             Ok(Signature { uses, decls })
         }
-        Err(message) => Err(error_token(src).unwrap_or(ParseError { message, token: Loc::default(), token_type: String::new() })),
+        Err(message) => Err(error_token(src).unwrap_or(ParseError {
+            message,
+            token: Loc::default(),
+            token_type: String::new(),
+        })),
     }
 }
 
@@ -433,7 +605,8 @@ fn error_token(src: &str) -> Option<ParseError> {
     unsafe {
         let start = src.as_ptr().cast::<std::os::raw::c_char>();
         let s = sys::rbs_string_new(start, start.add(src.len()));
-        let enc = &sys::rbs_encodings[sys::rbs_encoding_type_t::RBS_ENCODING_UTF_8 as usize] as *const sys::rbs_encoding_t;
+        let enc = &sys::rbs_encodings[sys::rbs_encoding_type_t::RBS_ENCODING_UTF_8 as usize]
+            as *const sys::rbs_encoding_t;
         let parser = sys::rbs_parser_new(s, enc, 0, src.len() as i32);
         if parser.is_null() {
             return None;
@@ -443,11 +616,23 @@ fn error_token(src: &str) -> Option<ParseError> {
         let mut out = None;
         if !ok && !(*parser).error.is_null() {
             let e = &*(*parser).error;
-            let message = if e.message.is_null() { String::new() } else { std::ffi::CStr::from_ptr(e.message).to_string_lossy().into_owned() };
-            let token_type = TOKEN_NAMES.get(e.token.type_ as usize).unwrap_or(&"").to_string();
+            let message = if e.message.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(e.message)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let token_type = TOKEN_NAMES
+                .get(e.token.type_ as usize)
+                .unwrap_or(&"")
+                .to_string();
             out = Some(ParseError {
                 message,
-                token: Loc { start: e.token.range.start.byte_pos as usize, end: e.token.range.end.byte_pos as usize },
+                token: Loc {
+                    start: e.token.range.start.byte_pos as usize,
+                    end: e.token.range.end.byte_pos as usize,
+                },
                 token_type,
             });
         }
@@ -458,4 +643,91 @@ fn error_token(src: &str) -> Option<ParseError> {
 
 /// Token type names in the order of `enum RBSTokenType` in the C source the
 /// crate vendors. The crate does not bind `rbs_token_type_str`.
-const TOKEN_NAMES: &[&str] = &["NullType", "pEOF", "ErrorToken", "pLPAREN", "pRPAREN", "pCOLON", "pCOLON2", "pLBRACKET", "pRBRACKET", "pLBRACE", "pRBRACE", "pHAT", "pARROW", "pFATARROW", "pCOMMA", "pBAR", "pAMP", "pSTAR", "pSTAR2", "pDOT", "pDOT3", "pBANG", "pQUESTION", "pLT", "pGT", "pEQ", "kALIAS", "kATTRACCESSOR", "kATTRREADER", "kATTRWRITER", "kBOOL", "kBOT", "kCLASS", "kCLASSALIAS", "kDEF", "kEND", "kEXTEND", "kFALSE", "kIN", "kINCLUDE", "kINSTANCE", "kINTERFACE", "kMODULE", "kMODULEALIAS", "kNIL", "kOUT", "kPREPEND", "kPRIVATE", "kPUBLIC", "kSELF", "kSINGLETON", "kTOP", "kTRUE", "kTYPE", "kUNCHECKED", "kUNTYPED", "kVOID", "kUSE", "kAS", "k__TODO__", "kATRBS", "kSKIP", "kRETURN", "tLIDENT", "tUIDENT", "tULIDENT", "tULLIDENT", "tGIDENT", "tAIDENT", "tA2IDENT", "tBANGIDENT", "tEQIDENT", "tQIDENT", "pAREF_OPR", "tOPERATOR", "tCOMMENT", "tLINECOMMENT", "tINLINECOMMENT", "tTRIVIA", "tDQSTRING", "tSQSTRING", "tINTEGER", "tSYMBOL", "tDQSYMBOL", "tSQSYMBOL", "tANNOTATION"];
+const TOKEN_NAMES: &[&str] = &[
+    "NullType",
+    "pEOF",
+    "ErrorToken",
+    "pLPAREN",
+    "pRPAREN",
+    "pCOLON",
+    "pCOLON2",
+    "pLBRACKET",
+    "pRBRACKET",
+    "pLBRACE",
+    "pRBRACE",
+    "pHAT",
+    "pARROW",
+    "pFATARROW",
+    "pCOMMA",
+    "pBAR",
+    "pAMP",
+    "pSTAR",
+    "pSTAR2",
+    "pDOT",
+    "pDOT3",
+    "pBANG",
+    "pQUESTION",
+    "pLT",
+    "pGT",
+    "pEQ",
+    "kALIAS",
+    "kATTRACCESSOR",
+    "kATTRREADER",
+    "kATTRWRITER",
+    "kBOOL",
+    "kBOT",
+    "kCLASS",
+    "kCLASSALIAS",
+    "kDEF",
+    "kEND",
+    "kEXTEND",
+    "kFALSE",
+    "kIN",
+    "kINCLUDE",
+    "kINSTANCE",
+    "kINTERFACE",
+    "kMODULE",
+    "kMODULEALIAS",
+    "kNIL",
+    "kOUT",
+    "kPREPEND",
+    "kPRIVATE",
+    "kPUBLIC",
+    "kSELF",
+    "kSINGLETON",
+    "kTOP",
+    "kTRUE",
+    "kTYPE",
+    "kUNCHECKED",
+    "kUNTYPED",
+    "kVOID",
+    "kUSE",
+    "kAS",
+    "k__TODO__",
+    "kATRBS",
+    "kSKIP",
+    "kRETURN",
+    "tLIDENT",
+    "tUIDENT",
+    "tULIDENT",
+    "tULLIDENT",
+    "tGIDENT",
+    "tAIDENT",
+    "tA2IDENT",
+    "tBANGIDENT",
+    "tEQIDENT",
+    "tQIDENT",
+    "pAREF_OPR",
+    "tOPERATOR",
+    "tCOMMENT",
+    "tLINECOMMENT",
+    "tINLINECOMMENT",
+    "tTRIVIA",
+    "tDQSTRING",
+    "tSQSTRING",
+    "tINTEGER",
+    "tSYMBOL",
+    "tDQSYMBOL",
+    "tSQSYMBOL",
+    "tANNOTATION",
+];
