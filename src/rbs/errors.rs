@@ -140,6 +140,40 @@ pub enum RbsError {
         member_name: TypeName,
         location: Location,
     },
+    /// The errors of `RBS::Validator`, which only a validation raises.
+    RecursiveTypeAlias {
+        alias_names: Vec<TypeName>,
+        location: Location,
+    },
+    NonregularTypeAlias {
+        /// The alias as the regularity check met it, and the application
+        /// that is not regular.
+        type_name: TypeName,
+        nonregular_type: Type,
+        location: Location,
+    },
+    CyclicTypeParameterBound {
+        type_name: TypeName,
+        method_name: Option<String>,
+        params: Vec<TypeParam>,
+        location: Option<Location>,
+    },
+    InconsistentClassModuleAlias {
+        new_name: TypeName,
+        old_name: TypeName,
+        /// A `module ... = ...` declaration; a class alias otherwise.
+        module_alias: bool,
+        location: Location,
+        old_name_loc: Location,
+    },
+    CyclicClassAliasDefinition {
+        new_name: TypeName,
+        old_name: TypeName,
+        module_alias: bool,
+        location: Location,
+        new_name_loc: Location,
+        old_name_loc: Location,
+    },
     /// A plain `raise` in the gem: a state the gem does not expect.
     Runtime(String),
     /// The gem recurses without end on a cyclic superclass chain of
@@ -173,6 +207,11 @@ impl RbsError {
             InvalidVarianceAnnotation { .. } => "RBS::InvalidVarianceAnnotationError",
             RecursiveAliasDefinition { .. } => "RBS::RecursiveAliasDefinitionError",
             MixinClass { .. } => "RBS::MixinClassError",
+            RecursiveTypeAlias { .. } => "RBS::RecursiveTypeAliasError",
+            NonregularTypeAlias { .. } => "RBS::NonregularTypeAliasError",
+            CyclicTypeParameterBound { .. } => "RBS::CyclicTypeParameterBound",
+            InconsistentClassModuleAlias { .. } => "RBS::InconsistentClassModuleAliasError",
+            CyclicClassAliasDefinition { .. } => "RBS::CyclicClassAliasDefinitionError",
             Runtime(_) => "RuntimeError",
             StackOverflow => "SystemStackError",
         }
@@ -191,7 +230,12 @@ impl RbsError {
             SuperclassMismatch { .. } => None,
             InvalidTypeApplication { location, .. }
             | NoTypeFound { location, .. }
-            | InvalidVarianceAnnotation { location, .. } => *location,
+            | InvalidVarianceAnnotation { location, .. }
+            | CyclicTypeParameterBound { location, .. } => *location,
+            RecursiveTypeAlias { location, .. }
+            | NonregularTypeAlias { location, .. }
+            | InconsistentClassModuleAlias { location, .. }
+            | CyclicClassAliasDefinition { location, .. } => Some(*location),
             RecursiveAncestor { location, .. }
             | NoSuperclassFound { location, .. }
             | InheritModule { location, .. }
@@ -415,6 +459,56 @@ impl RbsError {
                     MixinKind::Extend => "extend",
                     MixinKind::Prepend => "prepend",
                 }
+            ),
+            RecursiveTypeAlias {
+                alias_names,
+                location,
+            } => format!(
+                "{}: Recursive type alias definition found for: {}",
+                location_to_s(location, env),
+                alias_names
+                    .iter()
+                    .map(|n| n.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            NonregularTypeAlias {
+                type_name,
+                nonregular_type,
+                location,
+            } => format!(
+                "{}: Nonregular generic type alias is prohibited: {type_name}, {}",
+                location_to_s(location, env),
+                types::type_to_s(nonregular_type, 0)
+            ),
+            CyclicTypeParameterBound { location, .. } => format!(
+                "{}: Cyclic type parameter bound is prohibited",
+                loc_s(location, env)
+            ),
+            InconsistentClassModuleAlias {
+                new_name,
+                old_name,
+                module_alias,
+                old_name_loc,
+                ..
+            } => {
+                let (expected, actual) = if *module_alias {
+                    ("module", "class")
+                } else {
+                    ("class", "module")
+                };
+                format!(
+                    "{}: A {expected} `{new_name}` cannot be an alias of a {actual} `{old_name}`",
+                    location_to_s(old_name_loc, env)
+                )
+            }
+            CyclicClassAliasDefinition {
+                new_name,
+                old_name_loc,
+                ..
+            } => format!(
+                "{}: A {new_name} is a cyclic definition",
+                location_to_s(old_name_loc, env)
             ),
             Runtime(m) => m.clone(),
             StackOverflow => "stack level too deep".to_string(),
