@@ -17,10 +17,18 @@ pub struct ParseError {
     pub token_type: String,
 }
 
+thread_local! {
+    /// The file every range of the current parse belongs to. The crate's
+    /// ranges carry no buffer, and threading the id through every
+    /// conversion would touch each of them for one constant.
+    static FILE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn loc(r: n::RBSLocationRange) -> Loc {
     Loc {
         start: r.start() as usize,
         end: r.end() as usize,
+        file: FILE.with(|f| f.get()),
     }
 }
 
@@ -576,6 +584,14 @@ impl<'s> Conv<'s> {
 }
 
 /// Parses one RBS file.
+/// Parses a file whose ranges belong to the loaded file `file`.
+pub fn parse_signature_in(src: &str, file: u32) -> Result<Signature, ParseError> {
+    let previous = FILE.with(|f| f.replace(file));
+    let r = parse_signature(src);
+    FILE.with(|f| f.set(previous));
+    r
+}
+
 pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
     match n::parse(src) {
         Ok(sig) => {
@@ -632,6 +648,7 @@ fn error_token(src: &str) -> Option<ParseError> {
                 token: Loc {
                     start: e.token.range.start.byte_pos as usize,
                     end: e.token.range.end.byte_pos as usize,
+                    file: FILE.with(|f| f.get()),
                 },
                 token_type,
             });

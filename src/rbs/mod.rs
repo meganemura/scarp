@@ -4,4 +4,4 @@ pub mod ast;
 pub mod convert;
 pub mod dump;
 
-pub use convert::{ParseError, parse_signature};
+pub use convert::{ParseError, parse_signature, parse_signature_in};

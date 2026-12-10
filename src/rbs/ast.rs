@@ -2,10 +2,14 @@
 //! It holds what was written and where; names are not resolved here.
 
 /// Byte offsets into the source. Lines and columns come from `LineIndex`.
+/// `file` names the loaded file the range is in (`env::FileId`), so a type
+/// carries its file as the gem's location carries its buffer: an error
+/// about a type found far from its declaration still says where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
 pub struct Loc {
     pub start: usize,
     pub end: usize,
+    pub file: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
