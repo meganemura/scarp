@@ -1,0 +1,88 @@
+# Each line: class name, Ruby snippet, node (type#n), key=value arguments. See test/support/steep_diagnostics.rb.
+NoMethod	foo.bar(1)	send#0	t1=::Integer	method=bar
+NoMethod	foo.bar = 1	send#0	t1=::Integer	method=bar=
+NoMethod	x + 1	send#0	t1=::String	method=+
+NoMethod	-x	send#0	t1=::String	method=-@
+NoMethod	x[1]	send#0	t1=::String	method=[]
+NoMethod	foo.bar { 1 }	block#0	t1=::Array[::Integer]	method=bar
+NoMethod	foo&.bar(1)	csend#0	t1=(::Integer | nil)	method=bar
+NoMethod	foo.()	send#0	t1=^() -> void	method=call
+IncompatibleAssignment	x = 1	lvasgn#0	t1=::String	t2=::Integer
+IncompatibleAssignment	@x = 1	ivasgn#0	t1=::Array[::String]	t2=::Array[::Integer]
+IncompatibleAssignment	X = 1	casgn#0	t1=::String	t2=::Integer
+IncompatibleAssignment	a.b = 1	send#0	t1=::String	t2=(::Integer | ::String)
+UnknownConstant	Foo::Bar	const#0	name=Foo::Bar
+UnknownConstant	class Foo; end	const#0	name=Foo	kind=class
+UnknownConstant	module Foo; end	const#0	name=Foo	kind=module
+UnknownConstant	X = 1	casgn#0	name=X
+MethodBodyTypeMismatch	def foo\n  1\nend	def#0	t1=::String	t2=::Integer
+MethodBodyTypeMismatch	def self.foo = 1	defs#0	t1=::String	t2=::Integer
+UndeclaredMethodDefinition	def foo; end	def#0	method=foo	name=::Foo
+UndeclaredMethodDefinition	def self.foo; end	defs#0	method=foo	name=::Foo
+MethodDefinitionMissing	class Foo\nend	class#0	name=::Foo	kind=instance	method=bar
+MethodDefinitionMissing	module Foo::Bar\nend	module#0	name=::Foo::Bar	kind=module	method=baz
+UnresolvedOverloading	foo.bar(1)	send#0	t1=::Integer	method=bar	mts=(::String) -> void || (::Integer, ::Integer) -> ::String || [A] (A) { (A) -> void } -> A
+UnresolvedOverloading	foo.bar(1) { }	block#0	t1=::Integer	method=bar	mts=() -> void
+ArgumentTypeMismatch	foo(1)	int#0	t1=::String	t2=::Integer
+ArgumentTypeMismatch	foo(1)	int#0	t1=::Array[::String]	t2=::Array[::Integer]
+ArgumentTypeMismatch	foo(1)	int#0	t1=^(::Integer) -> ::String	t2=^(::String) -> ::String
+ArgumentTypeMismatch	foo(1)	int#0	t1=[::Integer, ::String]	t2=[::Integer, ::Integer]
+ArgumentTypeMismatch	foo(1)	int#0	t1={ a: ::Integer }	t2={ a: ::String }
+UnsatisfiableConstraint	foo(1)	send#0	mt=[A] (A) -> A	var=A	t1=::String	t2=::Integer
+MethodParameterMismatch	def foo(x); end	arg#0	mt=(::Integer) -> void
+MethodParameterMismatch	def foo(*x, **y); end	kwrestarg#0	mt=(*::Integer) -> void
+MethodDefinitionInUndeclaredModule	def foo; end	def#0	method=foo
+FallbackAny	[]	array#0
+DifferentMethodParameterKind	def foo(x = 1); end	optarg#0	mt=(::Integer) -> void
+UnexpectedDynamicMethod	class Foo\nend	class#0	name=::Foo	method=bar
+BreakTypeMismatch	foo { break 1 }	break#0	t1=::String	t2=::Integer
+BlockTypeMismatch	foo(&x)	block_pass#0	t1=^(::Integer) -> void	t2=::Integer
+UnexpectedYield	def foo\n  yield\nend	yield#0
+UnexpectedSuper	def foo\n  super\nend	zsuper#0	method=foo
+UnexpectedSuper	super(1)	super#0
+UnexpectedPositionalArgument	foo(1, 2)	int#1
+UnexpectedJump	break	break#0
+MethodArityMismatch	def foo(x, y); end	def#0	mt=(::Integer) -> void
+MethodArityMismatch	def foo; end	def#0	mt=(::Integer) -> void
+MethodArityMismatch	def self.foo(a); end	defs#0	mt=() -> void
+InsufficientKeywordArguments	foo.bar(a: 1)	send#0	name=b,c
+InsufficientKeywordArguments	bar(a: 1) { }	block#0	name=b
+InsufficientPositionalArguments	foo.bar	send#0
+InsufficientPositionalArguments	foo.bar { }	block#0
+IncompatibleAnnotation	x = 1	lvasgn#0	var=x	t1=::String	t2=::Integer
+UnexpectedKeywordArgument	foo(a: 1, **b)	pair#0
+UnexpectedKeywordArgument	foo(a: 1, **b)	kwsplat#0
+UnexpectedBlockGiven	foo { 1 }	block#0	mt=() -> void
+UnexpectedBlockGiven	foo do\n 1\nend	block#0	mt=(::Integer) -> void
+RequiredBlockMissing	foo.bar(1)	send#0	mt=() { () -> void } -> void
+RequiredBlockMissing	super(1)	super#0	mt=() { () -> void } -> void
+RequiredBlockMissing	def foo = super	zsuper#0	mt=() { () -> void } -> void
+ReturnTypeMismatch	return 1	return#0	t1=::String	t2=::Integer
+SetterReturnTypeMismatch	return 1	return#0	method=x=	t1=::String	t2=::Integer
+BlockBodyTypeMismatch	foo { 1 }	block#0	t1=::String	t2=::Integer
+BlockBodyTypeMismatch	foo do |x|\n 1\nend	block#0	t1=::String	t2=::Integer
+ImplicitBreakValueMismatch	foo { break }	break#0	t1=::String	t2=nil
+UnexpectedJumpValue	def foo\n  next 1\nend	next#0
+ClassModuleMismatch	class Foo::Bar; end	class#0	name=::Foo::Bar
+ClassModuleMismatch	module Foo; end	module#0	name=::Foo
+MethodReturnTypeAnnotationMismatch	def foo; end	def#0	t1=::String	t2=::Integer
+SetterBodyTypeMismatch	def x=(v); end	def#0	method=x=	t1=::String	t2=::Integer
+UnknownInstanceVariable	@foo	ivar#0	name=@foo
+UnknownInstanceVariable	@foo = 1	ivasgn#0	name=@foo
+UnknownGlobalVariable	$foo	gvar#0	name=$foo
+UnreachableBranch	if true then 1 else 2 end	int#1
+UnreachableValueBranch	if true then 1 else 2 end	int#1	t1=::Integer
+ProcTypeExpected	foo(&x)	block_pass#0	t1=::Integer
+MultipleAssignmentConversionError	a, b = x	send#0	t1=::Integer	t2=::String
+UnsupportedSyntax	BEGIN { }	preexe#0
+UnsupportedSyntax	x = 1	lvasgn#0	message=Unsupported thing
+FalseAssertion	x	send#0	t1=::String	t2=::Integer
+InsufficientTypeArgument	foo	send#0	t1=::String	mt=[A, B] (A, B) -> void
+ProcHintIgnored	-> { }	block#0	t1=^(::Integer) -> void
+UnannotatedEmptyCollection	[]	array#0
+UnannotatedEmptyCollection	{}	hash#0
+UnknownRecordKey	{ foo: 1 }	sym#0	t1=:foo
+UnknownRecordKey	{ "foo" => 1 }	str#0	t1="foo"
+DeprecatedReference	foo.bar	send#0	message=Use baz
+DeprecatedReference	Foo	const#0
+DeprecatedReference	$x	gvar#0
