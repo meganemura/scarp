@@ -176,7 +176,7 @@ impl TypeDef {
         )
     }
 
-    fn same(&self, other: &TypeDef) -> bool {
+    pub fn same(&self, other: &TypeDef) -> bool {
         types::method_type_eq(&self.ty, &other.ty)
             && self.member.same(&other.member)
             && self.defined_in == other.defined_in

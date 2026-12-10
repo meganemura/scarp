@@ -280,6 +280,7 @@ impl Declared {
                             Some(s) => m.subst(s),
                             None => m,
                         },
+                        method_defs: vec![],
                     }
                 })
                 .collect();

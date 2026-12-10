@@ -3,17 +3,20 @@
 //! `Config`.
 //!
 //! The boundary: a shape is built by the `Hierarchy` (it needs definitions);
-//! this module holds it and applies substitutions to it. The RBS method
-//! definitions behind each overload (`method_defs`) are not carried: the
-//! subtyping check never reads them, and the type checker that does is not
-//! ported yet.
+//! this module holds it and applies substitutions to it. Each overload
+//! carries the RBS definitions it comes from (`method_defs`), which the
+//! builder compares when it joins the overloads of a union.
 
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 use super::method_type::MethodType;
 use super::substitution::Substitution;
 use super::ty::{FreeVar, Ty};
-
+use crate::rbs::definition::TypeDef;
+use crate::rbs::env::OrderedMap;
 /// `Interface::Builder::Config`.
 #[derive(Clone, Debug)]
 pub struct BuilderConfig {
@@ -71,16 +74,32 @@ impl BuilderConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// `Shape::MethodOverload`.
+#[derive(Clone, Debug)]
 pub struct MethodOverload {
     pub method_type: MethodType,
+    /// Sorted by location and without duplicates, as Steep's constructor
+    /// leaves them; the builder does both, since it knows the file names.
+    pub method_defs: Vec<Rc<TypeDef>>,
 }
 
 impl MethodOverload {
     pub fn subst(&self, s: &Substitution) -> MethodOverload {
         MethodOverload {
             method_type: self.method_type.subst(s),
+            method_defs: self.method_defs.clone(),
         }
+    }
+}
+
+/// Ruby's `Array#==` over `TypeDef#==`.
+pub fn same_defs(a: &[Rc<TypeDef>], b: &[Rc<TypeDef>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y) || x.same(y))
+}
+
+impl PartialEq for MethodOverload {
+    fn eq(&self, other: &MethodOverload) -> bool {
+        self.method_type == other.method_type && same_defs(&self.method_defs, &other.method_defs)
     }
 }
 
@@ -117,13 +136,40 @@ impl fmt::Display for Entry {
     }
 }
 
+/// Picks between an entry already in a `Methods` and one merged in.
+pub type ChooseEntry = dyn Fn(&Entry, &Entry) -> Entry;
+
+/// What one `Methods` value has worked out from its entries: the merged
+/// substitution and each entry with it applied (`@subst`,
+/// `resolved_methods`). Shared by the clones of one value, which agree.
+#[derive(Default, Debug)]
+struct Resolved {
+    subst: OnceCell<Substitution>,
+    entries: RefCell<HashMap<String, Option<Entry>>>,
+}
+
 /// `Shape::Methods`: the entries as built, and the substitutions pushed on
 /// them since, applied when an entry is read.
-#[derive(Clone, Debug, Default)]
+///
+/// The entries are shared, not copied, between a shape and every shape
+/// substituted from it: Steep's builder caches one shape per class and
+/// pushes a substitution on it for every use, so a copy per use would cost
+/// a copy of every method of the class.
+#[derive(Clone, Default)]
 pub struct Methods {
     pub substs: Vec<Substitution>,
     /// In the order the builder inserted them.
-    pub methods: Vec<(String, Entry)>,
+    methods: Rc<OrderedMap<String, Entry>>,
+    resolved: Rc<Resolved>,
+}
+
+impl fmt::Debug for Methods {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Methods")
+            .field("substs", &self.substs)
+            .field("methods", &self.methods.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl Methods {
@@ -131,15 +177,16 @@ impl Methods {
         self.raw(name).is_some_and(|e| e.has_method_type())
     }
 
-    fn raw(&self, name: &str) -> Option<&Entry> {
-        self.methods.iter().find(|(n, _)| n == name).map(|(_, e)| e)
+    /// The entry as inserted, without the substitutions.
+    pub fn raw(&self, name: &str) -> Option<&Entry> {
+        self.methods.get(&name.to_string())
     }
 
+    /// `[]=`.
     pub fn insert(&mut self, name: &str, entry: Entry) {
-        match self.methods.iter_mut().find(|(n, _)| n == name) {
-            Some(e) => e.1 = entry,
-            None => self.methods.push((name.to_string(), entry)),
-        }
+        Rc::make_mut(&mut self.methods).insert(name.to_string(), entry);
+        // The clones that share the old cache keep their entries.
+        self.resolved = Rc::default();
     }
 
     /// `[]`: the entry with the substitutions applied.
@@ -147,32 +194,51 @@ impl Methods {
         if !self.key(name) {
             return None;
         }
+        if let Some(e) = self.resolved.entries.borrow().get(name) {
+            return e.clone();
+        }
         let entry = self.raw(name)?;
         let s = self.subst();
-        Some(Entry {
+        let resolved = Entry {
             method_name: name.to_string(),
             overloads: entry
                 .overloads
                 .as_ref()
-                .map(|os| os.iter().map(|o| o.subst(&s)).collect()),
+                .map(|os| os.iter().map(|o| o.subst(s)).collect()),
             private_method: entry.private_method,
-        })
+        };
+        self.resolved
+            .entries
+            .borrow_mut()
+            .insert(name.to_string(), Some(resolved.clone()));
+        Some(resolved)
     }
 
     /// `each`: every entry that has a method type, in insertion order.
     pub fn each(&self) -> Vec<(String, Entry)> {
         self.methods
-            .iter()
-            .filter_map(|(n, _)| self.get(n).map(|e| (n.clone(), e)))
+            .keys()
+            .filter_map(|n| self.get(n).map(|e| (n.clone(), e)))
             .collect()
     }
 
-    pub fn subst(&self) -> Substitution {
-        let mut ss = Substitution::empty();
-        for s in &self.substs {
-            ss.merge_in(s, true);
-        }
-        ss
+    /// `each_name`.
+    pub fn each_name(&self) -> Vec<String> {
+        self.methods
+            .iter()
+            .filter(|(_, e)| e.has_method_type())
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    pub fn subst(&self) -> &Substitution {
+        self.resolved.subst.get_or_init(|| {
+            let mut ss = Substitution::empty();
+            for s in &self.substs {
+                ss.merge_in(s, true);
+            }
+            ss
+        })
     }
 
     pub fn push_substitution(&self, s: Substitution) -> Methods {
@@ -181,18 +247,33 @@ impl Methods {
         Methods {
             substs,
             methods: self.methods.clone(),
+            resolved: Rc::default(),
+        }
+    }
+
+    /// `merge!`: every entry of `other`, substituted, put in this one;
+    /// `choose` picks between an entry already here and the new one.
+    pub fn merge(&mut self, other: &Methods, choose: Option<&ChooseEntry>) {
+        for (name, entry) in other.each() {
+            let entry = match (choose, self.raw(&name)) {
+                (Some(choose), Some(old)) => choose(old, &entry),
+                _ => entry,
+            };
+            self.insert(&name, entry);
         }
     }
 
     pub fn public_methods(&self) -> Methods {
+        let mut methods = OrderedMap::default();
+        for (n, e) in self.methods.iter() {
+            if !e.private_method {
+                methods.insert(n.clone(), e.clone());
+            }
+        }
         Methods {
             substs: self.substs.clone(),
-            methods: self
-                .methods
-                .iter()
-                .filter(|(_, e)| !e.private_method)
-                .cloned()
-                .collect(),
+            methods: Rc::new(methods),
+            resolved: Rc::default(),
         }
     }
 }
@@ -205,12 +286,26 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// `Shape.new(type:, private:)`, with no methods.
+    pub fn new(ty: Ty, private: bool) -> Shape {
+        Shape {
+            ty,
+            private,
+            methods: Methods::default(),
+        }
+    }
+
     pub fn subst(&self, s: &Substitution, ty: Option<Ty>) -> Shape {
         Shape {
             ty: ty.unwrap_or_else(|| self.ty.subst(s)),
             private: self.private,
             methods: self.methods.push_substitution(s.clone()),
         }
+    }
+
+    /// `update(type:)`.
+    pub fn with_type(&self, ty: Ty) -> Shape {
+        Shape { ty, ..self.clone() }
     }
 
     pub fn public_shape(&self) -> Shape {
@@ -228,7 +323,7 @@ impl Shape {
 
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut names: Vec<String> = self.methods.each().into_iter().map(|(n, _)| n).collect();
+        let mut names = self.methods.each_name();
         names.sort();
         // Steep's `to_s` has no closing `>`.
         write!(
