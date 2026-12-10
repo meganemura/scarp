@@ -1,0 +1,16 @@
+//! The pieces Steep's TypeConstruction stands on (`type_inference/`): the
+//! context of a node, variable and constant environments, method and block
+//! parameters, call arguments, multiple assignment, `case`/`when`, the
+//! logic that narrows types on a test, and call records.
+//!
+//! The boundary: each file follows one Ruby file of Steep 2.1.0. What
+//! needs TypeConstruction itself (typing a node, a branch) is reached
+//! through the `Construction` trait in `logic_type_interpreter`, so these
+//! files do not depend on the port of TypeConstruction.
+
+pub mod constant_env;
+pub mod context;
+pub mod method_call;
+pub mod node_key;
+pub mod type_env;
+pub mod type_env_builder;
