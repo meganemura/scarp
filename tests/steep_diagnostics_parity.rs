@@ -21,7 +21,9 @@ fn diagnostics_read_as_steeps() {
         return;
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let signature = root.join("test/steep_types/subtyping.rbs");
+    // Its own copy of the fixture: it declares the core classes it needs by hand,
+    // because the stand-in hierarchy the cases run on loads no core.
+    let signature = root.join("test/steep_diagnostics/builtin.rbs");
     let cases = root.join("test/steep_diagnostics/cases.txt");
     let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
         .arg("steep-diagnostics")
