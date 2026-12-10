@@ -1,0 +1,111 @@
+type		1 | 2 | 1
+type		"a" | "a" | :a
+type		1_000 | +5 | -7 | 007 | 123456789012345678901234567890
+type		"a\\nb" | "q\\"" | 'single' | "#{x}" | "\\e"
+type		:foo | :foo? | :Foo= | :"foo bar" | :+ | :[]= | :@iv | :$gv | :"a-b"
+type		true | false | nil | bool | boolish | untyped | top | bot | self | instance | class
+type		Integer?
+type		(Integer | String)?
+type		(Integer | nil)?
+type		untyped?
+type		top?
+type		bot?
+type		(Integer & String)?
+type		Integer & String & Integer
+type		Integer & untyped
+type		Integer & bot
+type		Integer & top
+type		top & top
+type		Integer | bot
+type		Integer | top | untyped
+type		untyped | top
+type		^() -> void
+type		^(?) -> void
+type		^(Integer, ?String, *Symbol, Integer, a: 1, ?b: 2, **3) -> void
+type		^() [self: String] -> void
+type		^() { (Integer) -> void } -> void
+type		^() ?{ (Integer) [self: Symbol] -> void } -> void
+type		^(^(Integer) -> String) -> ^() -> ^(?) -> bool
+type		^() { (?) -> void } -> void
+type		{ a: Integer, b: String }
+type		{ b: Integer, a: String, ?c: bool }
+type		{ 1 => Integer, "s" => String, :sym => Symbol, true => bool }
+type		{ "a b": Integer, ?"c": nil }
+type		{}
+type		[]
+type		[Integer]
+type		[Integer, [String, nil], { a: 1 }]
+type		Array[Integer?]
+type		::Array[::Integer | ::String]
+type		Hash[Symbol, Integer]
+type		Enumerator[Integer]
+type		::Enumerator[Integer]
+type		Enumerator::Lazy[Integer]
+type		Thread::Queue
+type		::_Each[Integer]
+type		_Each[Integer]
+type		::_ToS
+type		::array[Integer]
+type		::int
+type		singleton(Integer)
+type		singleton(::Enumerator)
+type	A,B	A | B | A
+type	A	Array[A] & _Each[A]
+type	A,B	^(A) { (B) -> A } -> B
+type	A	{ a: A, b: Array[A] }
+type		Array[Array[Array[Integer]]] | [Integer, String] | ^(Integer) -> String
+union		Integer	String	Integer
+union		Integer	untyped	top
+union		Integer	top	untyped
+union		bot	bot
+union		bot
+union		Integer | String	String | Symbol
+union		(Integer | String)?	nil
+union		^() -> void	^() -> void
+union		{ a: 1, b: 2 }	{ b: 2, a: 1 }
+union		Integer | String	String | Integer
+union		Integer
+union		nil	nil
+union		[Integer]	[Integer]	[String]
+inter		Integer	String	Integer
+inter		Integer	top
+inter		top	top
+inter		Integer	untyped	bot
+inter		Integer	bot	untyped
+inter		Integer & String	Symbol & Integer
+inter		Integer | String	String | Integer
+inter		top
+subst	A	A	A=Integer
+subst	A,B	Array[A] | Hash[A, B]	A=String	B=Integer?
+subst	A	A | nil	A=nil
+subst	A	A | Integer	A=Integer
+subst	A	A	A=untyped
+subst	A	A | String	A=top
+subst	A	A & String	A=bot
+subst	A	self	self=Integer
+subst	A	instance	instance=Integer
+subst	A	class	class=singleton(Integer)
+subst	A	Array[self] | instance	self=Integer	A=String
+subst	A	singleton(Integer)	A=String
+subst	A	^(A) [self: A] { (A) [self: A] -> A } -> A	A=Symbol
+subst	A	{ a: A, ?b: [A] }	A=1
+subst	A	B	A=Integer
+method		() -> void
+method		(?) -> void
+method		-> Integer
+method		(Integer x, ?String y, *Symbol rest, Integer z, a: 1, ?b: 2, **3 kw) -> void
+method		(Integer, Integer) -> void
+method		() { () -> void } -> void
+method		() ?{ () -> void } -> void
+method		() { (Integer) [self: String] -> void } -> void
+method		() ?{ (?) -> void } -> void
+method		[A] (A) -> A
+method		[A < Integer, B] (A, B) -> [A, B]
+method		[out A, in B, unchecked C] () -> void
+method		[A = String] () -> A
+method	E	[A] (A, E) { (E) -> A } -> Array[A | E]
+method		(?Integer?) -> Integer?
+method		(Enumerator[Integer]) -> Enumerator::Lazy[Integer]
+msubst	E	[A] (A, E) { (E) -> A } -> Array[A | E]	E=Integer	A=String
+msubst	E	(E) -> self	self=Integer
+msubst	E	[A < E] (A) -> E	E=String

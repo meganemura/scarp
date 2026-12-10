@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping SIGNATURE CASES";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +49,17 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("rbs-definitions") => rbs_definitions(&args[1..]),
+        Some("steep-types") if args.len() == 3 => {
+            let cases = std::fs::read_to_string(&args[2]).expect("read cases");
+            print!("{}", scarp::types::debug::main(std::path::Path::new(&args[1]), &cases));
+            ExitCode::SUCCESS
+        }
+        Some("steep-subtyping") if args.len() == 3 => {
+            let signature = std::fs::read_to_string(&args[1]).expect("read signature");
+            let cases = std::fs::read_to_string(&args[2]).expect("read cases");
+            print!("{}", scarp::types::debug::subtyping_main(&signature, &cases));
+            ExitCode::SUCCESS
+        }
         Some("rbs-dump") => {
             for path in &args[1..] {
                 let src = std::fs::read_to_string(path).expect("read file");
