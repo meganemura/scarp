@@ -202,16 +202,28 @@ impl<'a> Eval<'a> {
         if let Some(args) = call.arguments() {
             for arg in &args.arguments() {
                 if let Some(kw) = arg.as_keyword_hash_node() {
+                    let mut pairs = Vec::new();
                     for elem in &kw.elements() {
                         let Some(assoc) = elem.as_assoc_node() else {
                             return self.err(&elem, "unsupported keyword argument");
                         };
-                        let key = match self.expr(&assoc.key())? {
-                            Value::Sym(s) => s,
-                            _ => return self.err(&elem, "unsupported keyword argument"),
-                        };
-                        let value = self.expr(&assoc.value())?;
-                        keywords.push((key, value));
+                        pairs.push((self.expr(&assoc.key())?, self.expr(&assoc.value())?));
+                    }
+                    // Ruby passes a braceless hash whose keys are not all symbols as one
+                    // positional hash: `configure_code_diagnostics(D::Ruby::NoMethod => nil)`.
+                    if pairs.iter().all(|(k, _)| matches!(k, Value::Sym(_))) {
+                        for (k, v) in pairs {
+                            if let Value::Sym(k) = k {
+                                keywords.push((k, v));
+                            }
+                        }
+                    } else {
+                        positional.push(Value::Array(
+                            pairs
+                                .into_iter()
+                                .map(|(k, v)| Value::Array(vec![k, v]))
+                                .collect(),
+                        ));
                     }
                 } else if let Some(hash) = arg.as_hash_node() {
                     // `configure_code_diagnostics(D::Ruby::NoMethod => :error)` style.
