@@ -1,0 +1,82 @@
+module Library
+  type shelf_id = Integer | String
+  type pair[A, B = A] = [A, B]
+
+  interface _Lendable[T]
+    def lend: (T borrower) -> bool
+    alias loan lend
+  end
+
+  interface _Catalogued
+    def catalogue_number: () -> String
+  end
+
+  module Labelled : _Catalogued
+    def label: () -> String
+    alias tag label
+  end
+
+  class Item[out T]
+    include Labelled
+    include _Lendable[Member]
+
+    attr_reader title: String
+    attr_accessor copies (@stock): Integer
+    attr_writer note (): String?
+
+    def initialize: [T] (T value, ?Integer copies) -> void
+    def value: () -> T
+    def self.build: (String) -> instance
+
+    private
+    def secret: () -> void
+    attr_reader hidden: Symbol
+    public
+    def visible: () -> (:yes | :no)
+  end
+
+  class Item[out U]
+    def peek: () -> U
+    def value: (Integer) -> U | ...
+    alias view value
+    @owner: Member
+    self.@registry: Hash[Symbol, Item[untyped]]
+    @@total: Integer
+  end
+
+  class Member
+    def initialize: (String name, ?age: Integer, **untyped) { (Integer) -> void } -> void
+    def call: (*String, "quoted" key, 'single' single) -> { name: String, ?age: Integer, "x y" => Symbol, 1 => true }
+    def proc_like: () -> ^(Integer, ?String) [self: Member] -> void
+    def opt: () -> (^() -> void)?
+    def lit: () -> :sym?
+    def inter: () -> ((_Catalogued & Labelled) | nil)
+    def respond_to_missing?: (Symbol, bool) -> bool
+    def self.new_member: () -> Member
+    def self?.helper: () -> void
+  end
+
+  module Prepender
+    def lend: (Member) -> bool
+  end
+
+  class Book < Item[String]
+    prepend Prepender
+    extend _Catalogued
+    def initialize: (String title) -> void
+    def catalogue_number: () -> String
+    def to_s: (Integer) -> String | ...
+  end
+
+  class Shelf
+    def initialize: [T] () -> void
+  end
+
+  class Annex = Shelf
+  MAX_ITEMS: Integer
+end
+
+class Library::Item::Detail
+end
+
+class Novel = Library::Book

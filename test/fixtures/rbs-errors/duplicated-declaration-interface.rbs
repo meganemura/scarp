@@ -1,0 +1,6 @@
+interface _Glow
+end
+
+interface _Glow
+  def glow: () -> void
+end

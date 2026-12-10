@@ -6,6 +6,7 @@ pub mod ast;
 pub mod builder;
 pub mod convert;
 pub mod definition;
+pub mod definitions_dump;
 pub mod dump;
 pub mod env;
 pub mod errors;

@@ -1,0 +1,15 @@
+class Base
+end
+
+class Widget
+  prepend Base
+end
+
+class Gadget
+  extend Base
+end
+
+class Gizmo
+  include Missing
+  extend _Missing
+end

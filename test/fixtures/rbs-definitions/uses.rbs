@@ -1,0 +1,10 @@
+use Library::Member as Patron, Library::*
+
+class Reading
+  def patron: () -> Patron
+  def book: () -> Book
+  def shelf: () -> shelf_id
+  def annex: () -> Annex
+end
+
+$reading: Reading

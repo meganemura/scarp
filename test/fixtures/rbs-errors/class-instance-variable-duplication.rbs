@@ -1,0 +1,4 @@
+class Counter
+  self.@count: Integer
+  self.@count: String
+end

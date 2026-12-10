@@ -1,0 +1,4 @@
+class Notebook
+  attr_reader title: String
+  def title: () -> String
+end

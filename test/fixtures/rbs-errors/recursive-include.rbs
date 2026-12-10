@@ -1,0 +1,7 @@
+module Left
+  include Right
+end
+
+module Right
+  include Left
+end

@@ -1,0 +1,12 @@
+interface _PageReader
+  def read: () -> String
+end
+
+interface _PageScanner
+  def read: () -> Integer
+end
+
+class Feed
+  include _PageReader
+  include _PageScanner
+end

@@ -1,0 +1,6 @@
+class Holder2 < Array[Missing]
+end
+
+module Mod2
+  include Enumerable[Unknown]
+end

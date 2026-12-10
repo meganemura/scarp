@@ -1,0 +1,10 @@
+interface _Sink[out T]
+  def put: (T) -> void
+end
+
+class Box[in T]
+  def get: () -> T
+end
+
+module Holder[out T] : _Sink[T]
+end

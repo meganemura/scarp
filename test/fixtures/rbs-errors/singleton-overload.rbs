@@ -1,0 +1,3 @@
+class Bell
+  def self.ring: (Integer) -> void | ...
+end

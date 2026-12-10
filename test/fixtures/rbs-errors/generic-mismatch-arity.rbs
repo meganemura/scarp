@@ -1,0 +1,5 @@
+class Pair[A, B]
+end
+
+class Pair[A]
+end

@@ -1,0 +1,7 @@
+interface _Ping
+  include _Pong
+end
+
+interface _Pong
+  include _Ping
+end

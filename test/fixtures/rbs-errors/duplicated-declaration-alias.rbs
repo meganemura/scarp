@@ -1,0 +1,6 @@
+module Kettle
+end
+
+Kettle: String
+
+class Pot = Kettle

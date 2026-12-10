@@ -1,0 +1,5 @@
+class Alpha = Beta
+class Beta = Alpha
+
+class Gamma < Alpha
+end
