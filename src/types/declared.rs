@@ -5,9 +5,11 @@
 //! The boundary, and why it is enough for those comparisons: it resolves a
 //! name only by reading it from the top level (no `use`, no nesting
 //! context, no class aliases); a class without a superclass inherits
-//! `::Object`; and a shape holds the methods declared in the class and its
-//! ancestors, the first declaration of a name winning, with no `alias`,
-//! attribute, or overloading (`...`) members. The comparison fixtures are
+//! `::Object`; a shape exists for class, singleton, and interface types only (not for
+//! tuples, records, unions, or procs), and holds the methods declared in
+//! the class and its ancestors, the first declaration of a name winning,
+//! with no `alias`, attribute, or overloading (`...`) members, and none of
+//! the method type rewrites of Steep's builder. The comparison fixtures are
 //! written inside those limits.
 
 use std::collections::HashMap;
@@ -19,7 +21,7 @@ use super::shape::{BuilderConfig, Entry, MethodOverload, Methods, Shape};
 use super::substitution::Substitution;
 use super::ty::{NameKind, Ty};
 use crate::rbs::ast::{
-    Decl, Member, MethodKind, MixinKind, Signature, Type as RbsType, TypeName,
+    Decl, Member, MethodKind, MixinKind, Signature, Type as RbsType, TypeKind, TypeName,
     TypeParam as RbsTypeParam, Visibility,
 };
 
@@ -68,7 +70,9 @@ impl Declared {
         let mut d = Declared::default();
         for sig in signatures {
             for decl in &sig.decls {
-                d.add(&[], decl);
+                let mut decl = decl.clone();
+                absolutize_decl(&mut decl);
+                d.add(&[], &decl);
             }
         }
         d
@@ -494,5 +498,110 @@ impl Hierarchy for Declared {
             Some(s) => shape.subst(&s, None),
             None => shape,
         })
+    }
+}
+
+/// Every name a declaration's types use, read from the top level: the
+/// environment resolves names before Steep sees them, and this stand-in
+/// resolves them the one way it knows.
+fn absolutize_decl(decl: &mut Decl) {
+    match decl {
+        Decl::Class {
+            type_params,
+            super_class,
+            members,
+            ..
+        } => {
+            absolutize_params(type_params);
+            if let Some(s) = super_class {
+                s.name.absolute = true;
+                s.args.iter_mut().for_each(absolutize);
+            }
+            members.iter_mut().for_each(absolutize_member);
+        }
+        Decl::Module {
+            type_params,
+            self_types,
+            members,
+            ..
+        } => {
+            absolutize_params(type_params);
+            for s in self_types {
+                s.name.absolute = true;
+                s.args.iter_mut().for_each(absolutize);
+            }
+            members.iter_mut().for_each(absolutize_member);
+        }
+        Decl::Interface {
+            type_params,
+            members,
+            ..
+        } => {
+            absolutize_params(type_params);
+            members.iter_mut().for_each(absolutize_member);
+        }
+        Decl::TypeAlias {
+            type_params, ty, ..
+        } => {
+            absolutize_params(type_params);
+            absolutize(ty);
+        }
+        Decl::Constant { ty, .. } | Decl::Global { ty, .. } => absolutize(ty),
+        _ => {}
+    }
+}
+
+fn absolutize_member(m: &mut Member) {
+    match m {
+        Member::MethodDefinition { overloads, .. } => {
+            for o in overloads {
+                absolutize_method_type(&mut o.method_type);
+            }
+        }
+        Member::InstanceVariable { ty, .. }
+        | Member::ClassInstanceVariable { ty, .. }
+        | Member::ClassVariable { ty, .. }
+        | Member::Attribute { ty, .. } => absolutize(ty),
+        Member::Mixin { name, args, .. } => {
+            name.absolute = true;
+            args.iter_mut().for_each(absolutize);
+        }
+        Member::Decl(d) => absolutize_decl(d),
+        _ => {}
+    }
+}
+
+fn absolutize_params(ps: &mut [RbsTypeParam]) {
+    for p in ps {
+        for t in [&mut p.upper_bound, &mut p.lower_bound, &mut p.default_type]
+            .into_iter()
+            .flatten()
+        {
+            absolutize(t);
+        }
+    }
+}
+
+fn absolutize_method_type(m: &mut crate::rbs::ast::MethodType) {
+    absolutize_params(&mut m.type_params);
+    m.func.types_mut().into_iter().for_each(absolutize);
+    if let Some(b) = &mut m.block {
+        b.func.types_mut().into_iter().for_each(absolutize);
+        if let Some(t) = &mut b.self_type {
+            absolutize(t);
+        }
+    }
+}
+
+fn absolutize(t: &mut RbsType) {
+    match &mut t.kind {
+        TypeKind::ClassInstance { name, .. }
+        | TypeKind::Interface { name, .. }
+        | TypeKind::Alias { name, .. }
+        | TypeKind::ClassSingleton { name, .. } => name.absolute = true,
+        _ => {}
+    }
+    for c in t.children_mut() {
+        absolutize(c);
     }
 }

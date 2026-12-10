@@ -1,0 +1,134 @@
+::Integer	::Integer
+::Integer	::Numeric
+::Numeric	::Integer
+::Integer	::Object
+::Integer	::BasicObject
+::Integer	::String
+::_A	::_B
+::_B	::_A
+::_A	::_C
+::_AB	::_B
+::_B	::_AB
+::String	::_ToStr
+::Integer	::_ToStr
+::EachInt	::_Each[::Integer]
+::EachInt	::_Each[::String]
+::EachInt	::_Each[untyped]
+::_Poly	::_Mono
+::_Mono	::_Poly
+::_Bounded	::_Mono
+::_Opt	::_Req
+::_Req	::_Opt
+::_Kw	::_KwReq
+::_KwReq	::_Kw
+::_Blk	::_OptBlk
+::_OptBlk	::_Blk
+::_OptBlk	::_NoBlk
+::_NoBlk	::_Blk
+::_Blk	::_NoBlk
+::Dog	::Animal
+::Animal	::Dog
+::Cat	::Walkable
+::Dog	::Walkable
+::Box[::Dog]	::Box[::Animal]
+::Box[::Animal]	::Box[::Dog]
+::Sink[::Animal]	::Sink[::Dog]
+::Sink[::Dog]	::Sink[::Animal]
+::Cell[::Dog]	::Cell[::Animal]
+::Cell[::Dog]	::Cell[::Dog]
+::Cell[untyped]	::Cell[::Dog]
+::Array[::Integer]	::Array[::Numeric]
+::Integer	::Integer | ::String
+::Integer 	 ::String|::Integer
+::Integer 	 ::String|::Object
+::Integer & ::String	::Integer
+::Integer	::Integer & ::String
+::Integer & ::_ToStr	::String | ::Integer
+nil	::NilClass
+::NilClass	nil
+nil	::Integer?
+::Integer?	::Integer
+1	::Integer
+1	1
+1	2
+"a"	::String
+:a	::Symbol
+:a	::String
+true	bool
+bool	true
+bool	true | false
+::TrueClass	true
+true	::TrueClass
+::FalseClass	false
+untyped	::Integer
+::Integer	untyped
+::Integer	top
+top	::Integer
+bot	::Integer
+::Integer	bot
+::Integer	void
+::num	::Integer
+::Integer	::num
+::String	::num
+::opt[::Integer]	::Integer?
+::list[::Integer]	::list[::Integer]
+[::Integer, ::String]	[::Integer, ::String]
+[::Integer, ::String]	[::Integer]
+[::Integer, ::String]	::Array[::Integer | ::String]
+[::Integer, ::String]	::Array[::Integer]
+[::Integer]	::Object
+{ a: ::Integer }	{ a: ::Integer }
+{ a: ::Integer }	{ a: ::Numeric }
+{ a: ::Integer, b: ::String }	{ a: ::Integer }
+{ a: ::Integer }	{ a: ::Integer, ?b: ::String }
+{ a: ::Integer }	{ a: ::Integer, b: ::String }
+{ a: ::Integer }	::Hash[:a, ::Integer]
+^(::Integer) -> ::String	^(::Integer) -> ::String
+^(::Numeric) -> ::String	^(::Integer) -> ::Object
+^(::Integer) -> ::String	^(::Numeric) -> ::String
+^() -> void	^(::Integer) -> void
+^(::Integer) -> void	^() -> void
+^() [self: ::String] -> void	^() [self: ::String] -> void
+^() [self: ::Object] -> void	^() [self: ::String] -> void
+^() [self: ::String] -> void	^() -> void
+^() [self: top] -> void	^() -> void
+^() { (::Integer) -> void } -> void	^() { (::Integer) -> void } -> void
+^() -> void	::Proc
+singleton(::Integer)	singleton(::Numeric)
+singleton(::Integer)	singleton(::Object)
+singleton(::Integer)	::Class
+singleton(::Integer)	::Module
+singleton(::Walkable)	::Module
+singleton(::Integer)	singleton(::String)
+self	::Integer	self=::Integer
+self	::String	self=::Integer
+instance	::Integer	instance=::Integer
+::Integer	instance	instance=::Integer
+class	singleton(::Integer)	class=singleton(::Integer)	instance=::Integer
+A	::Integer	unknowns=A
+::Integer	A	unknowns=A
+::Array[A]	::Array[::Integer]	unknowns=A
+::Integer	A | ::String	unknowns=A
+::Integer & ::String	A | ::Symbol	unknowns=A
+A	::Integer	vars=A	bounds=A:::Integer
+A	::Numeric	vars=A	bounds=A:::Integer
+A	::String	vars=A	bounds=A:::Integer
+A	::Integer	vars=A	bounds=A:
+::Integer	A	unknowns=A	bounds=A:::Numeric
+::String	A	unknowns=A	bounds=A:::Numeric
+::Box[A]	::Box[::Integer]	unknowns=A
+^(A) -> A	^(::Integer) -> ::Integer	unknowns=A
+::_Poly	::_Poly2
+::_Poly2	::_Poly
+::_BoundedPoly	::_Poly
+::_Poly	::_BoundedPoly
+::_Bounded	::_BoundedPoly
+::_PolyBlock	::_MonoBlock
+::_MonoBlock	::_PolyBlock
+::list[::Integer]	[::Integer, untyped] | nil
+::Integer 	 ::String|A	unknowns=A
+::Array[A]	::Array[B]	unknowns=A,B
+::Cell[A]	::Cell[::Integer]	unknowns=A
+::Sink[A]	::Sink[::Integer]	unknowns=A
+^(A) -> ::Integer	^(::String) -> B	unknowns=A,B
+::Array[::Integer] & ::Array[::String]	::Array[A] | ::Integer	unknowns=A

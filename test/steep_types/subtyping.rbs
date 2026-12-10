@@ -1,0 +1,182 @@
+class BasicObject
+  def initialize: () -> void
+end
+
+class Object < BasicObject
+  def class: () -> class
+  def tap: { (self) -> untyped } -> self
+  def yield_self: [A] { (self) -> A } -> A
+  def to_s: -> String
+end
+
+class Class
+  def new: (*untyped) -> untyped
+  def allocate: -> untyped
+end
+
+class Module
+  def attr_reader: (Symbol) -> nil
+end
+
+class String
+  def to_str: -> String
+  def self.try_convert: (untyped) -> String
+end
+
+class Numeric
+end
+
+class Integer < Numeric
+  def to_int: -> Integer
+  def self.sqrt: (Integer) -> Integer
+end
+
+class Array[A]
+  def `[]`: (Integer) -> A
+  def `[]=`: (Integer, A) -> A
+  def fetch: (Integer) -> A
+end
+
+class Hash[A, B]
+  def `[]`: (A) -> B
+  def `[]=`: (A, B) -> B
+  def fetch: (A) -> B
+end
+
+class Symbol
+end
+
+module Kernel : BasicObject
+  def Integer: (untyped) -> Integer
+end
+
+class TrueClass
+end
+
+class FalseClass
+end
+
+class NilClass
+end
+
+class Proc
+end
+
+interface _A
+  def foo: -> Integer
+end
+
+interface _B
+  def foo: -> untyped
+end
+
+interface _C
+  def foo: -> String
+end
+
+interface _AB
+  def foo: -> Integer
+  def bar: -> untyped
+end
+
+interface _Each[T]
+  def each: () { (T) -> void } -> void
+end
+
+interface _ToStr
+  def to_str: -> String
+end
+
+interface _Poly
+  def map: [X] (X) -> X
+end
+
+interface _Mono
+  def map: (Integer) -> Integer
+end
+
+interface _Opt
+  def call: (Integer, ?String, *Symbol) -> void
+end
+
+interface _Req
+  def call: (Integer, String) -> void
+end
+
+interface _Kw
+  def call: (a: Integer, ?b: String) -> void
+end
+
+interface _KwReq
+  def call: (a: Integer, b: String) -> void
+end
+
+interface _Blk
+  def call: () { (Integer) -> void } -> void
+end
+
+interface _OptBlk
+  def call: () ?{ (Integer) -> void } -> void
+end
+
+interface _NoBlk
+  def call: () -> void
+end
+
+interface _Bounded
+  def map: [X < Numeric] (X) -> X
+end
+
+class Animal
+  def name: () -> String
+end
+
+class Dog < Animal
+  def bark: () -> void
+end
+
+module Walkable
+  def walk: () -> void
+end
+
+class Cat < Animal
+  include Walkable
+end
+
+class Box[out T]
+  def get: () -> T
+end
+
+class Sink[in T]
+  def put: (T) -> void
+end
+
+class Cell[T]
+  def get: () -> T
+  def set: (T) -> void
+end
+
+class EachInt
+  def each: () { (Integer) -> void } -> void
+end
+
+type num = Integer | String
+type opt[T] = T | nil
+type list[T] = [T, list[T]] | nil
+type boolish = bool
+
+interface _Poly2
+  def map: [Y] (Y) -> Y
+end
+
+interface _BoundedPoly
+  def map: [Y < ::Integer] (Y) -> Y
+end
+
+interface _PolyBlock
+  def map: [Y] () { (Y) -> void } -> Y
+end
+
+interface _MonoBlock
+  def map: () { (::Integer) -> void } -> ::Integer
+end

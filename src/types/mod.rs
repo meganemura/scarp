@@ -18,6 +18,7 @@ pub mod inspect;
 pub mod method_type;
 pub mod shape;
 pub mod substitution;
+pub mod subtyping;
 pub mod ty;
 pub mod type_param;
 

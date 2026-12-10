@@ -198,3 +198,89 @@ fn non_symbol_key(t: &Ty) -> bool {
     let here = matches!(t, Ty::Record(r) if r.elements.iter().any(|(k, _)| !matches!(k, super::ty::Lit::Symbol(_))));
     here || t.each_child().into_iter().any(non_symbol_key)
 }
+
+/// One answer line of `scarp steep-subtyping` for one case line.
+pub fn run_subtyping_case(declared: &Declared, fields: &[String]) -> String {
+    use super::subtyping::result::failure_path;
+    use super::subtyping::{Check, CheckResult, Constraints, Relation};
+
+    let parse = || -> Option<String> {
+        let (sub, sup) = (fields.first()?, fields.get(1)?);
+        let opts: Vec<(&str, &str)> = fields[2..]
+            .iter()
+            .filter_map(|f| f.split_once('='))
+            .collect();
+        let opt = |k: &str| opts.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
+        let list = |k: &str| -> Vec<String> {
+            opt(k)
+                .unwrap_or("")
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        };
+        let unknowns = list("unknowns");
+        let mut vars = list("vars");
+        vars.extend(unknowns.iter().cloned());
+        let factory = Factory::new(declared);
+        let ty = |s: &str| parse_type(s, &vars).map(|t| factory.ty(&t));
+        let mut bounds = Vec::new();
+        for b in list("bounds") {
+            let (n, t) = b.split_once(':')?;
+            bounds.push((
+                n.to_string(),
+                if t.is_empty() { None } else { Some(ty(t)?) },
+            ));
+        }
+        let mut constraints = Constraints::new(&unknowns);
+        let relation = Relation::new(ty(sub)?, ty(sup)?);
+        let self_type = ty(opt("self").unwrap_or("self"))?;
+        let instance_type = ty(opt("instance").unwrap_or("instance"))?;
+        let class_type = ty(opt("class").unwrap_or("class"))?;
+        let mut checker = Check::new(declared);
+        let result = checker.push_variable_bounds(bounds, |c| {
+            c.check(
+                relation,
+                &mut constraints,
+                self_type,
+                Some(instance_type),
+                Some(class_type),
+            )
+        });
+        let mut out = format!("{} success={}", result.class_name(), result.success());
+        if let Some(path) = failure_path(&result) {
+            let nodes: Vec<String> = path
+                .iter()
+                .map(|r| format!("{}[{}]", r.class_name(), r.relation()))
+                .collect();
+            out.push_str(&format!(" path={}", nodes.join(" > ")));
+            if let Some(CheckResult::Failure { error, .. }) = path.first().map(|r| &**r) {
+                out.push_str(&format!(
+                    " error={}: {}",
+                    error.class_name(),
+                    error.message()
+                ));
+            }
+        }
+        if !unknowns.is_empty() {
+            out.push_str(&format!(" constraints={constraints}"));
+        }
+        Some(out)
+    };
+    parse().unwrap_or_else(|| "error: parse".to_string())
+}
+
+/// `scarp steep-subtyping SIGNATURE CASES`.
+pub fn subtyping_main(signature: &str, cases: &str) -> String {
+    let Ok(sig) = parse_signature(signature) else {
+        return "error: signature\n".to_string();
+    };
+    let declared = Declared::new(&[sig]);
+    let mut out = String::new();
+    for line in cases.lines().filter(|l| !l.is_empty()) {
+        let fields: Vec<String> = line.split('\t').map(String::from).collect();
+        out.push_str(&run_subtyping_case(&declared, &fields));
+        out.push('\n');
+    }
+    out
+}
