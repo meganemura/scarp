@@ -1,0 +1,277 @@
+//! `Steep::Services::SignatureService`, as `steep check` drives it through
+//! `TypeCheckService`: one environment per target, built from the rbs
+//! gem's core and the target's libraries, then the signature files of the
+//! target and of every target not marked `unreferenced!`. Its status says
+//! what the target's signature files report:
+//!
+//! - a file that does not parse makes every parse error the only report
+//!   (`SyntaxErrorStatus`);
+//! - a duplicated declaration, a generic parameter mismatch, or an error
+//!   in a class's direct ancestors makes those errors the only report
+//!   (`AncestorErrorStatus`);
+//! - otherwise each file is validated (`LoadedStatus`).
+//!
+//! The boundary: it reads files and the Steepfile's target; it returns
+//! diagnostics per file and prints nothing.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use super::hierarchy::EnvHierarchy;
+use super::validator::Validator;
+use crate::diagnostic::Diagnostic;
+use crate::diagnostic::signature::{SignatureDiagnostic, from_rbs_error, syntax_error};
+use crate::project::Steepfile;
+use crate::rbs::ast::{Decl, Member, Signature, TypeName};
+use crate::rbs::builder::DefinitionBuilder;
+use crate::rbs::env::{Environment, FileId, SourceFile};
+use crate::rbs::errors::RbsError;
+use crate::rbs::loader::{LoadError, Loader};
+use crate::source::LineIndex;
+use crate::types::subtyping::Check;
+
+/// Every signature path of the project in the order Steep loads files
+/// (target by target, each path once), with the target that owns it: the
+/// first whose signature patterns match it, as `target_for_signature_path`.
+pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for target in &project.targets {
+        for p in target.signature_pattern().paths(&project.base_dir) {
+            let p = p.to_string_lossy().into_owned();
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            let owner = project
+                .targets
+                .iter()
+                .position(|t| t.signature_pattern().matches(&p));
+            if let Some(owner) = owner {
+                out.push((p, owner));
+            }
+        }
+    }
+    out
+}
+
+/// The signature diagnostics of the files target `index` owns, by path.
+pub fn target_diagnostics(
+    project: &Steepfile,
+    index: usize,
+    rbs_dir: &Path,
+) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
+    let target = &project.targets[index];
+    let all = signature_paths(project);
+    let own: Vec<String> = all
+        .iter()
+        .filter(|(_, owner)| *owner == index)
+        .map(|(p, _)| p.clone())
+        .collect();
+    let mut out: HashMap<String, Vec<Diagnostic>> =
+        own.iter().map(|p| (p.clone(), Vec::new())).collect();
+    if own.is_empty() {
+        return Ok(out);
+    }
+    // `update_signature`: the target's own files and those of every
+    // referenced target.
+    let loaded: Vec<&String> = all
+        .iter()
+        .filter(|(_, owner)| *owner == index || !project.targets[*owner].unreferenced)
+        .map(|(p, _)| p)
+        .collect();
+
+    let mut loader = Loader::new(rbs_dir);
+    for lib in &target.libraries {
+        let (name, version) = match lib.split_once(':') {
+            Some((n, v)) => (n, Some(v)),
+            None => (lib.as_str(), None),
+        };
+        loader.add_library(name, version);
+    }
+    let mut env = Environment::new();
+    match loader.load(&mut env) {
+        Ok(()) => {}
+        // A library that does not parse leaves Steep with only the core and
+        // a diagnostic on the library's own file, which is no project file.
+        Err(LoadError::Parse { .. }) => return Ok(out),
+        Err(e) => {
+            return Err(format!(
+                "cannot load the signatures of target {}: {e:?}",
+                target.name
+            ));
+        }
+    }
+    // Steep resolves the libraries before the project's files are added.
+    let mut env = env
+        .resolve_type_names()
+        .map_err(|e| format!("cannot resolve the library signatures: {}", e.class_name()))?;
+
+    let base = env.files.len();
+    let mut files: Vec<(String, String, LineIndex)> = Vec::new();
+    let mut parsed: Vec<Signature> = Vec::new();
+    let mut syntax_errors: Vec<(usize, SignatureDiagnostic)> = Vec::new();
+    for (i, path) in loaded.iter().enumerate() {
+        let full = project.base_dir.join(path);
+        let text = std::fs::read_to_string(&full)
+            .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
+        let index = LineIndex::new(&text);
+        match crate::rbs::parse_signature_in(&text, (base + i) as u32) {
+            Ok(sig) => parsed.push(sig),
+            Err(e) => {
+                syntax_errors.push((i, syntax_error(path, &text, &index, &e)));
+                parsed.push(Signature {
+                    uses: vec![],
+                    decls: vec![],
+                })
+            }
+        }
+        files.push(((*path).clone(), text, index));
+    }
+
+    let report = |out: &mut HashMap<String, Vec<Diagnostic>>,
+                  file: usize,
+                  d: &SignatureDiagnostic,
+                  index: &LineIndex| {
+        if let Some(ds) = out.get_mut(&files_path(&files, file))
+            && let Some(lsp) = d.to_lsp(index)
+        {
+            ds.push(lsp);
+        }
+    };
+
+    if !syntax_errors.is_empty() {
+        for (i, d) in &syntax_errors {
+            report(&mut out, *i, d, &files[*i].2);
+        }
+        return Ok(out);
+    }
+
+    // `update_env`: each file in turn, a loading error stopping only its file.
+    let mut errors: Vec<Box<RbsError>> = Vec::new();
+    for ((path, text, _), sig) in files.iter().zip(parsed) {
+        if let Err(e) = env.add_source(SourceFile::new(PathBuf::from(path), text.clone()), sig) {
+            errors.push(e);
+        }
+    }
+    if let Err(e) = env.validate_type_params() {
+        errors.push(e);
+    }
+    let file_of = |d: &SignatureDiagnostic| d.file().and_then(|f| f.checked_sub(base));
+    if !errors.is_empty() {
+        for e in &errors {
+            if let Some(d) = from_rbs_error(e)
+                && let Some(i) = file_of(&d)
+            {
+                report(&mut out, i, &d, &files[i].2);
+            }
+        }
+        return Ok(out);
+    }
+    let env = env
+        .resolve_type_names()
+        .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
+    let builder = DefinitionBuilder::new(&env);
+
+    // "Pre-loading one ancestors" of every class and interface.
+    let mut errors: Vec<Box<RbsError>> = Vec::new();
+    let ab = builder.ancestor_builder();
+    for name in env.class_decls.keys() {
+        if let Err(e) = ab.one_instance_ancestors(name) {
+            errors.push(e);
+        }
+        if let Err(e) = ab.one_singleton_ancestors(name) {
+            errors.push(e);
+        }
+    }
+    for name in env.interface_decls.keys() {
+        if let Err(e) = ab.one_interface_ancestors(name) {
+            errors.push(e);
+        }
+    }
+    if !errors.is_empty() {
+        let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+        for e in &errors {
+            if !seen.insert((e.class_name(), e.message(&env))) {
+                continue;
+            }
+            if let Some(d) = from_rbs_error(e)
+                && let Some(i) = file_of(&d)
+            {
+                report(&mut out, i, &d, &files[i].2);
+            }
+        }
+        return Ok(out);
+    }
+
+    let hierarchy = EnvHierarchy::new(&builder, target.implicitly_returns_nil);
+    let mut checker = Check::new(&hierarchy);
+    for (i, (path, _, index)) in files.iter().enumerate() {
+        if !out.contains_key(path) {
+            continue;
+        }
+        let file = base + i;
+        let mut validator = Validator::new(&mut checker, &builder);
+        validate_file(&mut validator, &env, file);
+        for d in validator.errors() {
+            if d.file() == Some(file) {
+                report(&mut out, i, d, index);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn files_path(files: &[(String, String, LineIndex)], i: usize) -> String {
+    files[i].0.clone()
+}
+
+/// `TypeCheckService#validate_signature` of a loaded target: the types the
+/// file declares, then its constants, then its globals.
+fn validate_file(validator: &mut Validator, env: &Environment, file: FileId) {
+    let mut names: Vec<TypeName> = Vec::new();
+    for source in env.sources.iter().filter(|s| s.file == file) {
+        for d in &source.decls {
+            each_declaration_type_name(d, &mut names);
+        }
+    }
+    for name in &names {
+        if name.is_class() {
+            validator.validate_one_class(name);
+        } else if name.is_interface() {
+            validator.validate_one_interface(name);
+        } else if name.is_alias() {
+            validator.validate_one_alias(name);
+        }
+    }
+    for entry in env.constant_decls.values() {
+        if entry.file == file {
+            validator.validate_one_constant(entry);
+        }
+    }
+    for entry in env.global_decls.values() {
+        if entry.file == file {
+            validator.validate_one_global(entry);
+        }
+    }
+}
+
+/// `Source::RBS#each_declaration_type_name`: a module's nested
+/// declarations before the module, each name once.
+fn each_declaration_type_name(d: &Decl, names: &mut Vec<TypeName>) {
+    let name = match d {
+        Decl::Class { name, members, .. } | Decl::Module { name, members, .. } => {
+            for m in members {
+                if let Member::Decl(inner) = m {
+                    each_declaration_type_name(inner, names);
+                }
+            }
+            name
+        }
+        Decl::Interface { name, .. } | Decl::TypeAlias { name, .. } => name,
+        Decl::ClassAlias { new_name, .. } | Decl::ModuleAlias { new_name, .. } => new_name,
+        Decl::Constant { .. } | Decl::Global { .. } => return,
+    };
+    if !names.contains(name) {
+        names.push(name.clone());
+    }
+}

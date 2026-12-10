@@ -1,0 +1,10 @@
+module NeedsComparable : Comparable
+end
+class Plain
+  include NeedsComparable
+end
+module NeedsIface : _Each[Integer]
+end
+class Plain2
+  include NeedsIface
+end

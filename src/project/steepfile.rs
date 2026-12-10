@@ -481,7 +481,12 @@ pub fn load(path: &Path) -> Result<Steepfile, SteepfileError> {
         line: 0,
         message: e.to_string(),
     })?;
-    let base_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    // `Path::new("Steepfile").parent()` is the empty path, which globs nothing; Steep's
+    // `Pathname("Steepfile").parent` is `.`.
+    let base_dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
     parse(&src, base_dir)
 }
 

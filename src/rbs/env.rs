@@ -988,12 +988,16 @@ impl Resolution<'_> {
                 annotations,
                 comment,
                 loc,
+                new_name_loc,
+                old_name_loc,
             } => Decl::ClassAlias {
                 new_name: new_name.with_prefix(prefix),
                 old_name: self.name(old_name, context),
                 annotations: annotations.clone(),
                 comment: comment.clone(),
                 loc: *loc,
+                new_name_loc: *new_name_loc,
+                old_name_loc: *old_name_loc,
             },
             Decl::ModuleAlias {
                 new_name,
@@ -1001,12 +1005,16 @@ impl Resolution<'_> {
                 annotations,
                 comment,
                 loc,
+                new_name_loc,
+                old_name_loc,
             } => Decl::ModuleAlias {
                 new_name: new_name.with_prefix(prefix),
                 old_name: self.name(old_name, context),
                 annotations: annotations.clone(),
                 comment: comment.clone(),
                 loc: *loc,
+                new_name_loc: *new_name_loc,
+                old_name_loc: *old_name_loc,
             },
         }
     }

@@ -14,7 +14,11 @@ pub mod loader;
 pub mod methods;
 pub mod resolver;
 pub mod subst;
+pub mod tsort;
+pub mod type_alias_dependency;
+pub mod type_alias_regularity;
 pub mod types;
+pub mod validator;
 pub mod variance;
 
 pub use convert::{ParseError, parse_signature, parse_signature_in};

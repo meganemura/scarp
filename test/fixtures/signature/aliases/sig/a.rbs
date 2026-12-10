@@ -1,0 +1,11 @@
+class Klass
+end
+module Mod
+end
+class BadClassAlias = Mod
+module BadModuleAlias = Klass
+class Cyc1 = Cyc2
+class Cyc2 = Cyc1
+type rec = rec
+type nonreg[T] = Array[nonreg[Array[T]]]
+type ok[T] = T | Array[ok[T]]

@@ -488,6 +488,7 @@ impl<'a> Dumper<'a> {
                 annotations,
                 comment,
                 loc,
+                ..
             } => {
                 format!(
                     "{}(class-alias {} {} {} {}){}",
@@ -505,6 +506,7 @@ impl<'a> Dumper<'a> {
                 annotations,
                 comment,
                 loc,
+                ..
             } => {
                 format!(
                     "{}(module-alias {} {} {} {}){}",

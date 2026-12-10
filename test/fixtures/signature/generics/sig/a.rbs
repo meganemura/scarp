@@ -1,0 +1,13 @@
+class Box[out T]
+  def set: (T) -> void
+end
+class Bounded[T < Integer]
+end
+class UseBounded
+  def x: () -> Bounded[String]
+  def y: () -> Array[Integer, String]
+end
+class Defaults[A, B = A]
+end
+class BadDefault[A < Integer = String]
+end

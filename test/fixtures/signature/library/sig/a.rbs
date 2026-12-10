@@ -1,0 +1,5 @@
+class UsesPath
+  def p: () -> Pathname
+  def q: () -> Set[Integer]
+  def r: () -> OptionParser
+end

@@ -1,0 +1,4 @@
+class G[A]
+end
+class G[A, B]
+end

@@ -362,6 +362,8 @@ pub enum Decl {
         annotations: Vec<Annotation>,
         comment: Option<Comment>,
         loc: Loc,
+        new_name_loc: Loc,
+        old_name_loc: Loc,
     },
     ModuleAlias {
         new_name: TypeName,
@@ -369,6 +371,8 @@ pub enum Decl {
         annotations: Vec<Annotation>,
         comment: Option<Comment>,
         loc: Loc,
+        new_name_loc: Loc,
+        old_name_loc: Loc,
     },
 }
 

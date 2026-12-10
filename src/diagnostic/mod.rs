@@ -2,6 +2,7 @@
 //! Ruby diagnostic is reported and at which severity.
 
 pub mod presets;
+pub mod signature;
 
 /// LSP severities, in LSP order: a smaller number is more severe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

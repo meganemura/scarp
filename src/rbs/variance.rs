@@ -49,6 +49,18 @@ impl VarianceResult {
         };
     }
 
+    /// `incompatible?`: the parameters whose annotation the usage breaks,
+    /// in the parameters' order, or `None` when there is none.
+    pub fn incompatible(&self, params: &[super::ast::TypeParam]) -> Option<Vec<String>> {
+        let mut set: Vec<String> = Vec::new();
+        for p in params {
+            if !self.compatible(&p.name, p.variance) && !set.contains(&p.name) {
+                set.push(p.name.clone());
+            }
+        }
+        (!set.is_empty()).then_some(set)
+    }
+
     pub fn includes(&self, name: &str) -> bool {
         self.result.iter().any(|(n, _)| n == name)
     }
@@ -93,6 +105,25 @@ impl VarianceCalculator<'_> {
         if let Some(b) = &method_type.block {
             self.function(&b.func, &mut result, Variance::Contravariant)?;
         }
+        Ok(result)
+    }
+
+    /// `in_type_alias`: the alias body, read in a covariant position.
+    pub fn in_type_alias(&self, name: &TypeName) -> Result<VarianceResult, Box<RbsError>> {
+        let entry = self
+            .env
+            .type_alias_decls
+            .get(name)
+            .ok_or_else(|| RbsError::Runtime(format!("not an alias: {name}")))?;
+        let super::ast::Decl::TypeAlias {
+            type_params, ty, ..
+        } = entry.decl.as_ref()
+        else {
+            unreachable!("a type alias entry holds a type alias")
+        };
+        let variables: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
+        let mut result = VarianceResult::new(&variables);
+        self.ty(ty, &mut result, Variance::Covariant)?;
         Ok(result)
     }
 

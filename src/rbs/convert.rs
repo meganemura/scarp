@@ -544,6 +544,8 @@ impl<'s> Conv<'s> {
                 annotations: self.annotations(a.annotations()),
                 comment: self.comment(a.comment()),
                 loc: loc(a.location()),
+                new_name_loc: loc(a.new_name_location()),
+                old_name_loc: loc(a.old_name_location()),
             },
             Node::ModuleAlias(a) => Decl::ModuleAlias {
                 new_name: type_name(a.new_name()),
@@ -551,6 +553,8 @@ impl<'s> Conv<'s> {
                 annotations: self.annotations(a.annotations()),
                 comment: self.comment(a.comment()),
                 loc: loc(a.location()),
+                new_name_loc: loc(a.new_name_location()),
+                old_name_loc: loc(a.old_name_location()),
             },
             _ => unreachable!("not a declaration"),
         }
