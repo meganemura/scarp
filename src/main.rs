@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping SIGNATURE CASES";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping SIGNATURE CASES\n       scarp steep-annotations CORE_DIR FILE...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,7 +60,13 @@ fn main() -> ExitCode {
             print!("{}", scarp::types::debug::subtyping_main(&signature, &cases));
             ExitCode::SUCCESS
         }
-        Some("rbs-dump") => {
+Some("steep-annotations") if args.len() >= 2 => {
+    let out = scarp::annotation::dump::main(std::path::Path::new(&args[1]), &args[2..]);
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    ExitCode::SUCCESS
+}
+Some("rbs-dump") => {
             for path in &args[1..] {
                 let src = std::fs::read_to_string(path).expect("read file");
                 if args.len() > 2 {
