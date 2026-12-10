@@ -1,0 +1,14 @@
+class Parent
+  @x: Integer
+  @@cv: Integer
+end
+class Child < Parent
+  @x: String
+  @@cv: String
+  attr_reader y: Integer
+  @y: String
+end
+class MixedDup
+  def m: () -> void
+  def m: () -> void
+end

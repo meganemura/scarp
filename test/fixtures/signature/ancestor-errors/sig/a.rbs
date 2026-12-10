@@ -1,0 +1,6 @@
+class Dup
+end
+interface _Dup
+end
+interface _Dup
+end

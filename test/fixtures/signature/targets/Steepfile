@@ -1,0 +1,7 @@
+target :app do
+  signature "sig/app"
+end
+
+target :lib do
+  signature "sig"
+end

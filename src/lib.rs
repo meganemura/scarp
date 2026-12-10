@@ -6,5 +6,6 @@ pub mod expectations;
 pub mod project;
 pub mod rbs;
 pub mod ruby;
+pub mod signature;
 pub mod source;
 pub mod types;

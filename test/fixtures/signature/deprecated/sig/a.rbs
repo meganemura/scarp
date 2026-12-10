@@ -1,0 +1,12 @@
+%a{deprecated}
+class Old
+end
+%a{deprecated: use New}
+class Older
+end
+%a{deprecated}
+type old_alias = Integer
+class User
+  def a: (Old) -> Older
+  def b: () -> old_alias
+end

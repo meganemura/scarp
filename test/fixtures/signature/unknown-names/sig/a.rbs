@@ -1,0 +1,8 @@
+class Foo
+  def foo: (Bar) -> String1
+  attr_reader x: _NoIface
+  @y: NoClass[Integer]
+end
+FOO: Missing
+$glob: alias_missing
+type t = Nope

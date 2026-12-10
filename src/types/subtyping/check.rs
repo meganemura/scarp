@@ -135,6 +135,16 @@ impl<'h> Check<'h> {
         r
     }
 
+    /// `push_variable_bounds` for a caller that runs more than a closure of
+    /// the check between the push and the pop; `pop_variable_bounds` ends it.
+    pub fn push_bounds(&mut self, bounds: Vec<(String, Option<Ty>)>) {
+        self.bounds.push(bounds);
+    }
+
+    pub fn pop_bounds(&mut self) {
+        self.bounds.pop();
+    }
+
     pub fn type_param_bounds(params: &[TypeParam]) -> Vec<(String, Option<Ty>)> {
         params
             .iter()
