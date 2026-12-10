@@ -9,6 +9,7 @@ pub mod method_name;
 pub mod project;
 pub mod rbs;
 pub mod ruby;
+pub mod services;
 pub mod signature;
 pub mod source;
 pub mod type_inference;

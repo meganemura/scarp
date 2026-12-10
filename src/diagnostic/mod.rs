@@ -38,7 +38,8 @@ impl Level {
     }
 }
 
-/// A position as LSP counts it: zero-based line, and character in UTF-16 code units.
+/// A position as Steep reports it: zero-based line, and character in code points (Steep does
+/// not convert to the UTF-16 units LSP specifies).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position {
     pub line: usize,
@@ -85,6 +86,15 @@ impl RubyConfig {
                 true
             }
             None => false,
+        }
+    }
+
+    /// `LSPFormatter#severity_for`: `config.fetch(klass, :error)`, so a name the configuration
+    /// does not hold is an error, and one it holds as `nil` is hidden.
+    pub fn severity(&self, name: &str) -> Option<Level> {
+        match self.levels.iter().find(|(n, _)| *n == name) {
+            Some((_, level)) => *level,
+            None => Some(Level::Error),
         }
     }
 

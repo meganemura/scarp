@@ -17,10 +17,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::interface::EnvHierarchy;
 use super::validator::Validator;
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::signature::{SignatureDiagnostic, from_rbs_error, syntax_error};
+use crate::interface::EnvHierarchy;
 use crate::project::Steepfile;
 use crate::rbs::ast::{Decl, Member, Signature, TypeName};
 use crate::rbs::builder::DefinitionBuilder;
@@ -54,12 +54,41 @@ pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
     out
 }
 
+/// What `SignatureService#current_subtyping` answers for a target, which decides whether
+/// `TypeCheckService#typecheck_source` checks the target's Ruby files at all.
+pub enum Signatures<'a, 'e> {
+    /// `LoadedStatus`: the environment the target's Ruby files are checked against.
+    Loaded(&'a EnvHierarchy<'e>),
+    /// A syntax or ancestor error left no subtyping: Steep checks no Ruby file of the target.
+    Failed,
+}
+
+/// The callback `check_target` hands the target's signature status to.
+pub type OnSignatures<'f> = &'f mut dyn FnMut(Signatures<'_, '_>);
+
 /// The signature diagnostics of the files target `index` owns, by path.
 pub fn target_diagnostics(
     project: &Steepfile,
     index: usize,
     rbs_dir: &Path,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
+    check_target(project, index, rbs_dir, None)
+}
+
+/// `target_diagnostics`, then `ruby` with the target's signature status while its environment
+/// is alive, so the target's Ruby files are checked inside it. The environment is built once
+/// per target, as Steep's `SignatureService` is.
+pub fn check_target(
+    project: &Steepfile,
+    index: usize,
+    rbs_dir: &Path,
+    mut ruby: Option<OnSignatures<'_>>,
+) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
+    let failed = |ruby: &mut Option<OnSignatures<'_>>| {
+        if let Some(f) = ruby.as_mut() {
+            f(Signatures::Failed);
+        }
+    };
     let target = &project.targets[index];
     let all = signature_paths(project);
     let own: Vec<String> = all
@@ -69,7 +98,8 @@ pub fn target_diagnostics(
         .collect();
     let mut out: HashMap<String, Vec<Diagnostic>> =
         own.iter().map(|p| (p.clone(), Vec::new())).collect();
-    if own.is_empty() {
+    // A target without signature files still loads its environment for its Ruby files.
+    if own.is_empty() && ruby.is_none() {
         return Ok(out);
     }
     // `update_signature`: the target's own files and those of every
@@ -93,7 +123,11 @@ pub fn target_diagnostics(
         Ok(()) => {}
         // A library that does not parse leaves Steep with only the core and
         // a diagnostic on the library's own file, which is no project file.
-        Err(LoadError::Parse { .. }) => return Ok(out),
+        // Steep would also report `Ruby::LibraryRBSError` on each Ruby file then; not ported.
+        Err(LoadError::Parse { .. }) => {
+            failed(&mut ruby);
+            return Ok(out);
+        }
         Err(e) => {
             return Err(format!(
                 "cannot load the signatures of target {}: {e:?}",
@@ -143,6 +177,7 @@ pub fn target_diagnostics(
         for (i, d) in &syntax_errors {
             report(&mut out, *i, d, &files[*i].2);
         }
+        failed(&mut ruby);
         return Ok(out);
     }
 
@@ -165,6 +200,7 @@ pub fn target_diagnostics(
                 report(&mut out, i, &d, &files[i].2);
             }
         }
+        failed(&mut ruby);
         return Ok(out);
     }
     let env = env
@@ -200,6 +236,7 @@ pub fn target_diagnostics(
                 report(&mut out, i, &d, &files[i].2);
             }
         }
+        failed(&mut ruby);
         return Ok(out);
     }
 
@@ -217,6 +254,10 @@ pub fn target_diagnostics(
                 report(&mut out, i, d, index);
             }
         }
+    }
+    drop(checker);
+    if let Some(f) = ruby.as_mut() {
+        f(Signatures::Loaded(&hierarchy));
     }
     Ok(out)
 }

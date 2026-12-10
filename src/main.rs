@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -12,12 +12,23 @@ fn main() -> ExitCode {
             let mut options = scarp::check::Options {
                 steepfile: PathBuf::from("Steepfile"),
                 save_expectations: None,
+                severity_level: Some(scarp::diagnostic::Level::Warning),
             };
             for arg in &args[1..] {
                 if let Some(v) = arg.strip_prefix("--steepfile=") {
                     options.steepfile = PathBuf::from(v);
                 } else if let Some(v) = arg.strip_prefix("--save-expectations=") {
                     options.save_expectations = Some(PathBuf::from(v));
+                } else if let Some(v) = arg.strip_prefix("--severity-level=") {
+                    // `hint` keeps everything, as Steep's `keep_diagnostic?` does.
+                    match scarp::diagnostic::Level::from_symbol(v) {
+                        Some(scarp::diagnostic::Level::Hint) => options.severity_level = None,
+                        Some(level) => options.severity_level = Some(level),
+                        None => {
+                            eprintln!("{USAGE}");
+                            return ExitCode::from(2);
+                        }
+                    }
                 } else if arg == "--save-expectations" {
                     options.save_expectations = Some(PathBuf::from("steep_expectations.yml"));
                 } else {
