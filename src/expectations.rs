@@ -85,7 +85,8 @@ fn scalar(s: &str, indent: usize) -> String {
     if s.contains('\n') {
         let trailing_space = s.lines().any(|l| l.ends_with(' ') || l.ends_with('\t'));
         if !trailing_space && !s.starts_with(' ') && !s.ends_with('\n') {
-            let pad = " ".repeat(indent);
+            // Psych indents a block's lines two spaces past the key that holds it.
+            let pad = " ".repeat(indent + 2);
             let mut out = String::from("|-");
             for line in s.split('\n') {
                 out.push('\n');
