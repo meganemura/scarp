@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp ruby-dump FILE...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +32,21 @@ fn main() -> ExitCode {
                     ExitCode::from(2)
                 }
             }
+        }
+        Some("ruby-dump") => {
+            for path in &args[1..] {
+                let src =
+                    scarp::ruby::translate::buffer_source(&std::fs::read(path).expect("read file"));
+                if args.len() > 2 {
+                    println!("== {}", path);
+                }
+                let tree = scarp::ruby::translate::parse(&src, path);
+                if let Err(e) = &tree {
+                    eprintln!("{path}: {e}");
+                }
+                print!("{}", scarp::ruby::dump::dump(&src, &tree));
+            }
+            ExitCode::SUCCESS
         }
         Some("rbs-dump") => {
             for path in &args[1..] {

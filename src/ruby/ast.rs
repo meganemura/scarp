@@ -1,0 +1,204 @@
+//! The Ruby syntax tree Steep type checks: the tree of the parser gem, as
+//! `Prism::Translation::Parser34` builds it with Steep's builder settings.
+//!
+//! Steep's checker matches on parser-gem node types (`send`, `lvasgn`, `kwbegin`, ...) and reports
+//! ranges from parser-gem location maps (`selector`, `keyword`, `name`, ...). Building the same
+//! tree lets the checker be ported rule by rule and lets every range be compared with Steep's.
+//! Offsets are bytes; the dump and the diagnostics turn them into characters.
+
+/// A byte range in the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Range {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Range {
+    pub fn new(start: usize, end: usize) -> Range {
+        Range { start, end }
+    }
+
+    /// `Parser::Source::Range#join`: the smallest range that covers both.
+    pub fn join(self, other: Range) -> Range {
+        Range {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+        }
+    }
+}
+
+/// The class of a parser-gem location map. It decides which fields a map has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapKind {
+    /// A node built with no location (`numargs`, the inner `Encoding` of `__ENCODING__`).
+    None,
+    Map,
+    Collection,
+    Condition,
+    Constant,
+    Definition,
+    For,
+    Heredoc,
+    Index,
+    Keyword,
+    MethodDefinition,
+    Operator,
+    RescueBody,
+    Send,
+    Ternary,
+    Variable,
+}
+
+impl MapKind {
+    pub fn class_name(self) -> &'static str {
+        match self {
+            MapKind::None => "nil",
+            MapKind::Map => "Map",
+            MapKind::Collection => "Collection",
+            MapKind::Condition => "Condition",
+            MapKind::Constant => "Constant",
+            MapKind::Definition => "Definition",
+            MapKind::For => "For",
+            MapKind::Heredoc => "Heredoc",
+            MapKind::Index => "Index",
+            MapKind::Keyword => "Keyword",
+            MapKind::MethodDefinition => "MethodDefinition",
+            MapKind::Operator => "Operator",
+            MapKind::RescueBody => "RescueBody",
+            MapKind::Send => "Send",
+            MapKind::Ternary => "Ternary",
+            MapKind::Variable => "Variable",
+        }
+    }
+}
+
+/// A location map: its class, its expression, and the named ranges that are set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Map {
+    pub kind: MapKind,
+    pub expression: Option<Range>,
+    fields: Vec<(&'static str, Range)>,
+}
+
+impl Map {
+    pub fn none() -> Map {
+        Map {
+            kind: MapKind::None,
+            expression: None,
+            fields: Vec::new(),
+        }
+    }
+
+    pub fn new(
+        kind: MapKind,
+        expression: Option<Range>,
+        fields: &[(&'static str, Option<Range>)],
+    ) -> Map {
+        Map {
+            kind,
+            expression,
+            fields: fields
+                .iter()
+                .filter_map(|(k, v)| v.map(|r| (*k, r)))
+                .collect(),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Range> {
+        self.fields
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, r)| *r)
+    }
+
+    pub fn fields(&self) -> &[(&'static str, Range)] {
+        &self.fields
+    }
+
+    pub fn with(mut self, name: &'static str, range: Option<Range>) -> Map {
+        self.fields.retain(|(k, _)| *k != name);
+        if let Some(r) = range {
+            self.fields.push((name, r));
+        }
+        self
+    }
+
+    pub fn with_expression(mut self, range: Option<Range>) -> Map {
+        self.expression = range;
+        self
+    }
+}
+
+/// A child of a node, as the parser gem's children array holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Nil,
+    Node(Box<Node>),
+    Sym(String),
+    /// String contents, as bytes: a literal can hold any bytes.
+    Str(Vec<u8>),
+    /// An integer in decimal.
+    Int(String),
+    Float(f64),
+    /// Numerator and denominator in decimal, reduced.
+    Rational(String, String),
+    Complex(Box<Value>, Box<Value>),
+}
+
+impl Value {
+    pub fn node(&self) -> Option<&Node> {
+        match self {
+            Value::Node(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    pub fn sym(&self) -> Option<&str> {
+        match self {
+            Value::Sym(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+impl From<Node> for Value {
+    fn from(n: Node) -> Value {
+        Value::Node(Box::new(n))
+    }
+}
+
+impl From<Option<Node>> for Value {
+    fn from(n: Option<Node>) -> Value {
+        match n {
+            Some(n) => Value::Node(Box::new(n)),
+            None => Value::Nil,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub ty: &'static str,
+    pub children: Vec<Value>,
+    pub loc: Map,
+}
+
+impl Node {
+    pub fn new(ty: &'static str, children: Vec<Value>, loc: Map) -> Node {
+        Node { ty, children, loc }
+    }
+
+    pub fn expression(&self) -> Option<Range> {
+        self.loc.expression
+    }
+
+    /// `AST::Node#updated(type)`.
+    pub fn updated(mut self, ty: &'static str) -> Node {
+        self.ty = ty;
+        self
+    }
+
+    pub fn child_node(&self, i: usize) -> Option<&Node> {
+        self.children.get(i).and_then(Value::node)
+    }
+}

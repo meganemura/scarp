@@ -3,7 +3,7 @@
 #
 #   ruby test/compat/run.rb [--scarp PATH] [--refresh] [--show] [PROJECT_DIR ...]
 #
-# Without project directories it runs every smoke project of Steep v2.1.0 (test/compat/fetch-smoke).
+# Without project directories it runs every smoke project of Steep v2.1.0 (test/support/fetch-corpora).
 # Each project is copied to tmp/compat/work, so neither tool writes into the original. Steep's
 # result is kept in tmp/compat/steep and reused until --refresh.
 
@@ -29,7 +29,7 @@ until args.empty?
 end
 if dirs.empty?
   smoke = File.join(ROOT, "tmp/steep/smoke")
-  abort "no projects: run test/compat/fetch-smoke first" unless Dir.exist?(smoke)
+  abort "no projects: run test/support/fetch-corpora first" unless Dir.exist?(smoke)
   dirs = Dir.children(smoke).sort.map { File.join(smoke, _1) }.select { File.file?(File.join(_1, "Steepfile")) }
 end
 

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Clones the two outside corpora the tests read into tmp/:
+#   tmp/steep   Steep v2.1.0, for its smoke projects (test/compat/run.rb)
+#   tmp/prism   prism v2.1.0, for its syntax fixtures (tests/ruby_parity.rs)
+# Each tag matches the version the Gemfile and Cargo.toml pin.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+
+fetch() {
+  dest="$root/tmp/$1"
+  if [ -d "$dest" ]; then
+    echo "$dest already exists"
+  else
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$3" "$2" "$dest"
+    echo "cloned $2 $3 into $dest"
+  fi
+}
+
+fetch steep https://github.com/soutaro/steep.git v2.1.0
+fetch prism https://github.com/ruby/prism.git v2.1.0
