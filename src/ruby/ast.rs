@@ -143,6 +143,29 @@ pub enum Value {
     /// Numerator and denominator in decimal, reduced.
     Rational(String, String),
     Complex(Box<Value>, Box<Value>),
+    /// The type comment of an `assertion` or `tapp` node, which Steep's `Source` puts in the tree
+    /// as the second child (`AST::Node::TypeAssertion`, `AST::Node::TypeApplication`). It is not
+    /// a node: `each_child_node` passes over it, as it passes over every non-node child.
+    TypeComment(TypeComment),
+}
+
+/// Which Steep object a `TypeComment` stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeCommentKind {
+    /// `#: T`, an `AST::Node::TypeAssertion`.
+    Assertion,
+    /// `#$ T, U`, an `AST::Node::TypeApplication`.
+    Application,
+}
+
+/// A type comment: its kind and the range of its text after `#` and the spaces around it, the
+/// `location` Steep gives the object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeComment {
+    pub kind: TypeCommentKind,
+    pub location: Range,
+    /// The text of `location`.
+    pub source: String,
 }
 
 impl Value {

@@ -4050,6 +4050,12 @@ fn ends_with_escaped_n(line: &[u8]) -> bool {
 
 /// The parser-gem tree of a Ruby source, or the first syntax error prism reports.
 pub fn parse(src: &[u8], path: &str) -> Result<Option<Node>, String> {
+    parse_with_comments(src, path).map(|(n, _)| n)
+}
+
+/// `parse_with_comments`: the tree and the byte range of every comment, `#` and `=begin` alike,
+/// in source order.
+pub fn parse_with_comments(src: &[u8], path: &str) -> Result<(Option<Node>, Vec<Range>), String> {
     // The options `Prism::Translation::Parser34` passes: Ruby 3.4 syntax, and a partial script,
     // so a `break` or `next` at the top level is not an error.
     let options = ruby_prism::Options::default()
@@ -4061,8 +4067,12 @@ pub fn parse(src: &[u8], path: &str) -> Result<Option<Node>, String> {
     if let Some(e) = result.errors().next() {
         return Err(bytes_str(e.message()));
     }
+    let comments = result
+        .comments()
+        .map(|c| r(&c.location()))
+        .collect();
     let mut t = Translator::new(src, path);
-    Ok(t.visit(&result.node()))
+    Ok((t.visit(&result.node()), comments))
 }
 
 /// The source as the parser gem's `Source::Buffer` holds it: every `\r\n` becomes `\n`. Steep's
