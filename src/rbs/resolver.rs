@@ -540,3 +540,12 @@ impl ConstantResolver<'_> {
         self.table.borrow().constants_table.get(name).cloned()
     }
 }
+
+impl ConstantResolver<'_> {
+    /// `table.children(name)`: the constants declared directly in a
+    /// module, without its ancestors', which a constant declaration in the
+    /// module's own scope reads.
+    pub fn table_children(&self, name: &TypeName) -> Option<ConstantTable> {
+        self.table.borrow().children_table.get(name).cloned()
+    }
+}

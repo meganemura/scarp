@@ -16,8 +16,8 @@ use crate::types::{FreeVar, NameKind, Substitution, Ty};
 #[derive(Debug)]
 pub struct UnsatisfiableConstraint {
     pub var: String,
-    pub sub_type: String,
-    pub super_type: String,
+    pub sub_type: Ty,
+    pub super_type: Ty,
     pub result: Res,
 }
 
@@ -259,7 +259,7 @@ impl Constraints {
         self_type: Ty,
         instance_type: Option<Ty>,
         class_type: Option<Ty>,
-    ) -> Result<Substitution, UnsatisfiableConstraint> {
+    ) -> Result<Substitution, Box<UnsatisfiableConstraint>> {
         let mut vars = Vec::new();
         let mut types = Vec::new();
         for (var, _) in &self.dictionary {
@@ -267,8 +267,9 @@ impl Constraints {
                 continue;
             }
             if self.has_constraint(var) {
-                let relation =
-                    Relation::new(self.lower_bound(var, false), self.upper_bound(var, false));
+                let (lower_bound, upper_bound) =
+                    (self.lower_bound(var, false), self.upper_bound(var, false));
+                let relation = Relation::new(lower_bound.clone(), upper_bound.clone());
                 let mut empty = Constraints::empty();
                 let result = checker.check(
                     relation,
@@ -294,13 +295,12 @@ impl Constraints {
                     };
                     types.push(t);
                 } else {
-                    let rel = result.relation();
-                    return Err(UnsatisfiableConstraint {
+                    return Err(Box::new(UnsatisfiableConstraint {
                         var: var.clone(),
-                        sub_type: rel.sub_type.to_string(),
-                        super_type: rel.super_type.to_string(),
+                        sub_type: lower_bound,
+                        super_type: upper_bound,
                         result,
-                    });
+                    }));
                 }
             } else {
                 vars.push(var.clone());

@@ -951,7 +951,7 @@ impl<'h> Check<'h> {
             Some(self.class_type()),
         ) {
             Ok(_) => success(relation),
-            Err(e) => failure(relation, FailureError::UnsatisfiedConstraints(Box::new(e))),
+            Err(e) => failure(relation, FailureError::UnsatisfiedConstraints(e)),
         }
     }
 

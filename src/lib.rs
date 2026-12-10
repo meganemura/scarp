@@ -2,6 +2,7 @@
 
 pub mod annotation;
 pub mod check;
+pub mod construction;
 pub mod diagnostic;
 pub mod expectations;
 pub mod interface;

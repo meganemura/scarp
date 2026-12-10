@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,6 +71,7 @@ fn main() -> ExitCode {
         }
         Some("steep-subtyping") => steep_env_command(&args[1..], true),
         Some("steep-shapes") => steep_env_command(&args[1..], false),
+        Some("steep-typecheck") => steep_typecheck(&args[1..]),
         Some("rbs-dump") => {
             for path in &args[1..] {
                 let src = std::fs::read_to_string(path).expect("read file");
@@ -206,4 +207,47 @@ fn steep_env_command(args: &[String], subtyping: bool) -> ExitCode {
     use std::io::Write;
     let _ = std::io::stdout().write_all(out.as_bytes());
     ExitCode::SUCCESS
+}
+
+/// `scarp steep-typecheck`: every Ruby diagnostic of each file, in the form
+/// of `test/support/steep_typecheck.rb`. The check recurses as deep as the
+/// tree, so it runs on a thread with a large stack.
+fn steep_typecheck(args: &[String]) -> ExitCode {
+    let mut rbs_dir: Option<PathBuf> = None;
+    let mut sigs: Vec<PathBuf> = Vec::new();
+    let mut libs: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--rbs-dir" => rbs_dir = it.next().map(PathBuf::from),
+            "--sig" => sigs.extend(it.next().map(PathBuf::from)),
+            "--lib" => libs.extend(it.next().cloned()),
+            _ => files.push(a.clone()),
+        }
+    }
+    let Some(rbs_dir) = rbs_dir else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let out = std::thread::Builder::new()
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || {
+            scarp::construction::debug::load_environment(&rbs_dir, &libs, &sigs)
+                .map(|env| scarp::construction::debug::main(&env, &files))
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
+    match out {
+        Ok(out) => {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(out.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
 }
