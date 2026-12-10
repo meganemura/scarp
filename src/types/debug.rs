@@ -7,6 +7,7 @@
 
 use super::declared::Declared;
 use super::factory::Factory;
+use super::hierarchy::Hierarchy;
 use super::method_type::MethodType;
 use super::substitution::Substitution;
 use super::ty::{FreeVar, FreeVars, Ty};
@@ -200,7 +201,7 @@ fn non_symbol_key(t: &Ty) -> bool {
 }
 
 /// One answer line of `scarp steep-subtyping` for one case line.
-pub fn run_subtyping_case(declared: &Declared, fields: &[String]) -> String {
+pub fn run_subtyping_case(hierarchy: &dyn Hierarchy, fields: &[String]) -> String {
     use super::subtyping::result::failure_path;
     use super::subtyping::{Check, CheckResult, Constraints, Relation};
 
@@ -222,7 +223,7 @@ pub fn run_subtyping_case(declared: &Declared, fields: &[String]) -> String {
         let unknowns = list("unknowns");
         let mut vars = list("vars");
         vars.extend(unknowns.iter().cloned());
-        let factory = Factory::new(declared);
+        let factory = Factory::new(hierarchy);
         let ty = |s: &str| parse_type(s, &vars).map(|t| factory.ty(&t));
         let mut bounds = Vec::new();
         for b in list("bounds") {
@@ -237,7 +238,7 @@ pub fn run_subtyping_case(declared: &Declared, fields: &[String]) -> String {
         let self_type = ty(opt("self").unwrap_or("self"))?;
         let instance_type = ty(opt("instance").unwrap_or("instance"))?;
         let class_type = ty(opt("class").unwrap_or("class"))?;
-        let mut checker = Check::new(declared);
+        let mut checker = Check::new(hierarchy);
         let result = checker.push_variable_bounds(bounds, |c| {
             c.check(
                 relation,
@@ -268,19 +269,4 @@ pub fn run_subtyping_case(declared: &Declared, fields: &[String]) -> String {
         Some(out)
     };
     parse().unwrap_or_else(|| "error: parse".to_string())
-}
-
-/// `scarp steep-subtyping SIGNATURE CASES`.
-pub fn subtyping_main(signature: &str, cases: &str) -> String {
-    let Ok(sig) = parse_signature(signature) else {
-        return "error: signature\n".to_string();
-    };
-    let declared = Declared::new(&[sig]);
-    let mut out = String::new();
-    for line in cases.lines().filter(|l| !l.is_empty()) {
-        let fields: Vec<String> = line.split('\t').map(String::from).collect();
-        out.push_str(&run_subtyping_case(&declared, &fields));
-        out.push('\n');
-    }
-    out
 }

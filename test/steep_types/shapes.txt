@@ -1,0 +1,66 @@
+::Integer | ::String
+::Integer | ::String | nil
+::Integer?
+::Array[::Integer] | ::Array[::String]
+::Integer | ::Float
+::String | ::Symbol
+1 | 2
+1 | "a"
+:a | :b | ::Integer
+true | false
+bool
+nil
+::Integer & ::String
+::Integer & ::_ToStr
+::_ToS & ::_ToStr
+[::Integer, ::String]
+[]
+[::Integer]
+[::Symbol, [::Integer, ::String]]
+{ a: ::Integer, ?b: ::String }
+{ a: ::Integer }
+{ 1 => ::String, "k" => ::Symbol }
+^(::Integer) -> ::String
+^() { (::Integer) -> void } -> void
+^(?) -> untyped
+^() [self: ::String] -> void
+1
+"str"
+:sym
+true
+false
+::num
+::opt[::Integer]
+::list[::Integer]
+::boolish
+::array[::Integer]
+self	self=::Integer
+self	self=::String
+self	self=singleton(::Integer)
+self	self=::_ToS
+self	self=1
+self	self=bool
+self	self=^(::Integer) -> void
+self	self=::Array[::Integer]
+instance	instance=::Integer
+class	class=singleton(::Integer)
+::Integer	self=::String
+::Array[self]	self=::Integer
+A	vars=A	bounds=A:::Integer
+A	vars=A	bounds=A:::_ToS
+A	vars=A	bounds=A:
+A	vars=A
+A | ::String	vars=A	bounds=A:::Integer
+::Array[A]	vars=A
+untyped
+top
+bot
+void
+::Box[::Integer]
+::Cell[::String] | ::Cell[::Integer]
+::Box[::Integer] | ::Box[::String]
+::EachInt | ::Array[::Integer]
+::_Poly | ::_Mono
+::Dog | ::Cat
+::Hash[::Symbol, ::Integer] | ::Array[::Integer]
+::Enumerable[::Integer] | ::Array[::Integer]

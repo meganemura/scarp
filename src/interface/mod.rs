@@ -7,6 +7,7 @@
 //! the types of `crate::types`; it checks no program.
 
 pub mod builder;
+pub mod debug;
 pub mod hierarchy;
 
 pub use builder::Builder;

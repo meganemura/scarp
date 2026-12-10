@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping SIGNATURE CASES";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,15 +51,14 @@ fn main() -> ExitCode {
         Some("rbs-definitions") => rbs_definitions(&args[1..]),
         Some("steep-types") if args.len() == 3 => {
             let cases = std::fs::read_to_string(&args[2]).expect("read cases");
-            print!("{}", scarp::types::debug::main(std::path::Path::new(&args[1]), &cases));
+            print!(
+                "{}",
+                scarp::types::debug::main(std::path::Path::new(&args[1]), &cases)
+            );
             ExitCode::SUCCESS
         }
-        Some("steep-subtyping") if args.len() == 3 => {
-            let signature = std::fs::read_to_string(&args[1]).expect("read signature");
-            let cases = std::fs::read_to_string(&args[2]).expect("read cases");
-            print!("{}", scarp::types::debug::subtyping_main(&signature, &cases));
-            ExitCode::SUCCESS
-        }
+        Some("steep-subtyping") => steep_env_command(&args[1..], true),
+        Some("steep-shapes") => steep_env_command(&args[1..], false),
         Some("rbs-dump") => {
             for path in &args[1..] {
                 let src = std::fs::read_to_string(path).expect("read file");
@@ -143,4 +142,56 @@ fn rbs_definitions(args: &[String]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `scarp steep-subtyping` and `scarp steep-shapes`: answers on core and
+/// the `--sig` paths, in the form of `test/support/steep_subtyping.rb` and
+/// `test/support/steep_shapes.rb`. `--time` reports the build time on stderr.
+fn steep_env_command(args: &[String], subtyping: bool) -> ExitCode {
+    let mut rbs_dir: Option<PathBuf> = None;
+    let mut sigs: Vec<PathBuf> = Vec::new();
+    let mut cases: Option<PathBuf> = None;
+    let mut time = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--rbs-dir" => rbs_dir = it.next().map(PathBuf::from),
+            "--sig" => sigs.extend(it.next().map(PathBuf::from)),
+            "--cases" => cases = it.next().map(PathBuf::from),
+            "--time" => time = true,
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(rbs_dir), true) = (rbs_dir, !subtyping || cases.is_some()) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let cases = cases.map(|c| std::fs::read_to_string(c).expect("read cases"));
+    let start = std::time::Instant::now();
+    let env = match scarp::interface::debug::load_environment(&rbs_dir, &sigs) {
+        Ok(env) => env,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
+    let loaded = start.elapsed();
+    let out = if subtyping {
+        scarp::interface::debug::subtyping_main(&env, cases.as_deref().unwrap_or(""))
+    } else {
+        scarp::interface::debug::shapes_main(&env, cases.as_deref())
+    };
+    if time {
+        eprintln!(
+            "load: {:.3}s, answers: {:.3}s",
+            loaded.as_secs_f64(),
+            (start.elapsed() - loaded).as_secs_f64()
+        );
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(out.as_bytes());
+    ExitCode::SUCCESS
 }

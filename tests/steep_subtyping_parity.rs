@@ -1,30 +1,42 @@
 //! Steep's subtyping check, ported, must answer as Steep 2.1.0 answers on
-//! the relations of `test/steep_types/subtyping.txt` over the classes of
-//! `subtyping.rbs`: the result, its failure path, its error, and the
-//! constraints it leaves. scarp reads the signature through the stand-in
-//! `Declared` hierarchy; Steep through the rbs gem. This runs Steep.
+//! the relations of `test/steep_types/subtyping.txt` over the core
+//! signatures and the classes of `subtyping.rbs`: the result, its failure
+//! path, its error, and the constraints it leaves. Both read the signatures
+//! through their environment and definition builder. This runs Steep.
 
 use std::process::Command;
 
-fn bundle_available() -> bool {
-    Command::new("bundle")
-        .args(["exec", "ruby", "-e", "require 'steep'"])
+fn rbs_gem_dir() -> Option<String> {
+    let out = Command::new("bundle")
+        .args([
+            "exec",
+            "ruby",
+            "-e",
+            "require 'steep'; print Gem.loaded_specs.fetch('rbs').full_gem_path",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
-        .is_ok_and(|o| o.status.success())
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).unwrap())
 }
 
 #[test]
 fn relations_check_as_steep_checks_them() {
-    if !bundle_available() {
+    let Some(rbs_dir) = rbs_gem_dir() else {
         eprintln!("skipped: Steep is not installed (run `bundle install`)");
         return;
-    }
+    };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/steep_types");
     let (signature, cases) = (dir.join("subtyping.rbs"), dir.join("subtyping.txt"));
     let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
         .arg("steep-subtyping")
-        .args([&signature, &cases])
+        .args(["--rbs-dir", &rbs_dir])
+        .arg("--sig")
+        .arg(&signature)
+        .arg("--cases")
+        .arg(&cases)
         .output()
         .unwrap();
     assert!(

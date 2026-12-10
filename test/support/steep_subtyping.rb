@@ -4,8 +4,8 @@
 #
 #   ruby test/support/steep_subtyping.rb SIGNATURE CASES
 #
-# The environment holds SIGNATURE alone, without the core signatures, as
-# Steep's own subtyping tests build it. Each line of CASES is TAB-separated:
+# The environment holds the core signatures of the rbs gem and SIGNATURE,
+# as Steep loads a project. Each line of CASES is TAB-separated:
 # the subtype, the supertype, then any of `unknowns=A,B`, `vars=A,B` (type
 # variables the two types may name), `bounds=A:T,B:` (upper bounds in scope;
 # an empty bound binds the variable without one), and `self=T`,
@@ -16,7 +16,6 @@
 # constraints after the check.
 
 require "steep"
-require "tmpdir"
 
 module SteepSubtyping
   module_function
@@ -58,19 +57,15 @@ module SteepSubtyping
   end
 end
 
-signature = File.read(ARGV.fetch(0))
-Dir.mktmpdir do |dir|
-  File.write(File.join(dir, "fixture.rbs"), signature)
-  loader = RBS::EnvironmentLoader.new(core_root: nil)
-  loader.add(path: Pathname(dir))
-  env = RBS::Environment.new
-  loader.load(env: env)
-  env = env.resolve_type_names
-  factory = Steep::AST::Types::Factory.new(builder: RBS::DefinitionBuilder.new(env: env))
-  builder = Steep::Interface::Builder.new(factory, implicitly_returns_nil: true)
-  File.foreach(ARGV.fetch(1), chomp: true) do |l|
-    next if l.empty?
-    checker = Steep::Subtyping::Check.new(builder: builder)
-    puts SteepSubtyping.line(checker, factory, l.split("\t", -1))
-  end
+loader = RBS::EnvironmentLoader.new
+loader.add(path: Pathname(ARGV.fetch(0)))
+env = RBS::Environment.new
+loader.load(env: env)
+env = env.resolve_type_names
+factory = Steep::AST::Types::Factory.new(builder: RBS::DefinitionBuilder.new(env: env))
+builder = Steep::Interface::Builder.new(factory, implicitly_returns_nil: true)
+File.foreach(ARGV.fetch(1), chomp: true) do |l|
+  next if l.empty?
+  checker = Steep::Subtyping::Check.new(builder: builder)
+  puts SteepSubtyping.line(checker, factory, l.split("\t", -1))
 end

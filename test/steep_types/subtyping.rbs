@@ -1,67 +1,3 @@
-class BasicObject
-  def initialize: () -> void
-end
-
-class Object < BasicObject
-  def class: () -> class
-  def tap: { (self) -> untyped } -> self
-  def yield_self: [A] { (self) -> A } -> A
-  def to_s: -> String
-end
-
-class Class
-  def new: (*untyped) -> untyped
-  def allocate: -> untyped
-end
-
-class Module
-  def attr_reader: (Symbol) -> nil
-end
-
-class String
-  def to_str: -> String
-  def self.try_convert: (untyped) -> String
-end
-
-class Numeric
-end
-
-class Integer < Numeric
-  def to_int: -> Integer
-  def self.sqrt: (Integer) -> Integer
-end
-
-class Array[A]
-  def `[]`: (Integer) -> A
-  def `[]=`: (Integer, A) -> A
-  def fetch: (Integer) -> A
-end
-
-class Hash[A, B]
-  def `[]`: (A) -> B
-  def `[]=`: (A, B) -> B
-  def fetch: (A) -> B
-end
-
-class Symbol
-end
-
-module Kernel : BasicObject
-  def Integer: (untyped) -> Integer
-end
-
-class TrueClass
-end
-
-class FalseClass
-end
-
-class NilClass
-end
-
-class Proc
-end
-
 interface _A
   def foo: -> Integer
 end
@@ -77,14 +13,6 @@ end
 interface _AB
   def foo: -> Integer
   def bar: -> untyped
-end
-
-interface _Each[T]
-  def each: () { (T) -> void } -> void
-end
-
-interface _ToStr
-  def to_str: -> String
 end
 
 interface _Poly
@@ -163,7 +91,6 @@ end
 type num = Integer | String
 type opt[T] = T | nil
 type list[T] = [T, list[T]] | nil
-type boolish = bool
 
 interface _Poly2
   def map: [Y] (Y) -> Y

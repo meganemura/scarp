@@ -83,6 +83,7 @@ bot	::Integer
 { a: ::Integer }	{ a: ::Integer, ?b: ::String }
 { a: ::Integer }	{ a: ::Integer, b: ::String }
 { a: ::Integer }	::Hash[:a, ::Integer]
+{ a: ::Integer }	::Hash[::Symbol, ::Integer]
 ^(::Integer) -> ::String	^(::Integer) -> ::String
 ^(::Numeric) -> ::String	^(::Integer) -> ::Object
 ^(::Integer) -> ::String	^(::Numeric) -> ::String
