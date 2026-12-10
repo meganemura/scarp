@@ -16,7 +16,31 @@ use crate::ruby::ast::Node;
 use crate::type_inference::context::Context;
 use crate::type_inference::method_call::MethodCall;
 use crate::type_inference::node_key::IdMap;
+use crate::type_inference::type_env::TypeEnv;
 use crate::types::Ty;
+
+/// What `Typing` keeps for a node: a type, or Steep's `Logic::Env`, the
+/// type of a test (`a && b`, `a || b`) together with the envs it leaves on
+/// each branch. `Logic::Env` holds type environments, which `crate::types`
+/// does not know about, so it lives here rather than in `Ty`.
+#[derive(Clone)]
+pub enum NodeType<'a> {
+    Plain(Ty),
+    Env {
+        truthy: TypeEnv<'a>,
+        falsy: TypeEnv<'a>,
+        ty: Ty,
+    },
+}
+
+impl NodeType<'_> {
+    /// The value type: the plain type, or the `type` of a `Logic::Env`.
+    pub fn ty(&self) -> &Ty {
+        match self {
+            NodeType::Plain(t) | NodeType::Env { ty: t, .. } => t,
+        }
+    }
+}
 
 /// `Typing::UnknownNodeError`.
 #[derive(Clone, Debug)]
@@ -152,7 +176,7 @@ struct Inner<'a> {
     last_update: Cell<usize>,
     should_update: Cell<bool>,
     errors: RefCell<Vec<RubyDiagnostic>>,
-    typing: RefCell<IdMap<'a, Ty>>,
+    typing: RefCell<IdMap<'a, NodeType<'a>>>,
     root_context: Option<Rc<Context<'a>>>,
     method_calls: RefCell<IdMap<'a, MethodCall<'a>>>,
     cursor_context: RefCell<CursorContext<'a>>,
@@ -226,9 +250,19 @@ impl<'a> Typing<'a> {
 
     /// `add_typing(node, type, context)`.
     pub fn add_typing(&self, node: &'a Node, ty: Ty) -> Ty {
-        self.0.typing.borrow_mut().insert(node, ty.clone());
-        self.0.last_update.set(self.0.last_update.get() + 1);
+        self.add_node_type(node, NodeType::Plain(ty.clone()));
         ty
+    }
+
+    /// `add_typing` with a type that may be a `Logic::Env`.
+    pub fn add_node_type(&self, node: &'a Node, ty: NodeType<'a>) {
+        self.0.typing.borrow_mut().insert(node, ty);
+        self.0.last_update.set(self.0.last_update.get() + 1);
+    }
+
+    /// `method_calls[node]`: the call recorded in this typing alone.
+    pub fn own_call(&self, node: &Node) -> Option<MethodCall<'a>> {
+        self.0.method_calls.borrow().get(node).cloned()
     }
 
     /// `add_call(node, call)`.
@@ -242,13 +276,18 @@ impl<'a> Typing<'a> {
         self.0.typing.borrow().contains(node)
     }
 
-    /// `type_of(node:)`.
+    /// `type_of(node:)`, the value type of a `Logic::Env`.
     pub fn type_of(&self, node: &Node) -> Result<Ty, UnknownNodeError> {
+        self.node_type_of(node).map(|t| t.ty().clone())
+    }
+
+    /// `type_of(node:)`, keeping a `Logic::Env` as it is.
+    pub fn node_type_of(&self, node: &Node) -> Result<NodeType<'a>, UnknownNodeError> {
         if let Some(t) = self.0.typing.borrow().get(node) {
             return Ok(t.clone());
         }
         match &self.0.parent {
-            Some(p) => p.type_of(node),
+            Some(p) => p.node_type_of(node),
             None => Err(UnknownNodeError {
                 op: "type",
                 node_type: node.ty,
@@ -271,7 +310,7 @@ impl<'a> Typing<'a> {
     }
 
     /// `each_typing`: this typing's own entries, in insertion order.
-    pub fn each_typing(&self) -> Vec<(&'a Node, Ty)> {
+    pub fn each_typing(&self) -> Vec<(&'a Node, NodeType<'a>)> {
         self.0.typing.borrow().iter().map(|(n, t)| (n, t.clone())).collect()
     }
 
@@ -296,7 +335,7 @@ impl<'a> Typing<'a> {
             ));
         }
         for (node, ty) in self.each_typing() {
-            parent.add_typing(node, ty);
+            parent.add_node_type(node, ty);
         }
         for (node, call) in self.0.method_calls.borrow().iter() {
             parent.0.method_calls.borrow_mut().insert(node, call.clone());

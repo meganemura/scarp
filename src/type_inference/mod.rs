@@ -11,9 +11,11 @@
 pub mod block_params;
 pub mod constant_env;
 pub mod context;
+pub mod logic_type_interpreter;
 pub mod method_call;
 pub mod method_params;
 pub mod multiple_assignment;
+pub mod node_arena;
 pub mod node_key;
 pub mod send_args;
 pub mod type_env;
