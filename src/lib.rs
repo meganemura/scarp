@@ -3,6 +3,7 @@
 pub mod check;
 pub mod diagnostic;
 pub mod expectations;
+pub mod interface;
 pub mod project;
 pub mod rbs;
 pub mod ruby;

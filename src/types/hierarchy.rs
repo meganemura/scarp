@@ -1,7 +1,8 @@
 //! `Hierarchy`: what Steep's factory and subtyping check ask the RBS
-//! environment and its definition builders. scarp's environment is ported
-//! separately; this trait is the seam, and each method names the gem or
-//! Steep call it stands for, so an implementation answers exactly that.
+//! environment and its definition builders. `crate::interface::EnvHierarchy`
+//! answers it from the ported environment; this trait is the seam, and each
+//! method names the gem or Steep call it stands for, so an
+//! implementation answers exactly that.
 //!
 //! The boundary: the trait speaks in RBS types where the gem does (alias
 //! bodies, ancestor arguments, type parameters), and in Steep types only
