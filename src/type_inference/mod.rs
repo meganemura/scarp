@@ -9,6 +9,7 @@
 //! files do not depend on the port of TypeConstruction.
 
 pub mod block_params;
+pub mod case_when;
 pub mod constant_env;
 pub mod context;
 pub mod logic_type_interpreter;
