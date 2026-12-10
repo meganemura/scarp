@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::hierarchy::EnvHierarchy;
+use crate::interface::EnvHierarchy;
 use super::validator::Validator;
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::signature::{SignatureDiagnostic, from_rbs_error, syntax_error};
@@ -203,14 +203,14 @@ pub fn target_diagnostics(
         return Ok(out);
     }
 
-    let hierarchy = EnvHierarchy::new(&builder, target.implicitly_returns_nil);
+    let hierarchy = EnvHierarchy::new(&env, target.implicitly_returns_nil);
     let mut checker = Check::new(&hierarchy);
     for (i, (path, _, index)) in files.iter().enumerate() {
         if !out.contains_key(path) {
             continue;
         }
         let file = base + i;
-        let mut validator = Validator::new(&mut checker, &builder);
+        let mut validator = Validator::new(&mut checker, &hierarchy.definitions);
         validate_file(&mut validator, &env, file);
         for d in validator.errors() {
             if d.file() == Some(file) {

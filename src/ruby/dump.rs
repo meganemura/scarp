@@ -87,6 +87,12 @@ fn value(v: &Value, depth: usize, chars: &Chars, out: &mut String) {
             value(re, depth + 1, chars, out);
             value(im, depth + 1, chars, out);
         }
+        Value::TypeComment(c) => out.push_str(&format!(
+            "{pad}{:?} {}-{}\n",
+            c.kind,
+            chars.at(c.location.start),
+            chars.at(c.location.end)
+        )),
     }
 }
 

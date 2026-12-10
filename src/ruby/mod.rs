@@ -2,4 +2,6 @@
 
 pub mod ast;
 pub mod dump;
+pub mod node_helper;
+pub mod source;
 pub mod translate;

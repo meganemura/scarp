@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,6 +55,18 @@ fn main() -> ExitCode {
                 "{}",
                 scarp::types::debug::main(std::path::Path::new(&args[1]), &cases)
             );
+            ExitCode::SUCCESS
+        }
+        Some("steep-annotations") if args.len() >= 2 => {
+            let out = scarp::annotation::dump::main(std::path::Path::new(&args[1]), &args[2..]);
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(out.as_bytes());
+            ExitCode::SUCCESS
+        }
+        Some("steep-diagnostics") if args.len() == 3 => {
+            let signature = std::fs::read_to_string(&args[1]).expect("read signature");
+            let cases = std::fs::read_to_string(&args[2]).expect("read cases");
+            print!("{}", scarp::diagnostic::debug::main(&signature, &cases));
             ExitCode::SUCCESS
         }
         Some("steep-subtyping") => steep_env_command(&args[1..], true),
