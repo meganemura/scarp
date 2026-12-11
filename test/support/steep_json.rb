@@ -2,13 +2,17 @@
 # of `scarp check --format=json` (docs/json-output.md) in the same text, so
 # `tests/json_output_parity.rs` can compare the two line by line.
 #
-#   bundle exec ruby test/support/steep_json.rb [--severity-level=LEVEL]   # in a project
+#   bundle exec ruby test/support/steep_json.rb [--severity-level=LEVEL] [--calls]   # in a project
 #
 # Steep's `TypeCheckService` checks every Ruby file of each target, in the order one `steep
 # check` worker takes them, and the facts of each diagnostic come from where an embedding tool
 # reads them: `typing.call_of(node:)` and `typing.type_of(node:)` on the finished typing, and the
 # self type of a receiverless call from `TypeCheckService.type_check` run again with a cursor at
-# the start of the call (`typing.cursor_context.context.self_type`). Those second checks run
+# the start of the call (`typing.cursor_context.context.self_type`). With `--calls`, the calls
+# are `typing.method_calls`: each send of the tree asked through `call_of`, then the calls recorded
+# on any other node, and the root of each untyped receiver chain gets the context at its start the
+# same way, with what a tool reads of it (`method_context.method.defs`, `method_context.method_type`,
+# `type_env[ivar]`). Those second checks run
 # after every file, from the fresh variable counter the file's check started from, so they
 # change no name the files print. Signature files are left out: they hold no call.
 
@@ -130,6 +134,29 @@ def kind_of(call)
   end
 end
 
+def each_node(node, &blk)
+  yield node
+  node.children.each { each_node(_1, &blk) if _1.is_a?(Parser::AST::Node) }
+end
+
+# The innermost call whose argument list holds `node`: a `send` or `csend` reached from one of its
+# arguments, climbing through receivers and argument expressions, and stopping at the body of a
+# block, a method, or a class, which is no argument of the call around it.
+SCOPES = %i[block numblock itblock def defs class module sclass].freeze
+def enclosing_call(node, parents)
+  child = node
+  while (parent = parents[child])
+    if %i[send csend].include?(parent.type)
+      index = parent.children.index { _1.equal?(child) }
+      return parent if index && index >= 2
+    elsif SCOPES.include?(parent.type)
+      return nil
+    end
+    child = parent
+  end
+  nil
+end
+
 def call_of(typing, node)
   typing.call_of(node: node)
 rescue Steep::Typing::UnknownNodeError
@@ -152,7 +179,51 @@ def each_send(node, block = nil, &blk)
   end
 end
 
-def call_site_json(typing, send, block)
+# The arguments of a call node (a send's, or a `super`'s), as `"arguments"`, `"keywords"`,
+# `"keyword_splats"`, and `"block_pass"` print them.
+def arguments_of(typing, arguments)
+  info = { arguments: [], keywords: [], splats: [], block_pass: nil }
+  arguments.each do |arg|
+    next unless arg.is_a?(Parser::AST::Node)
+    case arg.type
+    when :kwargs
+      arg.children.each do |item|
+        case item.type
+        when :pair
+          key, value = item.children
+          info[:keywords] << [key.children[0].to_s, type_of(typing, value)] if key.type == :sym
+        when :kwsplat
+          info[:splats] << type_of(typing, item.children[0])
+        end
+      end
+    when :block_pass
+      info[:block_pass] = [arg.children[0] && type_of(typing, arg.children[0])]
+    else
+      info[:arguments] << [arg.type.to_s, type_of(typing, arg)]
+    end
+  end
+  info
+end
+
+def arguments_json(info)
+  out = +"\"arguments\":[" << info[:arguments].map { "{\"node\":#{json(_1)},\"type\":#{opt(_2)}}" }.join(",") << "]"
+  out << ",\"keywords\":{" << info[:keywords].map { "#{json(_1)}:#{opt(_2)}" }.join(",") << "}"
+  out << ",\"keyword_splats\":[" << info[:splats].map { opt(_1) }.join(",") << "]"
+  out << ",\"block_pass\":#{opt(info[:block_pass][0])}" if info[:block_pass]
+  out
+end
+
+# The names of the methods a typed call resolved to, `MethodName#to_s` of each method decl, each
+# once, in the decls' order.
+def method_decls_json(call)
+  return "" unless call.is_a?(Steep::TypeInference::MethodCall::Typed)
+  ",\"method_decls\":[" << call.method_decls.map { json(_1.method_name.to_s) }.uniq.join(",") << "]"
+end
+
+# A call of `--calls`, as parts: text, and the contexts it still waits for (`[:self_type,
+# cursor]` and `[:root, cursor, ivar_name]`), which are type checks of their own and run after
+# every file.
+def call_site_parts(typing, send, block)
   key = block || send
   call = call_of(typing, key)
   receiver = send.children[0]
@@ -161,15 +232,46 @@ def call_site_json(typing, send, block)
   out << ",\"kind\":#{opt(kind_of(call))}"
   out << ",\"receiver_type\":#{opt(call && type_string(call.receiver_type))},\"return_type\":#{opt(call && type_string(call.return_type))}"
   out << ",\"receiver\":" << (receiver ? "{\"node\":#{json(receiver.type.to_s)},\"type\":#{opt(receiver_type)}}" : "null")
+  parts = [out]
   if receiver_type == "untyped"
     links = []
     node = receiver
     while node
-      links << "{\"node\":#{json(node.type.to_s)},#{range_json(node.loc.expression)},\"type\":#{opt(type_of(typing, node))}}"
+      links << [node, type_of(typing, node)]
       node = receiver_send(node)&.children&.[](0)
     end
-    out << ",\"receiver_chain\":[" << links.join(",") << "]"
+    # The root: the last node of the leading run of `untyped` nodes, where the type was lost.
+    root = links.index { _2 != "untyped" }&.-(1) || links.size - 1
+    text = +",\"receiver_chain\":["
+    links.each_with_index do |(n, t), i|
+      text << "," if i > 0
+      text << "{\"node\":#{json(n.type.to_s)},#{range_json(n.loc.expression)},\"type\":#{opt(t)}"
+      if i == root
+        parts << text
+        parts << [:root, n.loc.expression.begin_pos, n.type == :ivar ? n.children[0] : nil]
+        text = +""
+      end
+      text << "}"
+    end
+    text << "]"
+    parts << text
   end
+  parts << +"," << arguments_json(arguments_of(typing, send.children.drop(2)))
+  parts << method_decls_json(call)
+  parts << [:self_type, send.loc.expression.begin_pos] unless receiver
+  parts << "}"
+  parts
+end
+
+# A call Steep records on a node that is no `send` of the tree, or on a send it builds: the call
+# of a `super` or `zsuper` (or a block on one), and the calls of the nodes Steep builds for a
+# `when` clause (`===`) and an operator assignment.
+def built_call_json(typing, node, call, tree)
+  out = +"{\"method_name\":#{json(call.method_name.to_s)},\"node\":#{json(node.type.to_s)},#{range_json(node.loc.expression)}"
+  out << ",\"kind\":#{opt(kind_of(call))}"
+  out << ",\"receiver_type\":#{json(type_string(call.receiver_type))},\"return_type\":#{json(type_string(call.return_type))}"
+  out << ",\"built\":true" unless tree
+  out << method_decls_json(call)
   out << "}"
 end
 
@@ -177,6 +279,26 @@ def context_json(context)
   return nil unless context
   "{\"self_type\":#{json(context.self_type.to_s)},\"class_name\":#{json(context.module_context.class_name.to_s)}" \
     ",\"method_name\":#{opt(context.method_context&.name&.to_s)}}"
+end
+
+# The context at the root of a receiver chain, with what an embedding tool reads of it there: for
+# the method being defined, the signature files of its definitions (`method_context.method.defs`,
+# each member's buffer name), or `null` when it has no definition, and whether it has a method
+# type; for an instance variable, whether the type environment holds a type for it.
+def root_context_json(context, ivar)
+  return "\"context\":null" unless context
+  out = +"\"context\":{\"self_type\":#{json(context.self_type.to_s)},\"class_name\":#{json(context.module_context.class_name.to_s)}"
+  out << ",\"method_name\":#{opt(context.method_context&.name&.to_s)}"
+  method = context.method_context
+  if method
+    files = method.method&.defs&.filter_map { _1.member.location&.buffer&.name&.to_s }
+    out << ",\"method_signature\":{\"files\":#{files ? "[#{files.map { json(_1) }.join(",")}]" : "null"},\"method_type\":#{!method.method_type.nil?}}"
+  else
+    out << ",\"method_signature\":null"
+  end
+  out << "}"
+  out << ",\"in_type_env\":#{!context.type_env[ivar].nil?}" if ivar
+  out
 end
 
 files = {}
@@ -190,6 +312,10 @@ ruby_paths.each do |path, target|
   group = project.group_for_source_path(path) || target
   formatter = Steep::Diagnostic::LSPFormatter.new(group.code_diagnostics_config)
   typing = file.typing
+  parents = {}.compare_by_identity
+  if file.node
+    each_node(file.node) { |n| n.children.each { parents[_1] = n if _1.is_a?(Parser::AST::Node) } }
+  end
   rows = diagnostics.filter_map do |d|
     lsp = formatter.format(d) or next
     next unless lsp[:severity] <= keep
@@ -202,6 +328,10 @@ ruby_paths.each do |path, target|
            when :send, :csend then node
            when :block, :numblock, :itblock then node.children[0] if %i[send csend].include?(node.children[0].type)
            end
+    if node && typing && !send && (around = enclosing_call(node, parents))
+      row[:enclosing_call] = "{\"method_name\":#{json(around.children[1].to_s)},#{range_json(around.loc.expression)}," \
+                             "#{arguments_json(arguments_of(typing, around.children.drop(2)))}}"
+    end
     if send && typing
       call = call_of(typing, node)
       info = { call: call, arguments: [], keywords: [], splats: [], block_pass: nil }
@@ -254,7 +384,17 @@ ruby_paths.each do |path, target|
     head << ",\"stats\":{\"typed_calls\":#{counts[:typed]},\"untyped_calls\":#{counts[:untyped]},\"error_calls\":#{counts[:error]}}"
     if with_calls && file.node
       sites = []
-      each_send(file.node) { |send, block| sites << call_site_json(typing, send, block) }
+      asked = {}.compare_by_identity
+      each_send(file.node) do |send, block|
+        asked[block || send] = true
+        sites << [path, target, counter, file.content, call_site_parts(typing, send, block)]
+      end
+      tree = {}.compare_by_identity
+      each_node(file.node) { tree[_1] = true }
+      built = typing.method_calls.reject { |node, _| asked.key?(node) }
+      built.sort_by { |node, _| node.loc.expression.begin_pos }.each do |node, call|
+        sites << [path, target, counter, file.content, [built_call_json(typing, node, call, tree.key?(node))]]
+      end
       calls[path] = sites
     end
   else
@@ -289,8 +429,8 @@ end
 
 # One type check per cursor, as an embedding tool asks Steep for the context at a position.
 contexts = {}
-reruns.each do |row, what, path, target, cursor, counter, text|
-  context = contexts[[path, cursor]] ||= begin
+context_at = lambda do |path, target, cursor, counter, text|
+  contexts[[path, cursor]] ||= begin
     signature_service = service.signature_services.fetch(target.name)
     subtyping = signature_service.current_subtyping
     source = Steep::Source.parse(text, path: path, factory: subtyping.factory)
@@ -301,10 +441,25 @@ reruns.each do |row, what, path, target, cursor, counter, text|
     )
     self.fresh_counter = after
     [typing.cursor_context.context]
-  end
+  end[0]
+end
+reruns.each do |row, what, path, target, cursor, counter, text|
+  context = context_at.(path, target, cursor, counter, text)
   case what
-  when :context then row[:context] = context_json(context[0])
-  when :self_type then row[:self_type] = context[0]&.self_type&.to_s
+  when :context then row[:context] = context_json(context)
+  when :self_type then row[:self_type] = context&.self_type&.to_s
+  end
+end
+calls.transform_values! do |sites|
+  sites.map do |path, target, counter, text, parts|
+    parts.map do |part|
+      next part if part.is_a?(String)
+      context = context_at.(path, target, part[1], counter, text)
+      case part[0]
+      when :self_type then context ? ",\"self_type\":#{json(context.self_type.to_s)}" : ""
+      when :root then "," + root_context_json(context, part[2])
+      end
+    end.join
   end
 end
 
@@ -400,6 +555,7 @@ files.keys.sort_by(&:to_s).each_with_index do |path, i|
     out << ",\"header\":#{json(r[:header])},\"message\":#{json(lsp[:message])}"
     out << ",\"call\":#{call_json(r[:call])}" if r[:call]
     out << ",\"context\":#{r[:context]}" if r[:context]
+    out << ",\"enclosing_call\":#{r[:enclosing_call]}" if r[:enclosing_call]
     out << "}"
   end
   out << "]"

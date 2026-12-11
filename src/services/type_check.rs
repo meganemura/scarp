@@ -386,7 +386,12 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
         severity,
         message: d.full_message(),
         code: d.diagnostic_code(),
-        facts: d.facts.clone(),
+        facts: d.facts.clone().map(|mut f| {
+            if let Some(e) = &mut f.enclosing_call {
+                e.range = text.lsp_range(e.bytes, false);
+            }
+            f
+        }),
     })
 }
 

@@ -31,46 +31,51 @@ impl RubyChecker for Checker {
                 crate::types::Ty::swap_fresh_counter(counter);
                 let typing = type_check_with_cache(source, &sub, constant_resolver, None, cache);
                 let mut errors = typing.errors().clone();
+                let root = source.node.as_deref();
+                let mut facts = crate::json_facts::recording().then(|| {
+                    crate::json_facts::typing_facts(root, &typing, crate::json_facts::call_sites())
+                });
                 if crate::json_output::recording() {
+                    let nodes = crate::json_output::NodeIndex::new(root, &errors);
+                    let mut cursors = crate::json_output::diagnostic_cursors(&errors, &nodes);
+                    if let Some(f) = &facts {
+                        cursors.extend(f.cursors());
+                    }
+                    cursors.sort_unstable();
+                    cursors.dedup();
                     // The context under a cursor comes from a second check with the cursors,
-                    // as it does from Steep, where each cursor is a check of its own. It starts
-                    // from the counter this check started from and a cache of its own, and puts
-                    // the counter back, so the files after it name their fresh variables as
-                    // `steep check` does.
-                    let mut contexts_at = |cursors: &[usize]| {
+                    // as it does from Steep, where each cursor is a check of its own. Every
+                    // cursor of the file goes into one check. It starts from the counter this
+                    // check started from and a cache of its own, and puts the counter back, so
+                    // the files after it name their fresh variables as `steep check` does.
+                    let mut contexts = Vec::new();
+                    if !cursors.is_empty() {
                         let after = crate::types::Ty::swap_fresh_counter(counter);
                         let mut own = Cache::default();
                         let t = type_check_with_cursors(
                             source,
                             &sub,
                             constant_resolver,
-                            cursors.to_vec(),
+                            cursors.clone(),
                             &mut own,
                         );
                         let cursor = t.cursor_context();
-                        let contexts = (0..cursors.len())
-                            .map(|i| {
-                                cursor
-                                    .context_of(i)
-                                    .map(|c| crate::json_output::ContextInfo::of(&c))
-                            })
-                            .collect();
+                        contexts = (0..cursors.len()).map(|i| cursor.context_of(i)).collect();
                         crate::types::Ty::swap_fresh_counter(after);
-                        contexts
+                    }
+                    let context_at = |pos: usize| {
+                        let i = cursors.binary_search(&pos).ok()?;
+                        contexts.get(i).cloned().flatten()
                     };
-                    crate::json_output::attach_facts(
-                        &mut errors,
-                        source.node.as_deref(),
-                        &typing,
-                        &mut contexts_at,
-                    );
+                    crate::json_output::attach_facts(&mut errors, &nodes, &typing, &|pos| {
+                        context_at(pos).map(|c| crate::json_output::ContextInfo::of(&c))
+                    });
+                    if let Some(f) = &mut facts {
+                        f.answer(&context_at, hierarchy.env);
+                    }
                 }
-                if crate::json_facts::recording() {
-                    crate::json_facts::hand_over_typing(crate::json_facts::typing_facts(
-                        source.node.as_deref(),
-                        &typing,
-                        crate::json_facts::call_sites(),
-                    ));
+                if let Some(f) = facts {
+                    crate::json_facts::hand_over_typing(f);
                 }
                 errors
             }))

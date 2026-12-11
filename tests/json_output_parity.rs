@@ -6,7 +6,10 @@
 //! every call with its types; and what the Steepfile says of each target. This runs both on each
 //! of Steep's smoke projects (`tmp/steep/smoke/*/`) and on `test/fixtures/json_output`, a model
 //! with receiverless calls inside lambdas, keyword arguments, an untyped call chain, a syntax
-//! error, an annotation syntax error, and a signature error, and compares them line by line.
+//! error, an annotation syntax error, and a signature error, and `app/room.rb`, with the calls
+//! Steep records on nodes it builds (`when`, `super`, operator assignments), the roots of untyped
+//! chains, typed calls, diagnostics on arguments, and a multibyte string; and compares them line
+//! by line.
 //!
 //! Both run as one worker (`--jobs=1`), since the script checks every file in one process, and
 //! at `--severity-level=hint`, so every diagnostic is compared.
@@ -226,6 +229,33 @@ fn json_output_reads_as_steeps_typing() {
             "a signature diagnostic",
         ),
         ("\"method_name\":\"greet\"}", "a context inside a method"),
+        (
+            "\"enclosing_call\":{\"method_name\":\"save\"",
+            "a diagnostic on a keyword argument",
+        ),
+        ("\"built\":true", "a call on a node Steep builds"),
+        ("\"method_name\":\"===\"", "the call of a `when` clause"),
+        ("\"node\":\"super\"", "the call of a `super`"),
+        (
+            "\"method_decls\":[\"::Room.find\"]",
+            "a typed call on a singleton",
+        ),
+        (
+            "\"in_type_env\":false",
+            "an untyped chain from an instance variable",
+        ),
+        (
+            "\"method_signature\":{\"files\":null,\"method_type\":true}",
+            "an untyped chain in a method typed by an annotation",
+        ),
+        (
+            "\"method_signature\":{\"files\":[\"sig/room.rbs\"]",
+            "an untyped chain in a method with a signature",
+        ),
+        (
+            "\"line\":50,\"column\":2},\"end\":{\"line\":50,\"column\":46},\"kind\":\"typed\",\"receiver_type\":\"self\",\"return_type\":\"void\",\"receiver\":null,\"arguments\":[{\"node\":\"sym\",\"type\":\"::Symbol\"},{\"node\":\"block\",\"type\":\"^() -> ::Array[::Model]\"}],\"keywords\":{},\"keyword_splats\":[],\"method_decls\":[\"::Model.scope\"],\"self_type\":\"singleton(::Stage)\"",
+            "a class body call after a multibyte string, in a class that ends the file",
+        ),
     ] {
         assert!(fixture_text.contains(shape), "the fixture has no {what}");
     }

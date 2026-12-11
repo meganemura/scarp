@@ -1,0 +1,13 @@
+class Room < Model
+  @acts: Array[Integer]
+  @count: Integer?
+
+  def self.find: (Integer) -> Room
+  def current_act: () -> Integer?
+  def schedule: (Integer at, untyped by) -> nil
+  def undeclared_but_named: () -> void
+  def log: (Room, Integer) -> void
+end
+
+class Stage < Room
+end

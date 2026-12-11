@@ -11,9 +11,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::diagnostic::Position;
 use crate::diagnostic::ruby::RubyDiagnostic;
 use crate::diagnostic::{Diagnostic, Level};
-use crate::ruby::ast::{Node, Value};
+use crate::ruby::ast::{Node, Range, Value};
 use crate::typing::Typing;
 
 /// The version of the document's shape, written as `"version"`. A change that removes or
@@ -40,6 +41,20 @@ pub struct DiagnosticFacts {
     pub call: Option<CallInfo>,
     /// The context at the diagnostic's start, for a diagnostic the type checker reported.
     pub context: Option<ContextInfo>,
+    /// The innermost call whose argument list holds the diagnostic's node, when the node is no
+    /// call itself.
+    pub enclosing_call: Option<EnclosingCall>,
+}
+
+/// A call around a diagnostic's node: its method name, its range, and its arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EnclosingCall {
+    pub method_name: String,
+    /// The send's range in bytes of the parser text.
+    pub bytes: Range,
+    /// The same range in lines and characters, filled in when the diagnostic is formatted.
+    pub range: (Position, Position),
+    pub arguments: Arguments,
 }
 
 /// The context at a position, `typing.cursor_context.context` after a type check with that
@@ -51,6 +66,58 @@ pub struct ContextInfo {
     pub class_name: String,
     /// `method_context.name`, the bare method name (`greet`); `None` outside a method.
     pub method_name: Option<String>,
+}
+
+/// The context at the root of a receiver chain, with what a tool reads there to say where the
+/// type was lost: for the method being defined, the signature files of its definitions and
+/// whether it has a method type; for an instance variable, whether the type environment holds
+/// a type for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootContext {
+    pub context: ContextInfo,
+    /// `None` outside a method.
+    pub method_signature: Option<MethodSignature>,
+    /// For an `ivar` root: whether `context.type_env[name]` holds a type.
+    pub in_type_env: Option<bool>,
+}
+
+/// `method_context.method` and `method_context.method_type` of a context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodSignature {
+    /// The buffer name of each definition's member (`method.defs`), in order; `None` when the
+    /// method has no definition in the signatures.
+    pub files: Option<Vec<String>>,
+    /// Whether the context has a method type, from a definition or a `@type method` annotation.
+    pub method_type: bool,
+}
+
+impl RootContext {
+    /// The context `context` at a root that is the instance variable `ivar`, if it is one.
+    /// `env` names the signature file of each definition.
+    pub fn of(
+        context: &crate::type_inference::context::Context<'_>,
+        env: &crate::rbs::env::Environment,
+        ivar: Option<&str>,
+    ) -> RootContext {
+        let method_signature = context.method_context.as_ref().map(|m| MethodSignature {
+            files: m.method.as_ref().map(|method| {
+                method
+                    .defs
+                    .iter()
+                    .map(|d| {
+                        let file = d.member.location().file as crate::rbs::env::FileId;
+                        env.file(file).path.display().to_string()
+                    })
+                    .collect()
+            }),
+            method_type: m.method_type.is_some(),
+        });
+        RootContext {
+            context: ContextInfo::of(context),
+            method_signature,
+            in_type_env: ivar.map(|name| context.type_env.var(name).is_some()),
+        }
+    }
 }
 
 impl ContextInfo {
@@ -73,6 +140,15 @@ impl ContextInfo {
 pub struct CallInfo {
     /// The call record, when the typing holds one for the node.
     pub method: Option<CallRecord>,
+    pub arguments: Arguments,
+    /// For a call without a receiver: the self type of the innermost context at the start of
+    /// the call, which is what `self` there means.
+    pub self_type: Option<String>,
+}
+
+/// The arguments of a call, with the type `type_of` gives each.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Arguments {
     /// Each positional argument (every argument but the keyword hash and the block pass): its
     /// node type and, when the typing has one, its type.
     pub arguments: Vec<Argument>,
@@ -82,9 +158,46 @@ pub struct CallInfo {
     pub keyword_splats: Vec<Option<String>>,
     /// The `&value` block pass.
     pub block_pass: Option<Option<String>>,
-    /// For a call without a receiver: the self type of the innermost context at the start of
-    /// the call, which is what `self` there means.
-    pub self_type: Option<String>,
+}
+
+impl Arguments {
+    /// The arguments among `nodes`: a send's children from the third on, or a `super`'s.
+    pub fn of<'n>(
+        nodes: impl Iterator<Item = &'n Node>,
+        type_of: &dyn Fn(&Node) -> Option<String>,
+    ) -> Arguments {
+        let mut out = Arguments::default();
+        for arg in nodes {
+            match arg.ty {
+                "kwargs" => {
+                    for item in arg.children.iter().filter_map(Value::node) {
+                        match item.ty {
+                            "pair" => {
+                                let key = item.child_node(0);
+                                if let (Some(Value::Sym(name)), Some(value)) = (
+                                    key.filter(|k| k.ty == "sym")
+                                        .and_then(|k| k.children.first()),
+                                    item.child_node(1),
+                                ) {
+                                    out.keywords.push((name.clone(), type_of(value)));
+                                }
+                            }
+                            "kwsplat" => out
+                                .keyword_splats
+                                .push(item.child_node(0).and_then(type_of)),
+                            _ => {}
+                        }
+                    }
+                }
+                "block_pass" => out.block_pass = Some(arg.child_node(0).and_then(type_of)),
+                _ => out.arguments.push(Argument {
+                    node: arg.ty.to_string(),
+                    ty: type_of(arg),
+                }),
+            }
+        }
+        out
+    }
 }
 
 /// `TypeInference::MethodCall`'s `method_name`, `receiver_type`, and `return_type`.
@@ -113,117 +226,191 @@ fn send_of(node: &Node) -> Option<&Node> {
     }
 }
 
-/// Every node of the tree by address, the key a diagnostic keeps of its node.
-fn nodes_by_address(root: &Node) -> HashMap<usize, &Node> {
-    let mut out = HashMap::new();
-    let mut stack = vec![root];
-    while let Some(n) = stack.pop() {
-        out.insert(n as *const Node as usize, n);
-        for c in &n.children {
-            if let Value::Node(c) = c {
-                stack.push(c);
+/// The nodes of a file's tree by address, the key a diagnostic keeps of its node. Built once
+/// per file with diagnostics, for `diagnostic_cursors` and `attach_facts` both.
+pub struct NodeIndex<'n> {
+    root: Option<&'n Node>,
+    nodes: HashMap<usize, &'n Node>,
+}
+
+impl<'n> NodeIndex<'n> {
+    /// The index of `root`'s tree; empty when there are no diagnostics to look up.
+    pub fn new(root: Option<&'n Node>, errors: &[RubyDiagnostic]) -> NodeIndex<'n> {
+        let mut nodes = HashMap::new();
+        if !errors.is_empty() {
+            let mut stack: Vec<&Node> = root.into_iter().collect();
+            while let Some(n) = stack.pop() {
+                nodes.insert(n as *const Node as usize, n);
+                stack.extend(n.children.iter().filter_map(Value::node));
+            }
+        }
+        NodeIndex { root, nodes }
+    }
+
+    fn node_of(&self, e: &RubyDiagnostic) -> Option<&'n Node> {
+        e.node_id.and_then(|id| self.nodes.get(&id).copied())
+    }
+}
+
+/// What a scope is to the argument list around it: the body of a block, a method, or a class
+/// is no argument of the call it sits in.
+const SCOPES: [&str; 8] = [
+    "block", "numblock", "itblock", "def", "defs", "class", "module", "sclass",
+];
+
+/// The nodes from `root` down to `target`, both included, found by identity. Only children
+/// whose range holds the target's are entered, so the search follows about one path; a map of
+/// every node's parent would cost every file with a diagnostic a pass over its tree.
+fn path_to<'n>(root: &'n Node, target: &Node) -> Option<Vec<&'n Node>> {
+    let within = |n: &Node| match (n.expression(), target.expression()) {
+        (Some(a), Some(b)) => a.start <= b.start && b.end <= a.end,
+        _ => true,
+    };
+    let mut path = vec![root];
+    if std::ptr::eq(root, target) {
+        return Some(path);
+    }
+    // Each level's children still to try, deepest last.
+    let mut pending: Vec<Vec<&'n Node>> = vec![
+        root.children
+            .iter()
+            .filter_map(Value::node)
+            .filter(|c| within(c))
+            .rev()
+            .collect(),
+    ];
+    while let Some(level) = pending.last_mut() {
+        match level.pop() {
+            Some(child) => {
+                if std::ptr::eq(child, target) {
+                    path.push(child);
+                    return Some(path);
+                }
+                path.push(child);
+                pending.push(
+                    child
+                        .children
+                        .iter()
+                        .filter_map(Value::node)
+                        .filter(|c| within(c))
+                        .rev()
+                        .collect(),
+                );
+            }
+            None => {
+                pending.pop();
+                path.pop();
             }
         }
     }
-    out
+    None
 }
 
-/// `self_type_at` answers the self type of the context under a cursor at a byte offset of the
-/// parser text, as a type check with that cursor finds it.
-/// Fills `facts` of each diagnostic: the call of each whose node is a call (`send`, `csend`,
-/// or a block on one), and the context at the start of each that has a location.
-/// `contexts_at` answers the context at each of a list of byte offsets of the parser text, as
-/// a type check with that cursor finds it; it is called once per file.
-pub fn attach_facts<'a>(
-    errors: &mut [RubyDiagnostic],
-    root: Option<&'a Node>,
-    typing: &Typing<'a>,
-    contexts_at: &mut dyn FnMut(&[usize]) -> Vec<Option<ContextInfo>>,
-) {
-    let Some(root) = root else { return };
-    if errors.is_empty() {
-        return;
+/// The innermost `send` or `csend` reached from one of its arguments, climbing from `node`
+/// through receivers and argument expressions and stopping at a scope.
+fn enclosing_send<'n>(root: &'n Node, node: &Node) -> Option<&'n Node> {
+    let path = path_to(root, node)?;
+    for pair in path.windows(2).rev() {
+        let (parent, child) = (pair[0], pair[1]);
+        if matches!(parent.ty, "send" | "csend") {
+            let index = parent
+                .children
+                .iter()
+                .position(|c| c.node().is_some_and(|c| std::ptr::eq(c, child)));
+            if index.is_some_and(|i| i >= 2) {
+                return Some(parent);
+            }
+        } else if SCOPES.contains(&parent.ty) {
+            return None;
+        }
     }
-    let nodes = nodes_by_address(root);
-    let type_of = |n: &Node| typing.type_of(n).ok().map(|t| t.to_string());
-    // Every cursor of the file first, so one check answers them all.
-    let mut cursors: Vec<usize> = Vec::new();
-    let mut call_starts: Vec<Option<usize>> = Vec::new();
-    for e in errors.iter() {
+    None
+}
+
+/// The byte offsets `attach_facts` asks the context of: each diagnostic's start, and the start
+/// of each receiverless call a diagnostic sits on.
+pub fn diagnostic_cursors(errors: &[RubyDiagnostic], nodes: &NodeIndex<'_>) -> Vec<usize> {
+    if nodes.root.is_none() {
+        return Vec::new();
+    }
+    let mut cursors = Vec::new();
+    for e in errors {
         if let Some(l) = e.location {
             cursors.push(l.start);
         }
-        let start = e
-            .node_id
-            .and_then(|id| nodes.get(&id).copied())
-            .filter(|n| send_of(n).is_some_and(|s| s.child_node(0).is_none()))
-            .and_then(|n| n.expression())
-            .map(|r| r.start);
-        if let Some(s) = start {
+        if let Some(s) = receiverless_call_start(e, nodes) {
             cursors.push(s);
         }
-        call_starts.push(start);
     }
-    cursors.sort_unstable();
-    cursors.dedup();
-    let contexts = contexts_at(&cursors);
-    let context_at = |pos: usize| -> Option<ContextInfo> {
-        let i = cursors.binary_search(&pos).ok()?;
-        contexts.get(i).cloned().flatten()
-    };
-    for (e, call_start) in errors.iter_mut().zip(call_starts) {
+    cursors
+}
+
+fn receiverless_call_start(e: &RubyDiagnostic, nodes: &NodeIndex<'_>) -> Option<usize> {
+    nodes
+        .node_of(e)
+        .filter(|n| send_of(n).is_some_and(|s| s.child_node(0).is_none()))
+        .and_then(|n| n.expression())
+        .map(|r| r.start)
+}
+
+/// Fills `facts` of each diagnostic: the call of each whose node is a call (`send`, `csend`,
+/// or a block on one), the call around each whose node is an argument, and the context at the
+/// start of each that has a location. `context_at` answers the context at each offset
+/// `diagnostic_cursors` gave, as a type check with that cursor finds it.
+pub fn attach_facts<'a>(
+    errors: &mut [RubyDiagnostic],
+    nodes: &NodeIndex<'a>,
+    typing: &Typing<'a>,
+    context_at: &dyn Fn(usize) -> Option<ContextInfo>,
+) {
+    let Some(root) = nodes.root else { return };
+    let type_of = |n: &Node| typing.type_of(n).ok().map(|t| t.to_string());
+    for e in errors.iter_mut() {
+        let call_start = receiverless_call_start(e, nodes);
         let mut facts = DiagnosticFacts {
             context: e.location.and_then(|l| context_at(l.start)),
             ..DiagnosticFacts::default()
         };
-        if let Some(node) = e.node_id.and_then(|id| nodes.get(&id).copied())
+        let node = nodes.node_of(e);
+        if let Some(node) = node
             && let Some(send) = send_of(node)
         {
-            let mut info = CallInfo {
+            facts.call = Some(CallInfo {
                 method: typing.call_of(node).ok().map(|c| CallRecord {
                     method_name: c.method_name.clone(),
                     receiver_type: c.receiver_type.to_string(),
                     return_type: c.return_type.to_string(),
                 }),
-                ..CallInfo::default()
-            };
-            for arg in send.children.iter().skip(2).filter_map(Value::node) {
-                match arg.ty {
-                    "kwargs" => {
-                        for item in arg.children.iter().filter_map(Value::node) {
-                            match item.ty {
-                                "pair" => {
-                                    let key = item.child_node(0);
-                                    if let (Some(Value::Sym(name)), Some(value)) = (
-                                        key.filter(|k| k.ty == "sym")
-                                            .and_then(|k| k.children.first()),
-                                        item.child_node(1),
-                                    ) {
-                                        info.keywords.push((name.clone(), type_of(value)));
-                                    }
-                                }
-                                "kwsplat" => info
-                                    .keyword_splats
-                                    .push(item.child_node(0).and_then(type_of)),
-                                _ => {}
-                            }
-                        }
-                    }
-                    "block_pass" => info.block_pass = Some(arg.child_node(0).and_then(type_of)),
-                    _ => info.arguments.push(Argument {
-                        node: arg.ty.to_string(),
-                        ty: type_of(arg),
-                    }),
-                }
-            }
-            info.self_type = call_start.and_then(context_at).map(|c| c.self_type);
-            facts.call = Some(info);
+                arguments: Arguments::of(
+                    send.children.iter().skip(2).filter_map(Value::node),
+                    &type_of,
+                ),
+                self_type: call_start.and_then(context_at).map(|c| c.self_type),
+            });
+        } else if let Some(around) = node.and_then(|n| enclosing_send(root, n)) {
+            facts.enclosing_call = Some(EnclosingCall {
+                method_name: match around.children.get(1) {
+                    Some(Value::Sym(s)) => s.clone(),
+                    _ => String::new(),
+                },
+                bytes: around.expression().unwrap_or(Range::new(0, 0)),
+                range: (ORIGIN, ORIGIN),
+                arguments: Arguments::of(
+                    around.children.iter().skip(2).filter_map(Value::node),
+                    &type_of,
+                ),
+            });
         }
         if facts != DiagnosticFacts::default() {
             e.facts = Some(Box::new(facts));
         }
     }
 }
+
+const ORIGIN: Position = Position {
+    line: 0,
+    character: 0,
+};
 
 /// One file of the document: its path relative to the Steepfile's directory, whether it is
 /// Ruby or a signature, and its diagnostics.
@@ -309,18 +496,67 @@ fn diagnostic(out: &mut String, d: &Diagnostic) {
             out.push_str(",\"context\":");
             context_info(out, c);
         }
+        if let Some(e) = &facts.enclosing_call {
+            out.push_str(",\"enclosing_call\":{\"method_name\":");
+            string(out, &e.method_name);
+            out.push(',');
+            crate::json_facts::position(out, e.range);
+            out.push(',');
+            write_arguments(out, &e.arguments);
+            out.push('}');
+        }
     }
     out.push('}');
 }
 
 pub fn context_info(out: &mut String, c: &ContextInfo) {
+    context_fields(out, c);
+    out.push('}');
+}
+
+fn context_fields(out: &mut String, c: &ContextInfo) {
     out.push_str("{\"self_type\":");
     string(out, &c.self_type);
     out.push_str(",\"class_name\":");
     string(out, &c.class_name);
     out.push_str(",\"method_name\":");
     optional(out, &c.method_name);
+}
+
+/// `"context":{...}` of a receiver chain's root, and `"in_type_env"` for an instance
+/// variable; `"context":null` where no context holds the root.
+pub fn root_context(out: &mut String, root: Option<&RootContext>) {
+    let Some(root) = root else {
+        out.push_str("\"context\":null");
+        return;
+    };
+    out.push_str("\"context\":");
+    context_fields(out, &root.context);
+    out.push_str(",\"method_signature\":");
+    match &root.method_signature {
+        Some(m) => {
+            out.push_str("{\"files\":");
+            match &m.files {
+                Some(files) => {
+                    out.push('[');
+                    for (i, f) in files.iter().enumerate() {
+                        if i > 0 {
+                            out.push(',');
+                        }
+                        string(out, f);
+                    }
+                    out.push(']');
+                }
+                None => out.push_str("null"),
+            }
+            out.push_str(&format!(",\"method_type\":{}}}", m.method_type));
+        }
+        None => out.push_str("null"),
+    }
     out.push('}');
+    if let Some(known) = root.in_type_env {
+        out.push_str(&format!(",\"in_type_env\":{known}"));
+    }
 }
 
 pub fn optional(out: &mut String, s: &Option<String>) {
@@ -343,7 +579,19 @@ fn call_info(out: &mut String, c: &CallInfo) {
         }
         None => out.push_str("\"method_name\":null,\"receiver_type\":null,\"return_type\":null"),
     }
-    out.push_str(",\"arguments\":[");
+    out.push(',');
+    write_arguments(out, &c.arguments);
+    if let Some(s) = &c.self_type {
+        out.push_str(",\"self_type\":");
+        string(out, s);
+    }
+    out.push('}');
+}
+
+/// `"arguments":[...],"keywords":{...},"keyword_splats":[...]`, and `"block_pass"` when the
+/// call passes a block.
+pub fn write_arguments(out: &mut String, c: &Arguments) {
+    out.push_str("\"arguments\":[");
     for (i, a) in c.arguments.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -375,11 +623,6 @@ fn call_info(out: &mut String, c: &CallInfo) {
         out.push_str(",\"block_pass\":");
         optional(out, b);
     }
-    if let Some(s) = &c.self_type {
-        out.push_str(",\"self_type\":");
-        string(out, s);
-    }
-    out.push('}');
 }
 
 /// A JSON string (RFC 8259): the two characters that must be escaped, and every control

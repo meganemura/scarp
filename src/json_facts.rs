@@ -9,6 +9,7 @@
 //! file, so neither signature carries it; `check` takes the result after each file.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::diagnostic::Position;
@@ -94,10 +95,37 @@ pub struct ChainLink {
     pub ty: Option<String>,
 }
 
-/// One `send` or `csend` of a file.
+/// What a call of `--calls` is to the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    /// A `send` or `csend` of the tree, or the block on one.
+    Send,
+    /// Another node of the tree the typing records a call on: a `super`, or a block on one.
+    Tree,
+    /// A node Steep builds around the tree's nodes: the `===` of a `when` clause, the sends of
+    /// an operator assignment.
+    Built,
+}
+
+/// The root of a receiver chain: where along it the type was lost, and the context there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainRoot {
+    /// The link of `receiver_chain` that is the root.
+    pub index: usize,
+    /// The root's start, the cursor its context is asked at.
+    pub cursor: usize,
+    /// The instance variable's name, for an `ivar` root.
+    pub ivar: Option<String>,
+    /// Filled by `TypingFacts::answer`.
+    pub context: Option<crate::json_output::RootContext>,
+}
+
+/// One call of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallSite {
-    /// The node `call_of` is asked about: the block when the send has one, else the send.
+    pub site: Site,
+    /// The node `call_of` is asked about: the block when the send has one, else the send; for
+    /// a call that is no send of the tree, the node the typing records it on.
     pub node: String,
     pub method_name: String,
     /// The send's range: for a call with a block, without the block.
@@ -112,6 +140,15 @@ pub struct CallSite {
     /// When the receiver's type is `untyped`: the receiver, its receiver, and so on to the
     /// first node that is no call or has no receiver.
     pub receiver_chain: Vec<ChainLink>,
+    pub root: Option<ChainRoot>,
+    /// The arguments of a send of the tree; `None` for the other calls.
+    pub arguments: Option<crate::json_output::Arguments>,
+    /// For a typed call, `MethodName#to_s` of each method decl, each once.
+    pub method_decls: Option<Vec<String>>,
+    /// For a send without a receiver: its start, the cursor its self type is asked at.
+    pub self_cursor: Option<usize>,
+    /// Filled by `TypingFacts::answer`.
+    pub self_type: Option<String>,
 }
 
 /// What the type checker hands over of a file's typing, with byte ranges.
@@ -121,6 +158,40 @@ pub struct TypingFacts {
     /// Each `UnexpectedError` of the typing: its range and header.
     pub unexpected: Vec<(Option<Range>, String)>,
     pub calls: Option<Vec<CallSite>>,
+}
+
+impl TypingFacts {
+    /// The byte offsets whose context the calls still wait for.
+    pub fn cursors(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for c in self.calls.iter().flatten() {
+            out.extend(c.self_cursor);
+            out.extend(c.root.as_ref().map(|r| r.cursor));
+        }
+        out
+    }
+
+    /// Fills the self types and chain roots from `context_at`, the context of a type check
+    /// with a cursor at each offset `cursors` gave. `env` names the signature files.
+    pub fn answer<'a>(
+        &mut self,
+        context_at: &dyn Fn(
+            usize,
+        )
+            -> Option<std::rc::Rc<crate::type_inference::context::Context<'a>>>,
+        env: &crate::rbs::env::Environment,
+    ) {
+        for c in self.calls.iter_mut().flatten() {
+            if let Some(at) = c.self_cursor {
+                c.self_type = context_at(at).map(|ctx| ctx.self_type.to_string());
+            }
+            if let Some(root) = &mut c.root {
+                root.context = context_at(root.cursor).map(|ctx| {
+                    crate::json_output::RootContext::of(&ctx, env, root.ivar.as_deref())
+                });
+            }
+        }
+    }
 }
 
 /// Everything the document says of a Ruby file beyond its diagnostics.
@@ -182,29 +253,86 @@ fn node_key(node: &Node) -> NodeKey {
     (node.ty, node.expression(), name)
 }
 
+fn address(node: &Node) -> usize {
+    node as *const Node as usize
+}
+
+/// The node a call record stands for, as Steep keys it: a node of the tree, or a node the
+/// type checker built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Canon {
+    Tree(usize),
+    Built(usize),
+}
+
 /// The calls and types of a typing, reachable from the nodes of the parsed tree.
 ///
 /// Steep types some nodes of the tree through a node it builds around them
 /// (`node.updated(...)`, as `x[k] ||= v` becomes `x[k] || x[k]=(v)` and a `when` clause becomes
 /// a call of `===`), and the built node shares the original children, so the typing holds the
 /// original nodes. scarp builds copies of those children, and the typing holds the copies
-/// instead. A copy has the type and range of its original, so a node the typing does not hold
-/// is looked up by that key, and a call recorded on two copies of one node counts once, as it
-/// does in Steep.
+/// instead. A copy is equal to its original, range included, so a node the typing holds that
+/// is no node of the tree stands for the tree node it equals, and a call recorded on two copies
+/// of one node counts once, as it does in Steep. A node that equals no tree node is one Steep
+/// builds too: its own call. Matching by equality rather than by type, range, and name keeps
+/// `x += a + b` two calls, where the built `x + (a + b)` has the range and name of `a + b`.
 struct Lookup<'t, 'a> {
     typing: &'t Typing<'a>,
-    calls: std::collections::HashMap<NodeKey, crate::type_inference::method_call::MethodCall<'a>>,
-    types: std::collections::HashMap<NodeKey, String>,
+    /// Each call by the node it stands for, in the order first recorded; the last recorded
+    /// wins, as the shared node in Steep keeps its last call.
+    calls: Vec<(Canon, crate::type_inference::method_call::MethodCall<'a>)>,
+    call_index: HashMap<Canon, usize>,
+    types: HashMap<NodeKey, String>,
 }
 
 impl<'t, 'a> Lookup<'t, 'a> {
-    fn new(typing: &'t Typing<'a>, with_types: bool) -> Self {
-        let mut calls = std::collections::HashMap::new();
-        // The last recorded wins, as the shared node in Steep keeps its last call and type.
-        typing.each_own_call(&mut |call| {
-            calls.insert(node_key(call.node), call.clone());
-        });
-        let mut types = std::collections::HashMap::new();
+    fn new(root: Option<&Node>, typing: &'t Typing<'a>, with_types: bool) -> Self {
+        let mut recorded: Vec<crate::type_inference::method_call::MethodCall<'a>> = Vec::new();
+        typing.each_own_call(&mut |call| recorded.push(call.clone()));
+        // One walk of the tree finds which recorded nodes are its own, and the tree nodes a
+        // recorded node could be a copy of: those with its type and range. The keys are cheap
+        // to hash, and the tree is walked once whatever the number of calls.
+        let addresses: HashSet<usize> = recorded.iter().map(|c| address(c.node)).collect();
+        let shapes: HashSet<(&str, Option<Range>)> = recorded
+            .iter()
+            .map(|c| (c.node.ty, c.node.expression()))
+            .collect();
+        let mut tree: HashSet<usize> = HashSet::new();
+        let mut by_shape: HashMap<(&str, Option<Range>), Vec<&Node>> = HashMap::new();
+        let mut stack: Vec<&Node> = root.into_iter().collect();
+        while let Some(n) = stack.pop() {
+            if addresses.contains(&address(n)) {
+                tree.insert(address(n));
+            }
+            let shape = (n.ty, n.expression());
+            if shapes.contains(&shape) {
+                by_shape.entry(shape).or_default().push(n);
+            }
+            stack.extend(n.children.iter().filter_map(Value::node));
+        }
+        let canon = |node: &Node| -> Canon {
+            if tree.contains(&address(node)) {
+                return Canon::Tree(address(node));
+            }
+            by_shape
+                .get(&(node.ty, node.expression()))
+                .and_then(|same| same.iter().find(|t| **t == node))
+                .map(|t| Canon::Tree(address(t)))
+                .unwrap_or(Canon::Built(address(node)))
+        };
+        let mut calls = Vec::new();
+        let mut call_index = HashMap::new();
+        for call in recorded {
+            let key = canon(call.node);
+            match call_index.get(&key) {
+                Some(&i) => calls[i] = (key, call),
+                None => {
+                    call_index.insert(key, calls.len());
+                    calls.push((key, call));
+                }
+            }
+        }
+        let mut types = HashMap::new();
         if with_types {
             for (node, ty) in typing.each_typing() {
                 types.insert(node_key(node), ty.ty().to_string());
@@ -213,15 +341,15 @@ impl<'t, 'a> Lookup<'t, 'a> {
         Lookup {
             typing,
             calls,
+            call_index,
             types,
         }
     }
 
-    fn call_of(&self, node: &Node) -> Option<crate::type_inference::method_call::MethodCall<'a>> {
-        self.typing
-            .call_of(node)
-            .ok()
-            .or_else(|| self.calls.get(&node_key(node)).cloned())
+    /// The call of a node of the tree.
+    fn call_of(&self, node: &Node) -> Option<&crate::type_inference::method_call::MethodCall<'a>> {
+        let i = *self.call_index.get(&Canon::Tree(address(node)))?;
+        Some(&self.calls[i].1)
     }
 
     fn type_of(&self, node: &Node) -> Option<String> {
@@ -239,9 +367,9 @@ pub fn typing_facts<'a>(
     typing: &Typing<'a>,
     with_calls: bool,
 ) -> TypingFacts {
-    let lookup = Lookup::new(typing, with_calls);
+    let lookup = Lookup::new(root, typing, with_calls);
     let mut stats = CallStats::default();
-    for call in lookup.calls.values() {
+    for (_, call) in &lookup.calls {
         match call.kind {
             CallKind::Typed { .. } | CallKind::Special { .. } => stats.typed += 1,
             CallKind::Untyped => stats.untyped += 1,
@@ -271,6 +399,23 @@ fn kind_name(kind: &CallKind) -> &'static str {
     }
 }
 
+/// `method_decls.map { _1.method_name.to_s }` of a typed call, each name once.
+fn method_decl_names(kind: &CallKind) -> Option<Vec<String>> {
+    match kind {
+        CallKind::Typed { method_decls, .. } | CallKind::Special { method_decls, .. } => {
+            let mut names: Vec<String> = Vec::new();
+            for d in method_decls {
+                let name = d.method_name.to_string();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            Some(names)
+        }
+        _ => None,
+    }
+}
+
 /// The send of a receiver node: itself, or the send a block is on.
 fn receiver_send(node: &Node) -> Option<&Node> {
     match node.ty {
@@ -282,7 +427,8 @@ fn receiver_send(node: &Node) -> Option<&Node> {
     }
 }
 
-/// Every `send` and `csend` of the tree in pre-order, the order a reader meets them.
+/// Every `send` and `csend` of the tree in pre-order, the order a reader meets them, then
+/// every other call the typing records, by start.
 fn call_sites_of(root: &Node, lookup: &Lookup<'_, '_>) -> Vec<CallSite> {
     let type_of = |n: &Node| lookup.type_of(n);
     let link = |n: &Node| ChainLink {
@@ -292,36 +438,67 @@ fn call_sites_of(root: &Node, lookup: &Lookup<'_, '_>) -> Vec<CallSite> {
         ty: type_of(n),
     };
     let mut out = Vec::new();
+    let mut asked: HashSet<usize> = HashSet::new();
     // Each node with whether it is the send of the block above it.
     let mut stack: Vec<(&Node, Option<&Node>)> = vec![(root, None)];
     while let Some((node, block)) = stack.pop() {
         if matches!(node.ty, "send" | "csend") {
             let key = block.unwrap_or(node);
+            asked.insert(address(key));
             let call = lookup.call_of(key);
             let receiver = node.child_node(0);
             let receiver_ty = receiver.and_then(type_of);
-            let mut chain = Vec::new();
+            let mut chain: Vec<(ChainLink, &Node)> = Vec::new();
             if receiver_ty.as_deref() == Some("untyped") {
                 let mut next = receiver;
                 while let Some(n) = next {
-                    chain.push(link(n));
+                    chain.push((link(n), n));
                     next = receiver_send(n).and_then(|s| s.child_node(0));
                 }
             }
+            // The root: the last node of the leading run of `untyped` nodes.
+            let root = (!chain.is_empty()).then(|| {
+                let index = chain
+                    .iter()
+                    .position(|(l, _)| l.ty.as_deref() != Some("untyped"))
+                    .map_or(chain.len() - 1, |i| i - 1);
+                let n = chain[index].1;
+                ChainRoot {
+                    index,
+                    cursor: n.expression().map_or(0, |r| r.start),
+                    ivar: match (n.ty, n.children.first()) {
+                        ("ivar", Some(Value::Sym(name))) => Some(name.clone()),
+                        _ => None,
+                    },
+                    context: None,
+                }
+            });
             let name = match node.children.get(1) {
                 Some(Value::Sym(s)) => s.clone(),
                 _ => String::new(),
             };
             out.push(CallSite {
+                site: Site::Send,
                 node: key.ty.to_string(),
                 method_name: name,
                 bytes: node.expression().unwrap_or(Range::new(0, 0)),
                 range: (ZERO, ZERO),
-                kind: call.as_ref().map(|c| kind_name(&c.kind)),
-                receiver_type: call.as_ref().map(|c| c.receiver_type.to_string()),
-                return_type: call.as_ref().map(|c| c.return_type.to_string()),
+                kind: call.map(|c| kind_name(&c.kind)),
+                receiver_type: call.map(|c| c.receiver_type.to_string()),
+                return_type: call.map(|c| c.return_type.to_string()),
                 receiver: receiver.map(|r| (r.ty.to_string(), receiver_ty.clone())),
-                receiver_chain: chain,
+                receiver_chain: chain.into_iter().map(|(l, _)| l).collect(),
+                root,
+                arguments: Some(crate::json_output::Arguments::of(
+                    node.children.iter().skip(2).filter_map(Value::node),
+                    &type_of,
+                )),
+                method_decls: call.and_then(|c| method_decl_names(&c.kind)),
+                self_cursor: receiver
+                    .is_none()
+                    .then(|| node.expression().map(|r| r.start))
+                    .flatten(),
+                self_type: None,
             });
         }
         let is_block = matches!(node.ty, "block" | "numblock" | "itblock");
@@ -331,6 +508,34 @@ fn call_sites_of(root: &Node, lookup: &Lookup<'_, '_>) -> Vec<CallSite> {
             }
         }
     }
+    let mut others: Vec<CallSite> = lookup
+        .calls
+        .iter()
+        .filter(|(canon, _)| !matches!(canon, Canon::Tree(a) if asked.contains(a)))
+        .map(|(canon, call)| CallSite {
+            site: if matches!(canon, Canon::Tree(_)) {
+                Site::Tree
+            } else {
+                Site::Built
+            },
+            node: call.node.ty.to_string(),
+            method_name: call.method_name.clone(),
+            bytes: call.node.expression().unwrap_or(Range::new(0, 0)),
+            range: (ZERO, ZERO),
+            kind: Some(kind_name(&call.kind)),
+            receiver_type: Some(call.receiver_type.to_string()),
+            return_type: Some(call.return_type.to_string()),
+            receiver: None,
+            receiver_chain: Vec::new(),
+            root: None,
+            arguments: None,
+            method_decls: method_decl_names(&call.kind),
+            self_cursor: None,
+            self_type: None,
+        })
+        .collect();
+    others.sort_by_key(|c| c.bytes.start);
+    out.extend(others);
     out
 }
 
@@ -412,7 +617,7 @@ fn unchecked_of(
     }
 }
 
-fn position(out: &mut String, (start, end): (Position, Position)) {
+pub fn position(out: &mut String, (start, end): (Position, Position)) {
     out.push_str(&format!(
         "\"start\":{{\"line\":{},\"column\":{}}},\"end\":{{\"line\":{},\"column\":{}}}",
         start.line + 1,
@@ -478,16 +683,21 @@ pub fn write_calls(out: &mut String, facts: &RubyFacts) {
         optional(out, &c.receiver_type);
         out.push_str(",\"return_type\":");
         optional(out, &c.return_type);
-        out.push_str(",\"receiver\":");
-        match &c.receiver {
-            Some((node, ty)) => {
-                out.push_str("{\"node\":");
-                string(out, node);
-                out.push_str(",\"type\":");
-                optional(out, ty);
-                out.push('}');
+        if c.site == Site::Send {
+            out.push_str(",\"receiver\":");
+            match &c.receiver {
+                Some((node, ty)) => {
+                    out.push_str("{\"node\":");
+                    string(out, node);
+                    out.push_str(",\"type\":");
+                    optional(out, ty);
+                    out.push('}');
+                }
+                None => out.push_str("null"),
             }
-            None => out.push_str("null"),
+        }
+        if c.site == Site::Built {
+            out.push_str(",\"built\":true");
         }
         if !c.receiver_chain.is_empty() {
             out.push_str(",\"receiver_chain\":[");
@@ -501,9 +711,33 @@ pub fn write_calls(out: &mut String, facts: &RubyFacts) {
                 position(out, l.range);
                 out.push_str(",\"type\":");
                 optional(out, &l.ty);
+                if let Some(root) = c.root.as_ref().filter(|r| r.index == j) {
+                    out.push(',');
+                    crate::json_output::root_context(out, root.context.as_ref());
+                }
                 out.push('}');
             }
             out.push(']');
+        }
+        if let Some(a) = &c.arguments {
+            out.push(',');
+            crate::json_output::write_arguments(out, a);
+        }
+        if let Some(names) = &c.method_decls {
+            out.push_str(",\"method_decls\":[");
+            for (j, n) in names.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                string(out, n);
+            }
+            out.push(']');
+        }
+        if c.self_cursor.is_some()
+            && let Some(s) = &c.self_type
+        {
+            out.push_str(",\"self_type\":");
+            string(out, s);
         }
         out.push('}');
     }
