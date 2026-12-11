@@ -133,7 +133,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    /// `synthesize_children(node, skips:)`.
+    /// `synthesize_children(node, skips:)`. Steep keeps the skips in a set compared by
+    /// identity, so a child equal to a skipped receiver, as in `m(x) + m(x)`, is still typed.
     pub fn synthesize_children(
         &self,
         node: &'a Node,
@@ -141,11 +142,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     ) -> TypeConstruction<'c, 'a> {
         let mut constr = self.clone();
         for child in each_child_node(node) {
-            if !skips
-                .iter()
-                .flatten()
-                .any(|s| crate::type_inference::node_key::same(s, child))
-            {
+            if !skips.iter().flatten().any(|s| std::ptr::eq(*s, child)) {
                 constr = constr.synthesize(child, None, false).constr;
             }
         }
