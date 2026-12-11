@@ -10,6 +10,7 @@ pub mod definitions_dump;
 pub mod dump;
 pub mod env;
 pub mod errors;
+pub mod gems;
 pub mod loader;
 pub mod methods;
 pub mod resolver;

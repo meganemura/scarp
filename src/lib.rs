@@ -16,3 +16,4 @@ pub mod source;
 pub mod type_inference;
 pub mod types;
 pub mod typing;
+pub mod yaml;

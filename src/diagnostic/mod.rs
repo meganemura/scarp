@@ -3,9 +3,9 @@
 
 pub mod debug;
 pub mod presets;
-pub mod signature;
 pub mod result_printer;
 pub mod ruby;
+pub mod signature;
 
 /// LSP severities, in LSP order: a smaller number is more severe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

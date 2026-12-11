@@ -47,7 +47,9 @@ impl MethodContext {
 
     /// `attribute_setter?`: the method name ends with `=`.
     pub fn attribute_setter(&self) -> bool {
-        self.name.as_ref().is_some_and(|n| n.method_name().ends_with('='))
+        self.name
+            .as_ref()
+            .is_some_and(|n| n.method_name().ends_with('='))
     }
 }
 
@@ -185,12 +187,16 @@ impl ModuleContextUpdate<'_> {
     pub fn build(self) -> ModuleContext {
         let b = self.base;
         ModuleContext::new(
-            self.instance_type.unwrap_or_else(|| b.instance_type.clone()),
+            self.instance_type
+                .unwrap_or_else(|| b.instance_type.clone()),
             self.module_type.unwrap_or_else(|| b.module_type.clone()),
-            self.implement_name.unwrap_or_else(|| b.implement_name.clone()),
+            self.implement_name
+                .unwrap_or_else(|| b.implement_name.clone()),
             self.class_name.unwrap_or_else(|| b.class_name.clone()),
-            self.instance_definition.unwrap_or_else(|| b.instance_definition.clone()),
-            self.module_definition.unwrap_or_else(|| b.module_definition.clone()),
+            self.instance_definition
+                .unwrap_or_else(|| b.instance_definition.clone()),
+            self.module_definition
+                .unwrap_or_else(|| b.module_definition.clone()),
             self.nesting.unwrap_or_else(|| b.nesting.clone()),
         )
     }
@@ -205,8 +211,12 @@ pub struct TypeVariableContext {
 }
 
 impl TypeVariableContext {
-    pub fn new(type_params: Vec<TypeParam>, parent: Option<&TypeVariableContext>) -> TypeVariableContext {
-        let mut table: Vec<(String, TypeParam)> = parent.map(|p| p.table.clone()).unwrap_or_default();
+    pub fn new(
+        type_params: Vec<TypeParam>,
+        parent: Option<&TypeVariableContext>,
+    ) -> TypeVariableContext {
+        let mut table: Vec<(String, TypeParam)> =
+            parent.map(|p| p.table.clone()).unwrap_or_default();
         for p in &type_params {
             match table.iter_mut().find(|(n, _)| *n == p.name) {
                 Some(e) => e.1 = p.clone(),
@@ -223,7 +233,10 @@ impl TypeVariableContext {
     /// `self[name]`: the upper bound. Steep raises (`fetch`) on an unknown
     /// name; this answers `None` for both.
     pub fn upper_bound(&self, name: &str) -> Option<Ty> {
-        self.table.iter().find(|(n, _)| n == name).and_then(|(_, p)| p.upper_bound.clone())
+        self.table
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, p)| p.upper_bound.clone())
     }
 
     /// `upper_bounds`: the variables with an upper bound.

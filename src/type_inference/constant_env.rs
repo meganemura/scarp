@@ -6,10 +6,10 @@
 
 use std::collections::HashMap;
 
+use crate::rbs::ast::TypeName;
 use crate::rbs::env::Context;
 use crate::rbs::errors::RbsError;
 use crate::rbs::resolver::{Constant, ConstantEntryRef, ConstantResolver};
-use crate::rbs::ast::TypeName;
 use crate::types::{Factory, Ty};
 
 /// `decompose_constant`: the type, the absolute name, and the entry.

@@ -15,7 +15,7 @@
 //! diagnostics per file and prints nothing.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::validator::Validator;
 use crate::diagnostic::Diagnostic;
@@ -26,7 +26,9 @@ use crate::rbs::ast::{Decl, Member, Signature, TypeName};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::rbs::env::{Environment, FileId, SourceFile};
 use crate::rbs::errors::RbsError;
-use crate::rbs::loader::{LoadError, Loader};
+use crate::rbs::loader::{
+    CollectionLockfile, LibrarySources, LoadError, Loader, TargetLibraries, lockfile_path_of,
+};
 use crate::source::LineIndex;
 use crate::types::subtyping::Check;
 
@@ -66,13 +68,72 @@ pub enum Signatures<'a, 'e> {
 /// The callback `check_target` hands the target's signature status to.
 pub type OnSignatures<'f> = &'f mut dyn FnMut(Signatures<'_, '_>);
 
+/// `Target#new_env_loader` after `DriverHelper#load_config` has read the target's collection
+/// lockfile. A missing configuration or lockfile, or one that does not parse, leaves the
+/// target without a collection, as Steep does after printing the same error.
+fn target_loader(
+    project: &Steepfile,
+    target: &crate::project::Target,
+    sources: &LibrarySources,
+) -> Result<Loader, String> {
+    let options = project.options_of(target);
+    let collection = match &options.collection_config_path {
+        None => None,
+        Some(config) => {
+            let lock = lockfile_path_of(config);
+            if !config.is_file() {
+                eprintln!(
+                    "rbs-collection configuration is missing: `{}`",
+                    config.display()
+                );
+                None
+            } else if !lock.is_file() {
+                eprintln!(
+                    "Run `rbs collection install` to generate missing lockfile: `{}`",
+                    lock.display()
+                );
+                None
+            } else {
+                match CollectionLockfile::read(&lock) {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        eprintln!("rbs-collection setup is broken:\n{e}");
+                        None
+                    }
+                }
+            }
+        }
+    };
+    let absolute = |p: &PathBuf| project.absolute_path(p);
+    let repo_paths: Vec<PathBuf> = options.repo_paths.iter().map(absolute).collect();
+    let core_root = options.core_root.as_ref().map(absolute);
+    let stdlib_root = options.stdlib_root.as_ref().map(absolute);
+    let libraries = TargetLibraries {
+        libraries: &options.libraries,
+        repo_paths: &repo_paths,
+        core_root: core_root.as_deref(),
+        stdlib_root: stdlib_root.as_deref(),
+        collection: collection.as_ref(),
+    };
+    Loader::for_target(&sources.rbs_dir, sources.gems.clone(), &libraries).map_err(|e| match e {
+        LoadError::CollectionNotAvailable { lockfile } => format!(
+            "Run `rbs collection install` to set up RBS files for gems: `{}`",
+            lockfile.display()
+        ),
+        e => format!(
+            "cannot load the signatures of target {}: {e:?}",
+            target.name
+        ),
+    })
+}
+
 /// The signature diagnostics of the files target `index` owns, by path.
 pub fn target_diagnostics(
     project: &Steepfile,
     index: usize,
-    rbs_dir: &Path,
+    sources: &LibrarySources,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    check_target(project, index, rbs_dir, None)
+    check_target(project, index, sources, None)
 }
 
 /// `target_diagnostics`, then `ruby` with the target's signature status while its environment
@@ -81,7 +142,7 @@ pub fn target_diagnostics(
 pub fn check_target(
     project: &Steepfile,
     index: usize,
-    rbs_dir: &Path,
+    sources: &LibrarySources,
     mut ruby: Option<OnSignatures<'_>>,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
     let failed = |ruby: &mut Option<OnSignatures<'_>>| {
@@ -110,14 +171,7 @@ pub fn check_target(
         .map(|(p, _)| p)
         .collect();
 
-    let mut loader = Loader::new(rbs_dir);
-    for lib in &target.libraries {
-        let (name, version) = match lib.split_once(':') {
-            Some((n, v)) => (n, Some(v)),
-            None => (lib.as_str(), None),
-        };
-        loader.add_library(name, version);
-    }
+    let mut loader = target_loader(project, target, sources)?;
     let mut env = Environment::new();
     match loader.load(&mut env) {
         Ok(()) => {}

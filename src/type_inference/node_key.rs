@@ -24,13 +24,18 @@ pub fn id(node: &Node) -> usize {
 pub fn same(a: &Node, b: &Node) -> bool {
     a.ty == b.ty
         && a.children.len() == b.children.len()
-        && a.children.iter().zip(&b.children).all(|(x, y)| value_same(x, y))
+        && a.children
+            .iter()
+            .zip(&b.children)
+            .all(|(x, y)| value_same(x, y))
 }
 
 fn value_same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Node(x), Value::Node(y)) => same(x, y),
-        (Value::Complex(a1, a2), Value::Complex(b1, b2)) => value_same(a1, b1) && value_same(a2, b2),
+        (Value::Complex(a1, a2), Value::Complex(b1, b2)) => {
+            value_same(a1, b1) && value_same(a2, b2)
+        }
         (Value::TypeComment(x), Value::TypeComment(y)) => x.kind == y.kind && x.source == y.source,
         _ => a == b,
     }
@@ -123,7 +128,9 @@ pub struct StructMap<'a, V> {
 
 impl<V> Default for StructMap<'_, V> {
     fn default() -> Self {
-        StructMap { entries: Vec::new() }
+        StructMap {
+            entries: Vec::new(),
+        }
     }
 }
 

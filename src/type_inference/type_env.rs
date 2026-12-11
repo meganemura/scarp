@@ -164,24 +164,52 @@ impl<'a> TypeEnv<'a> {
         )
     }
 
-    pub fn merge_locals(&self, locals: &Table<LocalEntry>, pure: &StructMap<'a, PureEntry<'a>>) -> TypeEnv<'a> {
+    pub fn merge_locals(
+        &self,
+        locals: &Table<LocalEntry>,
+        pure: &StructMap<'a, PureEntry<'a>>,
+    ) -> TypeEnv<'a> {
         self.merge(locals, &Table::default(), &Table::default(), &[], pure)
     }
 
     pub fn merge_ivars(&self, ivars: &Table<Ty>) -> TypeEnv<'a> {
-        self.merge(&Table::default(), ivars, &Table::default(), &[], &StructMap::new())
+        self.merge(
+            &Table::default(),
+            ivars,
+            &Table::default(),
+            &[],
+            &StructMap::new(),
+        )
     }
 
     pub fn merge_globals(&self, globals: &Table<Ty>) -> TypeEnv<'a> {
-        self.merge(&Table::default(), &Table::default(), globals, &[], &StructMap::new())
+        self.merge(
+            &Table::default(),
+            &Table::default(),
+            globals,
+            &[],
+            &StructMap::new(),
+        )
     }
 
     pub fn merge_constants(&self, constants: &[(TypeName, Ty)]) -> TypeEnv<'a> {
-        self.merge(&Table::default(), &Table::default(), &Table::default(), constants, &StructMap::new())
+        self.merge(
+            &Table::default(),
+            &Table::default(),
+            &Table::default(),
+            constants,
+            &StructMap::new(),
+        )
     }
 
     pub fn merge_pure_calls(&self, pure: &StructMap<'a, PureEntry<'a>>) -> TypeEnv<'a> {
-        self.merge(&Table::default(), &Table::default(), &Table::default(), &[], pure)
+        self.merge(
+            &Table::default(),
+            &Table::default(),
+            &Table::default(),
+            &[],
+            pure,
+        )
     }
 
     /// `self[name]` for a name. Steep raises on a name that is none of the
@@ -201,7 +229,11 @@ impl<'a> TypeEnv<'a> {
     /// `self[node]`: an `lvar` reads its variable, a `send` its pure call.
     pub fn node(&self, node: &Node) -> Option<Ty> {
         match node.ty {
-            "lvar" => node.children.first().and_then(Value::sym).and_then(|n| self.var(n)),
+            "lvar" => node
+                .children
+                .first()
+                .and_then(Value::sym)
+                .and_then(|n| self.var(n)),
             "send" => self
                 .pure_method_calls
                 .get(node)
@@ -219,7 +251,9 @@ impl<'a> TypeEnv<'a> {
 
     /// `enforced_type(name)`.
     pub fn enforced_type(&self, name: &str) -> Option<Ty> {
-        self.local_variable_types.get(name).and_then(|e| e.1.clone())
+        self.local_variable_types
+            .get(name)
+            .and_then(|e| e.1.clone())
     }
 
     /// `assign_local_variables(assignments)`.
@@ -235,15 +269,28 @@ impl<'a> TypeEnv<'a> {
     }
 
     /// `assign_local_variable(name, var_type, enforced_type)`.
-    pub fn assign_local_variable(&self, name: &str, var_type: Ty, enforced_type: Option<Ty>) -> TypeEnv<'a> {
+    pub fn assign_local_variable(
+        &self,
+        name: &str,
+        var_type: Ty,
+        enforced_type: Option<Ty>,
+    ) -> TypeEnv<'a> {
         let mut locals = Table::default();
-        locals.insert(name, (enforced_type.clone().unwrap_or(var_type), enforced_type));
-        let invalidation = self.pure_node_invalidation(&self.invalidated_pure_nodes(&lvar_node(name)));
+        locals.insert(
+            name,
+            (enforced_type.clone().unwrap_or(var_type), enforced_type),
+        );
+        let invalidation =
+            self.pure_node_invalidation(&self.invalidated_pure_nodes(&lvar_node(name)));
         self.merge_locals(&locals, &invalidation)
     }
 
     /// `refine_types(local_variable_types:, pure_call_types:)`.
-    pub fn refine_types(&self, local_variable_types: &[(String, Ty)], pure_call_types: &[(&'a Node, Ty)]) -> TypeEnv<'a> {
+    pub fn refine_types(
+        &self,
+        local_variable_types: &[(String, Ty)],
+        pure_call_types: &[(&'a Node, Ty)],
+    ) -> TypeEnv<'a> {
         let mut locals = Table::default();
         for (name, ty) in local_variable_types {
             locals.insert(name, (ty.clone(), self.enforced_type(name)));
@@ -256,20 +303,31 @@ impl<'a> TypeEnv<'a> {
         for (node, ty) in pure_call_types {
             // `fetch` raises when the node is not a pure call; a caller only
             // refines nodes it found in this env.
-            let (call, _) = updates.get(node).cloned().expect("refining a node that is not a pure call");
+            let (call, _) = updates
+                .get(node)
+                .cloned()
+                .expect("refining a node that is not a pure call");
             updates.insert(node, (call, Some(ty.clone())));
         }
         self.merge_locals(&locals, &updates)
     }
 
     /// `constant(module_name, name)`: a child constant of a module.
-    pub fn constant_child(&self, module_name: &TypeName, name: &str) -> Result<Option<Decomposed>, Box<RbsError>> {
+    pub fn constant_child(
+        &self,
+        module_name: &TypeName,
+        name: &str,
+    ) -> Result<Option<Decomposed>, Box<RbsError>> {
         self.constant_env.resolve_child(module_name, name)
     }
 
     /// `constant(name, toplevel)`: `::Name` when `toplevel`, else the name
     /// as the context resolves it.
-    pub fn constant(&self, name: &str, toplevel: bool) -> Result<Option<Decomposed>, Box<RbsError>> {
+    pub fn constant(
+        &self,
+        name: &str,
+        toplevel: bool,
+    ) -> Result<Option<Decomposed>, Box<RbsError>> {
         if toplevel {
             self.constant_env.toplevel(name)
         } else {
@@ -279,7 +337,10 @@ impl<'a> TypeEnv<'a> {
 
     /// `annotated_constant(name)`.
     pub fn annotated_constant(&self, name: &TypeName) -> Option<Ty> {
-        self.constant_types.iter().find(|(n, _)| n == name).map(|(_, t)| t.clone())
+        self.constant_types
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t.clone())
     }
 
     /// `pin_local_variables(names)`: the entries to pin, each with its type
@@ -329,7 +390,10 @@ impl<'a> TypeEnv<'a> {
         let assignments: Vec<(String, Ty)> = names
             .into_iter()
             .map(|name| {
-                let types = envs.iter().map(|e| e.var(&name).unwrap_or(Ty::Nil)).collect();
+                let types = envs
+                    .iter()
+                    .map(|e| e.var(&name).unwrap_or(Ty::Nil))
+                    .collect();
                 (name, Ty::union(types))
             })
             .filter(|(name, ty)| self.var(name).as_ref() != Some(ty))
@@ -351,14 +415,24 @@ impl<'a> TypeEnv<'a> {
                     ty.clone().unwrap_or_else(|| call.return_type.clone())
                 })
                 .collect();
-            let (call, _) = envs[0].pure_method_calls.get(node).expect("common pure node").clone();
+            let (call, _) = envs[0]
+                .pure_method_calls
+                .get(node)
+                .expect("common pure node")
+                .clone();
             pure.insert(node, (call, Some(Ty::union(types))));
         }
-        self.assign_local_variables(&assignments).merge_pure_calls(&pure)
+        self.assign_local_variables(&assignments)
+            .merge_pure_calls(&pure)
     }
 
     /// `add_pure_call(node, call, type)`.
-    pub fn add_pure_call(&self, node: &'a Node, call: MethodCall<'a>, ty: Option<Ty>) -> TypeEnv<'a> {
+    pub fn add_pure_call(
+        &self,
+        node: &'a Node,
+        call: MethodCall<'a>,
+        ty: Option<Ty>,
+    ) -> TypeEnv<'a> {
         if let Some((c, _)) = self.pure_method_calls.get(node)
             && *c == call
         {

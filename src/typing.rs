@@ -121,7 +121,11 @@ impl<'a> CursorContext<'a> {
             "module" | "sclass" => (expr_end(node.child_node(0))?, end_begin(node)?),
             "def" | "defs" => {
                 node.children.last().and_then(|v| v.node())?;
-                let args = if node.ty == "def" { node.child_node(1) } else { node.child_node(2) };
+                let args = if node.ty == "def" {
+                    node.child_node(1)
+                } else {
+                    node.child_node(2)
+                };
                 let begin = if let Some(a) = node.loc.get("assignment") {
                     a.end
                 } else if let Some(e) = args.and_then(|a| a.expression()) {
@@ -193,7 +197,11 @@ pub struct Typing<'a>(Rc<Inner<'a>>);
 impl<'a> Typing<'a> {
     /// `Typing.new(source:, root_context:, cursor:)`. `source_size` is the
     /// character size of the buffer, the end of the root context's range.
-    pub fn new(source_size: usize, root_context: Option<Rc<Context<'a>>>, cursor: Option<usize>) -> Typing<'a> {
+    pub fn new(
+        source_size: usize,
+        root_context: Option<Rc<Context<'a>>>,
+        cursor: Option<usize>,
+    ) -> Typing<'a> {
         Typing::build(source_size, None, root_context, cursor)
     }
 
@@ -314,13 +322,23 @@ impl<'a> Typing<'a> {
 
     /// `each_typing`: this typing's own entries, in insertion order.
     pub fn each_typing(&self) -> Vec<(&'a Node, NodeType<'a>)> {
-        self.0.typing.borrow().iter().map(|(n, t)| (n, t.clone())).collect()
+        self.0
+            .typing
+            .borrow()
+            .iter()
+            .map(|(n, t)| (n, t.clone()))
+            .collect()
     }
 
     /// `new_child`.
     pub fn new_child(&self) -> Typing<'a> {
         let index = self.0.cursor_context.borrow().index;
-        let child = Typing::build(self.0.source_size, Some(self.clone()), self.0.root_context.clone(), index);
+        let child = Typing::build(
+            self.0.source_size,
+            Some(self.clone()),
+            self.0.root_context.clone(),
+            index,
+        );
         self.0.should_update.set(true);
         child
     }
@@ -329,19 +347,30 @@ impl<'a> Typing<'a> {
     /// its parent. Steep raises when there is no parent, or when the
     /// parent changed since the child was made; this answers the message.
     pub fn save(&self) -> Result<(), String> {
-        let parent = self.0.parent.as_ref().ok_or_else(|| "Unexpected save!".to_string())?;
+        let parent = self
+            .0
+            .parent
+            .as_ref()
+            .ok_or_else(|| "Unexpected save!".to_string())?;
         if Some(parent.last_update()) != self.0.parent_last_update {
             return Err(format!(
                 "Parent modified since #new_child: parent.last_update={}, parent_last_update={}",
                 parent.last_update(),
-                self.0.parent_last_update.map(|n| n.to_string()).unwrap_or_default()
+                self.0
+                    .parent_last_update
+                    .map(|n| n.to_string())
+                    .unwrap_or_default()
             ));
         }
         for (node, ty) in self.each_typing() {
             parent.add_node_type(node, ty);
         }
         for (node, call) in self.0.method_calls.borrow().iter() {
-            parent.0.method_calls.borrow_mut().insert(node, call.clone());
+            parent
+                .0
+                .method_calls
+                .borrow_mut()
+                .insert(node, call.clone());
         }
         for e in self.0.errors.borrow().iter() {
             parent.add_error(e.clone());

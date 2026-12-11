@@ -4067,10 +4067,7 @@ pub fn parse_with_comments(src: &[u8], path: &str) -> Result<(Option<Node>, Vec<
     if let Some(e) = result.errors().next() {
         return Err(bytes_str(e.message()));
     }
-    let comments = result
-        .comments()
-        .map(|c| r(&c.location()))
-        .collect();
+    let comments = result.comments().map(|c| r(&c.location())).collect();
     let mut t = Translator::new(src, path);
     Ok((t.visit(&result.node()), comments))
 }

@@ -21,7 +21,10 @@ pub enum ParamKind {
     Keyword,
     PositionalRest,
     KeywordRest,
-    Block { optional: bool, self_type: Option<Ty> },
+    Block {
+        optional: bool,
+        self_type: Option<Ty>,
+    },
 }
 
 /// A parameter of the method. A block parameter's `type` is its function
@@ -72,7 +75,9 @@ impl<'a> Param<'a> {
     pub fn optional(&self) -> bool {
         match &self.kind {
             ParamKind::Block { optional, .. } => *optional,
-            ParamKind::Positional | ParamKind::Keyword => matches!(self.node.ty, "optarg" | "kwoptarg"),
+            ParamKind::Positional | ParamKind::Keyword => {
+                matches!(self.node.ty, "optarg" | "kwoptarg")
+            }
             _ => false,
         }
     }
@@ -80,7 +85,9 @@ impl<'a> Param<'a> {
     /// `value`: the default value node of an `optarg` or `kwoptarg`.
     pub fn value(&self) -> Option<&'a Node> {
         match self.node.ty {
-            "optarg" | "kwoptarg" if matches!(self.kind, ParamKind::Positional | ParamKind::Keyword) => {
+            "optarg" | "kwoptarg"
+                if matches!(self.kind, ParamKind::Positional | ParamKind::Keyword) =>
+            {
                 self.node.child_node(1)
             }
             _ => None,
@@ -95,13 +102,20 @@ impl<'a> Param<'a> {
     /// `var_type`: the type of the parameter's variable in the body.
     pub fn var_type(&self) -> Ty {
         match &self.kind {
-            ParamKind::Positional | ParamKind::Keyword => self.value_type().cloned().unwrap_or(Ty::Any),
-            ParamKind::PositionalRest => ARRAY.instance_type(vec![self.value_type().cloned().unwrap_or(Ty::Any)]),
+            ParamKind::Positional | ParamKind::Keyword => {
+                self.value_type().cloned().unwrap_or(Ty::Any)
+            }
+            ParamKind::PositionalRest => {
+                ARRAY.instance_type(vec![self.value_type().cloned().unwrap_or(Ty::Any)])
+            }
             ParamKind::KeywordRest => HASH.instance_type(vec![
                 SYMBOL.instance_type(vec![]),
                 self.value_type().cloned().unwrap_or(Ty::Any),
             ]),
-            ParamKind::Block { optional, self_type } => match &self.ty {
+            ParamKind::Block {
+                optional,
+                self_type,
+            } => match &self.ty {
                 Some(ParamType::Function(f)) => {
                     let proc_type = Ty::Proc(Box::new(Proc {
                         ty: f.clone(),
@@ -153,7 +167,10 @@ fn arg_nodes(node: &Node) -> Vec<&Node> {
 }
 
 fn name_of(arg: &Node) -> Option<String> {
-    arg.children.first().and_then(Value::sym).map(str::to_string)
+    arg.children
+        .first()
+        .and_then(Value::sym)
+        .map(str::to_string)
 }
 
 impl<'a> MethodParams<'a> {
@@ -177,7 +194,10 @@ impl<'a> MethodParams<'a> {
 
     /// `self[name]`. Steep raises on an unknown name; this answers `None`.
     pub fn get(&self, name: Option<&str>) -> Option<&Param<'a>> {
-        self.params.iter().find(|(n, _)| n.as_deref() == name).map(|(_, p)| p)
+        self.params
+            .iter()
+            .find(|(n, _)| n.as_deref() == name)
+            .map(|(_, p)| p)
     }
 
     /// `param?(name)`.
@@ -196,7 +216,9 @@ impl<'a> MethodParams<'a> {
 
     /// `each`: each parameter's name and variable type.
     pub fn each(&self) -> impl Iterator<Item = (Option<&str>, Ty)> {
-        self.params.iter().map(|(n, p)| (n.as_deref(), p.var_type()))
+        self.params
+            .iter()
+            .map(|(n, p)| (n.as_deref(), p.var_type()))
     }
 
     /// `update(forward_arg_type:)`. Steep's `update` builds a new instance
@@ -261,7 +283,12 @@ impl<'a> MethodParams<'a> {
             for arg in args {
                 match arg.ty {
                     "arg" | "optarg" => {
-                        instance.set(Param::new(ParamKind::Positional, name_of(arg), Some(Ty::Any), arg));
+                        instance.set(Param::new(
+                            ParamKind::Positional,
+                            name_of(arg),
+                            Some(Ty::Any),
+                            arg,
+                        ));
                     }
                     "forward_arg" => return instance.update(ForwardArgType::Untyped),
                     _ => {}
@@ -328,7 +355,11 @@ impl<'a> MethodParams<'a> {
                 }
                 positional = &positional[1..];
             }
-            let ty = if rest_types.is_empty() { None } else { Some(Ty::union(rest_types)) };
+            let ty = if rest_types.is_empty() {
+                None
+            } else {
+                Some(Ty::union(rest_types))
+            };
             let p = Param::new(ParamKind::PositionalRest, name_of(arg), ty, arg);
             if has_error {
                 instance.errors.push(different(&p));
@@ -346,7 +377,8 @@ impl<'a> MethodParams<'a> {
         }
 
         let kp = &fparams.keywords;
-        let lookup = |m: &[(String, Ty)], n: &str| m.iter().find(|(k, _)| k == n).map(|(_, t)| t.clone());
+        let lookup =
+            |m: &[(String, Ty)], n: &str| m.iter().find(|(k, _)| k == n).map(|(_, t)| t.clone());
         let mut keywords: Vec<String> = kp
             .requireds
             .iter()
@@ -402,7 +434,11 @@ impl<'a> MethodParams<'a> {
                 Some(t) => rest_types.push(t.clone()),
                 None => has_error = true,
             }
-            let ty = if rest_types.is_empty() { None } else { Some(Ty::union(rest_types)) };
+            let ty = if rest_types.is_empty() {
+                None
+            } else {
+                Some(Ty::union(rest_types))
+            };
             let p = Param::new(ParamKind::KeywordRest, name_of(arg), ty, arg);
             if has_error {
                 instance.errors.push(different(&p));
@@ -468,7 +504,9 @@ mod tests {
         let declared = Declared::new(&[]);
         let factory = Factory::new(&declared);
         let mt = factory.method_type(&parse_method_type(method_type, &[]).unwrap());
-        let node = crate::ruby::translate::parse(def.as_bytes(), "a.rb").unwrap().unwrap();
+        let node = crate::ruby::translate::parse(def.as_bytes(), "a.rb")
+            .unwrap()
+            .unwrap();
         let params = MethodParams::build(&node, &mt);
         f(&params);
     }
@@ -480,7 +518,10 @@ mod tests {
     }
 
     fn errors(p: &MethodParams<'_>) -> Vec<String> {
-        p.errors.iter().map(|e| format!("{} {}", e.error_name(), e.header_line())).collect()
+        p.errors
+            .iter()
+            .map(|e| format!("{} {}", e.error_name(), e.header_line()))
+            .collect()
     }
 
     #[test]
@@ -521,7 +562,9 @@ mod tests {
         with_params("def f(a); end", "(Integer, String) -> void", |p| {
             assert_eq!(
                 errors(p),
-                ["MethodArityMismatch Method parameters are incompatible with declaration `(Integer, String) -> void`"]
+                [
+                    "MethodArityMismatch Method parameters are incompatible with declaration `(Integer, String) -> void`"
+                ]
             );
         });
         with_params("def f(**kw); end", "(a: Integer) -> void", |p| {
@@ -533,16 +576,26 @@ mod tests {
 
     #[test]
     fn forwards_the_rest_of_the_params() {
-        with_params("def f(a, ...); end", "(Integer, String) { () -> void } -> void", |p| {
-            match &p.forward_arg_type {
-                Some(ForwardArgType::Typed(params, block)) => {
-                    assert_eq!(params.positional, [PositionalParam::Required(Ty::instance(crate::rbs::ast::TypeName::parse("String"), vec![]))]);
-                    assert!(block.is_some());
+        with_params(
+            "def f(a, ...); end",
+            "(Integer, String) { () -> void } -> void",
+            |p| {
+                match &p.forward_arg_type {
+                    Some(ForwardArgType::Typed(params, block)) => {
+                        assert_eq!(
+                            params.positional,
+                            [PositionalParam::Required(Ty::instance(
+                                crate::rbs::ast::TypeName::parse("String"),
+                                vec![]
+                            ))]
+                        );
+                        assert!(block.is_some());
+                    }
+                    other => panic!("{other:?}"),
                 }
-                other => panic!("{other:?}"),
-            }
-            assert!(p.params.is_empty());
-        });
+                assert!(p.params.is_empty());
+            },
+        );
         with_params("def f(...); end", "(?) -> void", |p| {
             assert!(matches!(p.forward_arg_type, Some(ForwardArgType::Untyped)));
         });
@@ -550,8 +603,13 @@ mod tests {
 
     #[test]
     fn an_untyped_method_has_untyped_parameters() {
-        let node = crate::ruby::translate::parse(b"def f(a, *, &b); end", "a.rb").unwrap().unwrap();
+        let node = crate::ruby::translate::parse(b"def f(a, *, &b); end", "a.rb")
+            .unwrap()
+            .unwrap();
         let p = MethodParams::empty(&node);
-        assert_eq!(summary(&p), ["a: untyped", "nil: ::Array[untyped]", "b: nil"]);
+        assert_eq!(
+            summary(&p),
+            ["a: untyped", "nil: ::Array[untyped]", "b: nil"]
+        );
     }
 }

@@ -10,14 +10,19 @@
 use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
 use crate::ruby::ast::{Node, Value};
 use crate::types::builtin::{ARRAY, HASH, SYMBOL};
-use crate::types::{Block, Function, KeywordParams, Lit, MethodType, Params, PositionalParam, Proc, Record, Ty};
+use crate::types::{
+    Block, Function, KeywordParams, Lit, MethodType, Params, PositionalParam, Proc, Record, Ty,
+};
 
 /// One item `each` yields: Steep's `PositionalArgs::*` and
 /// `KeywordArgs::*` classes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArgItem<'a> {
     /// `PositionalArgs::NodeParamPair`.
-    NodeParamPair { node: &'a Node, param: PositionalParam },
+    NodeParamPair {
+        node: &'a Node,
+        param: PositionalParam,
+    },
     /// `PositionalArgs::NodeTypePair`.
     NodeTypePair { node: &'a Node, ty: Ty },
     /// `PositionalArgs::SplatArg`: the caller sets `ty`.
@@ -32,7 +37,10 @@ pub enum ArgItem<'a> {
     KeywordSplat { node: &'a Node, ty: Option<Ty> },
     /// `KeywordArgs::UnexpectedKeyword`. `keyword` is `None` for a key that
     /// is not a symbol literal or a splat no keyword accepts.
-    UnexpectedKeyword { keyword: Option<String>, node: &'a Node },
+    UnexpectedKeyword {
+        keyword: Option<String>,
+        node: &'a Node,
+    },
     /// `KeywordArgs::MissingKeyword`.
     MissingKeyword { keywords: Vec<String> },
 }
@@ -41,7 +49,9 @@ impl<'a> ArgItem<'a> {
     /// `NodeTypePair#node_type`: a splat's type is the array of it.
     pub fn node_type(&self) -> Option<Ty> {
         match self {
-            ArgItem::NodeTypePair { node, ty } if node.ty == "splat" => Some(ARRAY.instance_type(vec![ty.clone()])),
+            ArgItem::NodeTypePair { node, ty } if node.ty == "splat" => {
+                Some(ARRAY.instance_type(vec![ty.clone()]))
+            }
             ArgItem::NodeTypePair { ty, .. } => Some(ty.clone()),
             _ => None,
         }
@@ -129,8 +139,17 @@ impl<'a, 'p> PositionalArgs<'a, 'p> {
     /// `uniform_type`: when a rest parameter remains, the intersection of
     /// every remaining parameter type.
     pub fn uniform_type(&self) -> Option<Ty> {
-        if self.positional_params.iter().any(|p| matches!(p, PositionalParam::Rest(_))) {
-            Some(Ty::intersection(self.positional_params.iter().map(|p| p.ty().clone()).collect()))
+        if self
+            .positional_params
+            .iter()
+            .any(|p| matches!(p, PositionalParam::Rest(_)))
+        {
+            Some(Ty::intersection(
+                self.positional_params
+                    .iter()
+                    .map(|p| p.ty().clone())
+                    .collect(),
+            ))
         } else {
             None
         }
@@ -138,13 +157,20 @@ impl<'a, 'p> PositionalArgs<'a, 'p> {
 
     /// `consume(n, node:)`: the parameters `n` values of a tuple splat take,
     /// or `Err` with the unexpected argument when they run out.
-    pub fn consume(&self, n: usize, node: &'a Node) -> (Result<Vec<PositionalParam>, ArgItem<'a>>, Self) {
+    pub fn consume(
+        &self,
+        n: usize,
+        node: &'a Node,
+    ) -> (Result<Vec<PositionalParam>, ArgItem<'a>>, Self) {
         let mut ps = Vec::new();
         let mut params = self.positional_params;
         for _ in 0..n {
             match params.first() {
                 None => {
-                    return (Err(ArgItem::UnexpectedArg { node }), self.update(self.index + 1, &[]));
+                    return (
+                        Err(ArgItem::UnexpectedArg { node }),
+                        self.update(self.index + 1, &[]),
+                    );
                 }
                 Some(p @ PositionalParam::Rest(_)) => ps.push(p.clone()),
                 Some(p) => {
@@ -196,13 +222,19 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
 
     /// `keyword_type(key)`.
     pub fn keyword_type(&self, key: &str) -> Option<&'p Ty> {
-        lookup(&self.keyword_params.requireds, key).or_else(|| lookup(&self.keyword_params.optionals, key))
+        lookup(&self.keyword_params.requireds, key)
+            .or_else(|| lookup(&self.keyword_params.optionals, key))
     }
 
     /// `all_keys`: sorted by name.
     pub fn all_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = Vec::new();
-        for (k, _) in self.keyword_params.requireds.iter().chain(&self.keyword_params.optionals) {
+        for (k, _) in self
+            .keyword_params
+            .requireds
+            .iter()
+            .chain(&self.keyword_params.optionals)
+        {
             if !keys.contains(k) {
                 keys.push(k.clone());
             }
@@ -214,7 +246,12 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
     /// `all_values`: the distinct value types, sorted by their text.
     pub fn all_values(&self) -> Vec<Ty> {
         let mut values: Vec<Ty> = Vec::new();
-        for (_, t) in self.keyword_params.requireds.iter().chain(&self.keyword_params.optionals) {
+        for (_, t) in self
+            .keyword_params
+            .requireds
+            .iter()
+            .chain(&self.keyword_params.optionals)
+        {
             if !values.contains(t) {
                 values.push(t.clone());
             }
@@ -259,14 +296,22 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
                 return None;
             }
             let consumed = self.consumed_plus(&left);
-            return Some((ArgItem::MissingKeyword { keywords: left }, self.update(self.index, consumed)));
+            return Some((
+                ArgItem::MissingKeyword { keywords: left },
+                self.update(self.index, consumed),
+            ));
         };
         match node.ty {
             "pair" => {
                 let key_node = node.child_node(0)?;
                 let value_node = node.child_node(1)?;
                 if key_node.ty == "sym" {
-                    let key = key_node.children.first().and_then(Value::sym).unwrap_or("").to_string();
+                    let key = key_node
+                        .children
+                        .first()
+                        .and_then(Value::sym)
+                        .unwrap_or("")
+                        .to_string();
                     if let Some(vt) = self.keyword_type(&key) {
                         Some((
                             ArgItem::ArgTypePairs {
@@ -280,13 +325,19 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
                     } else if let Some(vt) = self.rest_type() {
                         Some((
                             ArgItem::ArgTypePairs {
-                                pairs: vec![(key_node, SYMBOL.instance_type(vec![])), (value_node, vt.clone())],
+                                pairs: vec![
+                                    (key_node, SYMBOL.instance_type(vec![])),
+                                    (value_node, vt.clone()),
+                                ],
                             },
                             self.update(self.index + 1, self.consumed_plus(&[key])),
                         ))
                     } else {
                         Some((
-                            ArgItem::UnexpectedKeyword { keyword: Some(key), node },
+                            ArgItem::UnexpectedKeyword {
+                                keyword: Some(key),
+                                node,
+                            },
                             self.update(self.index + 1, self.consumed_keywords.clone()),
                         ))
                     }
@@ -302,7 +353,10 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
                     ))
                 } else {
                     Some((
-                        ArgItem::UnexpectedKeyword { keyword: None, node },
+                        ArgItem::UnexpectedKeyword {
+                            keyword: None,
+                            node,
+                        },
                         self.update(self.index + 1, self.consumed_keywords.clone()),
                     ))
                 }
@@ -315,7 +369,11 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
     /// `consume_keys(keys, node:)`: the types the keys of a record splat
     /// take, or `Err` with the last key no keyword accepts. A key that is
     /// not a symbol matches no keyword.
-    pub fn consume_keys(&self, keys: &[Lit], node: &'a Node) -> (Result<Vec<Ty>, ArgItem<'a>>, Self) {
+    pub fn consume_keys(
+        &self,
+        keys: &[Lit],
+        node: &'a Node,
+    ) -> (Result<Vec<Ty>, ArgItem<'a>>, Self) {
         let mut consumed = Vec::new();
         let mut types = Vec::new();
         let mut unexpected: Option<Option<String>> = None;
@@ -372,7 +430,10 @@ impl<'a> BlockPassArg<'a> {
 
     /// `pair`. Steep raises when the two are incompatible.
     pub fn pair(&self) -> Option<(&'a Node, Function)> {
-        assert!(self.compatible(), "BlockPassArg#pair of an incompatible pair");
+        assert!(
+            self.compatible(),
+            "BlockPassArg#pair of an incompatible pair"
+        );
         match (self.node, &self.block) {
             (Some(n), Some(b)) => Some((n, b.ty.clone())),
             _ => None,
@@ -381,7 +442,10 @@ impl<'a> BlockPassArg<'a> {
 
     /// `proc_type`. Steep raises without a block.
     pub fn proc_type(&self) -> Ty {
-        let b = self.block.as_ref().expect("BlockPassArg#proc_type without a block");
+        let b = self
+            .block
+            .as_ref()
+            .expect("BlockPassArg#proc_type without a block");
         Ty::Proc(Box::new(Proc {
             ty: b.ty.clone(),
             block: None,
@@ -391,7 +455,10 @@ impl<'a> BlockPassArg<'a> {
 
     /// `node_type`.
     pub fn node_type(&self) -> Ty {
-        let b = self.block.as_ref().expect("BlockPassArg#node_type without a block");
+        let b = self
+            .block
+            .as_ref()
+            .expect("BlockPassArg#node_type without a block");
         if b.optional {
             Ty::union(vec![self.proc_type(), Ty::Nil])
         } else {
@@ -418,7 +485,11 @@ pub struct SendArgs<'a> {
 impl<'a> SendArgs<'a> {
     /// `SendArgs.new(node:, arguments:, type:)` with a method type. Steep
     /// raises on an untyped function (`(?) -> T`); this answers `None`.
-    pub fn of_method(node: &'a Node, arguments: Vec<&'a Node>, ty: &MethodType) -> Option<SendArgs<'a>> {
+    pub fn of_method(
+        node: &'a Node,
+        arguments: Vec<&'a Node>,
+        ty: &MethodType,
+    ) -> Option<SendArgs<'a>> {
         Some(SendArgs {
             node,
             arguments,
@@ -475,7 +546,10 @@ impl<'a> SendArgs<'a> {
     }
 
     pub fn forwarded_args_node(&self) -> Option<&'a Node> {
-        self.arguments.iter().copied().find(|n| n.ty == "forwarded_args")
+        self.arguments
+            .iter()
+            .copied()
+            .find(|n| n.ty == "forwarded_args")
     }
 
     /// `keyword_args`.
@@ -494,7 +568,11 @@ impl<'a> SendArgs<'a> {
     /// `block_pass_arg`.
     pub fn block_pass_arg(&self) -> BlockPassArg<'a> {
         BlockPassArg {
-            node: self.arguments.iter().copied().find(|n| n.ty == "block_pass"),
+            node: self
+                .arguments
+                .iter()
+                .copied()
+                .find(|n| n.ty == "block_pass"),
             block: self.block.clone(),
         }
     }
@@ -503,7 +581,10 @@ impl<'a> SendArgs<'a> {
     /// the arity diagnostics. The callback must set the type of each
     /// splat item it receives; Steep raises when one is left unset, and
     /// so does this.
-    pub fn each(&self, mut f: impl FnMut(&mut ArgItem<'a>)) -> (Option<ForwardedArgs<'a>>, Vec<RubyDiagnostic>) {
+    pub fn each(
+        &self,
+        mut f: impl FnMut(&mut ArgItem<'a>),
+    ) -> (Option<ForwardedArgs<'a>>, Vec<RubyDiagnostic>) {
         let mut errors: Vec<ArgItem<'a>> = Vec::new();
         let yield_item = |item: ArgItem<'a>, f: &mut dyn FnMut(&mut ArgItem<'a>)| -> ArgItem<'a> {
             let mut item = item;
@@ -538,7 +619,13 @@ impl<'a> SendArgs<'a> {
                         match args.uniform_type() {
                             Some(t) => {
                                 for n in args.following_args().to_vec() {
-                                    yield_item(ArgItem::NodeTypePair { node: n, ty: t.clone() }, &mut f);
+                                    yield_item(
+                                        ArgItem::NodeTypePair {
+                                            node: n,
+                                            ty: t.clone(),
+                                        },
+                                        &mut f,
+                                    );
                                 }
                             }
                             None => {
@@ -552,7 +639,9 @@ impl<'a> SendArgs<'a> {
                         break;
                     }
                 },
-                ArgItem::UnexpectedArg { .. } | ArgItem::MissingArg { .. } => errors.push(value.clone()),
+                ArgItem::UnexpectedArg { .. } | ArgItem::MissingArg { .. } => {
+                    errors.push(value.clone())
+                }
                 _ => {}
             }
             last_positional = args.clone();
@@ -571,7 +660,10 @@ impl<'a> SendArgs<'a> {
             let mut args = self.keyword_args();
             while let Some((a, next)) = args.next_arg() {
                 args = next;
-                if matches!(a, ArgItem::MissingKeyword { .. } | ArgItem::UnexpectedKeyword { .. }) {
+                if matches!(
+                    a,
+                    ArgItem::MissingKeyword { .. } | ArgItem::UnexpectedKeyword { .. }
+                ) {
                     errors.push(a.clone());
                 }
                 let a = yield_item(a, &mut f);
@@ -579,7 +671,8 @@ impl<'a> SendArgs<'a> {
                     match ty {
                         None => panic!("SendArgs#each: a keyword splat's type was not set"),
                         Some(Ty::Record(record)) => {
-                            let keys: Vec<Lit> = record.elements.iter().map(|(k, _)| k.clone()).collect();
+                            let keys: Vec<Lit> =
+                                record.elements.iter().map(|(k, _)| k.clone()).collect();
                             let (ts, rest) = args.consume_keys(&keys, node);
                             args = rest;
                             match ts {
@@ -592,17 +685,36 @@ impl<'a> SendArgs<'a> {
                                         elements: keys.iter().cloned().zip(ts).collect(),
                                         required_keys: keys.clone(),
                                     });
-                                    yield_item(ArgItem::ArgTypePairs { pairs: vec![(node, record)] }, &mut f);
+                                    yield_item(
+                                        ArgItem::ArgTypePairs {
+                                            pairs: vec![(node, record)],
+                                        },
+                                        &mut f,
+                                    );
                                 }
                             }
                         }
                         Some(_) => {
                             args = args.update(args.index + 1, args.consumed_keywords.clone());
                             if args.rest_type().is_some() {
-                                let ty = HASH.instance_type(vec![SYMBOL.instance_type(vec![]), args.possible_value_type()]);
-                                yield_item(ArgItem::ArgTypePairs { pairs: vec![(node, ty)] }, &mut f);
+                                let ty = HASH.instance_type(vec![
+                                    SYMBOL.instance_type(vec![]),
+                                    args.possible_value_type(),
+                                ]);
+                                yield_item(
+                                    ArgItem::ArgTypePairs {
+                                        pairs: vec![(node, ty)],
+                                    },
+                                    &mut f,
+                                );
                             } else {
-                                yield_item(ArgItem::UnexpectedKeyword { keyword: None, node }, &mut f);
+                                yield_item(
+                                    ArgItem::UnexpectedKeyword {
+                                        keyword: None,
+                                        node,
+                                    },
+                                    &mut f,
+                                );
                             }
                         }
                     }
@@ -622,15 +734,24 @@ impl<'a> SendArgs<'a> {
                     if node.ty == "kwargs" {
                         for kwarg in node.children.iter().filter_map(Value::node) {
                             if kwarg.ty == "pair" {
-                                diagnostics.push(RubyDiagnostic::new(kwarg, Kind::UnexpectedKeywordArgument));
+                                diagnostics.push(RubyDiagnostic::new(
+                                    kwarg,
+                                    Kind::UnexpectedKeywordArgument,
+                                ));
                             }
                         }
                     } else {
-                        diagnostics.push(RubyDiagnostic::new(node, Kind::UnexpectedPositionalArgument));
+                        diagnostics.push(RubyDiagnostic::new(
+                            node,
+                            Kind::UnexpectedPositionalArgument,
+                        ));
                     }
                 }
                 ArgItem::MissingArg { .. } => {
-                    diagnostics.push(RubyDiagnostic::new(self.node, Kind::InsufficientPositionalArguments));
+                    diagnostics.push(RubyDiagnostic::new(
+                        self.node,
+                        Kind::InsufficientPositionalArguments,
+                    ));
                 }
                 _ => {}
             }
@@ -659,7 +780,9 @@ mod tests {
         let factory = Factory::new(&declared);
         let mt = factory.method_type(&parse_method_type(method_type, &[]).unwrap());
         let splat_type = factory.ty(&parse_type(splat, &[]).unwrap());
-        let node = crate::ruby::translate::parse(call.as_bytes(), "a.rb").unwrap().unwrap();
+        let node = crate::ruby::translate::parse(call.as_bytes(), "a.rb")
+            .unwrap()
+            .unwrap();
         let args: Vec<&Node> = node.children[2..].iter().filter_map(Value::node).collect();
         let send_args = SendArgs::of_method(&node, args, &mt).unwrap();
         let mut items = Vec::new();
@@ -696,17 +819,27 @@ mod tests {
                     .join(" ")
             ),
             ArgItem::KeywordSplat { node, .. } => format!("kwsplat {}", src(node)),
-            ArgItem::UnexpectedKeyword { keyword, node } => format!("unexpected-kw {keyword:?} {}", src(node)),
+            ArgItem::UnexpectedKeyword { keyword, node } => {
+                format!("unexpected-kw {keyword:?} {}", src(node))
+            }
             ArgItem::MissingKeyword { keywords } => format!("missing-kw {keywords:?}"),
         }
     }
 
     #[test]
     fn pairs_positional_and_keyword_arguments() {
-        let (items, diags) = run("f(1, 2, k: 3)", "(Integer, ?String, k: Symbol) -> void", "untyped");
+        let (items, diags) = run(
+            "f(1, 2, k: 3)",
+            "(Integer, ?String, k: Symbol) -> void",
+            "untyped",
+        );
         assert_eq!(
             items,
-            ["pair int@2 Integer", "pair int@5 String", "kw sym@8::k int@11:Symbol"]
+            [
+                "pair int@2 Integer",
+                "pair int@5 String",
+                "kw sym@8::k int@11:Symbol"
+            ]
         );
         assert!(diags.is_empty());
     }
@@ -714,10 +847,22 @@ mod tests {
     #[test]
     fn reports_missing_and_unexpected_arguments() {
         let (_, diags) = run("f()", "(Integer, k: Symbol) -> void", "untyped");
-        assert_eq!(diags, ["More positional arguments are required", "More keyword arguments are required: k"]);
+        assert_eq!(
+            diags,
+            [
+                "More positional arguments are required",
+                "More keyword arguments are required: k"
+            ]
+        );
         let (items, diags) = run("f(1, 2, j: 3)", "(Integer) -> void", "untyped");
         assert_eq!(items[1], "unexpected int@5");
-        assert_eq!(diags, ["Unexpected positional argument", "Unexpected keyword argument"]);
+        assert_eq!(
+            diags,
+            [
+                "Unexpected positional argument",
+                "Unexpected keyword argument"
+            ]
+        );
     }
 
     #[test]
@@ -731,8 +876,15 @@ mod tests {
 
     #[test]
     fn a_record_splat_takes_its_keywords() {
-        let (items, diags) = run("f(**h)", "(a: Integer, ?b: String) -> void", "{ a: Integer }");
-        assert_eq!(items, ["kwsplat kwsplat@2", "kw kwsplat@2:{ :a => Integer }"]);
+        let (items, diags) = run(
+            "f(**h)",
+            "(a: Integer, ?b: String) -> void",
+            "{ a: Integer }",
+        );
+        assert_eq!(
+            items,
+            ["kwsplat kwsplat@2", "kw kwsplat@2:{ :a => Integer }"]
+        );
         assert!(diags.is_empty());
     }
 }

@@ -1,17 +1,21 @@
 //! `RBS::EnvironmentLoader` and `RBS::Repository` of the rbs gem 4.2.0:
 //! which signature files make up an environment. The core directory, the
-//! stdlib libraries named (each with the dependencies its `manifest.yaml`
-//! lists), and the project's own paths, read in the gem's order.
+//! libraries named (each with the dependencies its `manifest.yaml` lists),
+//! an rbs collection's libraries, and the project's own paths, read in the
+//! gem's order. A library is the `sig/` directory of the installed gem of
+//! its name when there is one (`gem_sig_path`, through `gems::Gems`), and
+//! otherwise the repository's.
 //!
-//! Only the repositories given are searched: the gem also looks for a
-//! `sig/` directory in an installed gem of the library's name, and scarp
-//! does not look at installed gems.
+//! Steep's `Target.construct_env_loader` is here too (`for_target`), as it
+//! only turns a target's library options into a loader.
 
 use std::path::{Path, PathBuf};
 
 use super::convert::{ParseError, parse_signature_in};
 use super::env::{Environment, SourceFile};
 use super::errors::RbsError;
+use super::gems::Gems;
+use crate::yaml::Yaml;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Library {
@@ -34,6 +38,11 @@ pub enum LoadError {
     },
     /// An error the environment raises while it takes the file in.
     Environment(Box<RbsError>),
+    /// `Collection::Config::CollectionNotAvailable`: the lockfile names libraries that are
+    /// not installed. Steep installs them then; scarp does not reach the network.
+    CollectionNotAvailable {
+        lockfile: PathBuf,
+    },
 }
 
 /// `RBS::Repository`: directories of `<name>/<version>/` signature sets.
@@ -100,20 +109,133 @@ impl Repository {
 pub struct Loader {
     pub core_root: Option<PathBuf>,
     pub repository: Repository,
+    /// `Repository.default`, the rbs gem's own `stdlib/`, which `Sources::Stdlib` reads
+    /// whatever repository the loader has.
+    pub stdlib: Repository,
+    /// The installed gems `gem_sig_path` finds.
+    pub gems: Gems,
     pub libs: Vec<Library>,
     pub dirs: Vec<PathBuf>,
 }
 
-/// `manifest.yaml`'s `dependencies`: the `- name: x` lines. The gem reads
-/// the file as YAML; every manifest it ships has this one shape.
+/// `manifest.yaml`'s `dependencies`, read as `Sources::Base#dependencies_of` reads them.
 fn manifest_dependencies(path: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(path.join("manifest.yaml")) else {
         return vec![];
     };
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("- name:"))
-        .map(|n| n.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+    let Ok(manifest) = crate::yaml::parse(&text) else {
+        return vec![];
+    };
+    manifest
+        .get("dependencies")
+        .map(Yaml::as_seq)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| d.get("name").and_then(Yaml::as_str).map(str::to_string))
         .collect()
+}
+
+/// A library of an rbs collection lockfile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockedLibrary {
+    pub name: String,
+    pub version: String,
+    /// The source entry: its `type` and the fields of that type.
+    pub source: Yaml,
+}
+
+/// `Collection::Config::Lockfile`.
+#[derive(Clone, Debug)]
+pub struct CollectionLockfile {
+    pub lockfile_path: PathBuf,
+    /// `path:`, relative to the lockfile's directory.
+    pub path: PathBuf,
+    pub gems: Vec<LockedLibrary>,
+}
+
+impl CollectionLockfile {
+    /// `Lockfile.from_lockfile`.
+    pub fn read(lockfile_path: &Path) -> Result<CollectionLockfile, String> {
+        let text = std::fs::read_to_string(lockfile_path).map_err(|e| e.to_string())?;
+        let data = crate::yaml::parse(&text).map_err(|e| e.to_string())?;
+        let path = data
+            .get("path")
+            .and_then(Yaml::as_str)
+            .ok_or("the lockfile has no path")?;
+        let mut gems = Vec::new();
+        for gem in data.get("gems").map(Yaml::as_seq).unwrap_or_default() {
+            let field = |k: &str| gem.get(k).and_then(Yaml::as_str).map(str::to_string);
+            let (Some(name), Some(version), Some(source)) =
+                (field("name"), field("version"), gem.get("source"))
+            else {
+                return Err("a gem of the lockfile has no name, version, or source".into());
+            };
+            gems.push(LockedLibrary {
+                name,
+                version,
+                source: source.clone(),
+            });
+        }
+        Ok(CollectionLockfile {
+            lockfile_path: lockfile_path.to_path_buf(),
+            path: PathBuf::from(path),
+            gems,
+        })
+    }
+
+    /// `fullpath`: the directory the collection is installed in.
+    pub fn fullpath(&self) -> PathBuf {
+        self.lockfile_path
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(&self.path)
+    }
+
+    fn source_type(gem: &LockedLibrary) -> &str {
+        gem.source.get("type").and_then(Yaml::as_str).unwrap_or("")
+    }
+
+    /// `check_rbs_availability!`: a git library's metadata records the same library, and a
+    /// local one is linked.
+    pub fn available(&self) -> bool {
+        let full = self.fullpath();
+        if !full.exists() {
+            return false;
+        }
+        self.gems.iter().all(|gem| {
+            let dir = full.join(&gem.name).join(&gem.version);
+            match Self::source_type(gem) {
+                "git" => {
+                    let Ok(text) = std::fs::read_to_string(dir.join(".rbs_meta.yaml")) else {
+                        return false;
+                    };
+                    let Ok(meta) = crate::yaml::parse(&text) else {
+                        return false;
+                    };
+                    let data = Yaml::Map(vec![
+                        ("name".into(), Yaml::Str(gem.name.clone())),
+                        ("version".into(), Yaml::Str(gem.version.clone())),
+                        ("source".into(), gem.source.clone()),
+                    ]);
+                    data.same(&meta)
+                }
+                "local" => {
+                    std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink())
+                }
+                _ => true,
+            }
+        })
+    }
+}
+
+/// `Collection::Config.to_lockfile_path`: `x.yaml` locks in `x.lock.yaml`.
+pub fn lockfile_path_of(config_path: &Path) -> PathBuf {
+    let ext = config_path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let stem = config_path.with_extension("");
+    PathBuf::from(format!("{}.lock{ext}", stem.display()))
 }
 
 /// `FileFinder.each_file`: a file as itself, a directory's `**/*.rbs`
@@ -159,10 +281,75 @@ impl Loader {
         repository.add(rbs_dir.join("stdlib"));
         Loader {
             core_root: Some(rbs_dir.join("core")),
+            stdlib: repository.clone(),
             repository,
+            gems: Gems::default(),
             libs: vec![],
             dirs: vec![],
         }
+    }
+
+    /// Steep's `Target.construct_env_loader`: the repository and the core of a target's
+    /// library options (paths absolute already), its libraries, and its collection.
+    pub fn for_target(
+        rbs_dir: &Path,
+        gems: Gems,
+        options: &TargetLibraries<'_>,
+    ) -> Result<Loader, LoadError> {
+        let mut loader = Loader::new(rbs_dir);
+        loader.gems = gems;
+        // `Repository.new(no_stdlib: customized_stdlib?)`.
+        loader.repository = Repository::default();
+        match options.stdlib_root {
+            Some(stdlib) => loader.repository.add(stdlib.to_path_buf()),
+            None => loader.repository.add(rbs_dir.join("stdlib")),
+        }
+        for path in options.repo_paths {
+            loader.repository.add(path.clone());
+        }
+        if options.stdlib_root.is_some() {
+            loader.core_root = options.core_root.map(Path::to_path_buf);
+        }
+        for lib in options.libraries {
+            let (name, version) = match lib.split_once(':') {
+                Some((n, v)) => (n, Some(v)),
+                None => (lib.as_str(), None),
+            };
+            loader.add_library(name, version);
+        }
+        if let Some(lockfile) = options.collection {
+            loader.add_collection(lockfile)?;
+        }
+        Ok(loader)
+    }
+
+    /// `add_collection`.
+    pub fn add_collection(&mut self, lockfile: &CollectionLockfile) -> Result<(), LoadError> {
+        if !lockfile.available() {
+            return Err(LoadError::CollectionNotAvailable {
+                lockfile: lockfile.lockfile_path.clone(),
+            });
+        }
+        self.repository.add(lockfile.fullpath());
+        for gem in &lockfile.gems {
+            let mut version = gem.version.clone();
+            if CollectionLockfile::source_type(gem) == "rubygems"
+                && self.gems.sig_path(&gem.name, Some(&version)).is_none()
+            {
+                // The gem allows loading another version than the locked one.
+                if let Some((spec, _)) = self.gems.sig_path(&gem.name, None) {
+                    version = spec.version;
+                }
+            }
+            let lib = Library {
+                name: gem.name.clone(),
+                version: Some(version),
+            };
+            if !self.libs.contains(&lib) {
+                self.libs.push(lib);
+            }
+        }
+        Ok(())
     }
 
     /// `add(path:)`: a project's signature file or directory.
@@ -180,8 +367,13 @@ impl Loader {
             return;
         }
         self.libs.push(lib);
-        // `resolve_dependencies`, from the stdlib source.
-        if let Some(path) = self.repository.lookup(name, version) {
+        // `resolve_dependencies`: the first of the gem's own signatures and the rbs gem's
+        // stdlib that has the library gives its manifest.
+        let manifest = match self.gems.sig_path(name, version) {
+            Some((_, sig)) => Some(sig),
+            None => self.stdlib.lookup(name, version),
+        };
+        if let Some(path) = manifest {
             for dep in manifest_dependencies(&path) {
                 self.add_library(&dep, None);
             }
@@ -189,7 +381,16 @@ impl Loader {
     }
 
     pub fn has_library(&self, name: &str, version: Option<&str>) -> bool {
-        self.repository.lookup(name, version).is_some()
+        self.gems.sig_path(name, version).is_some()
+            || self.repository.lookup(name, version).is_some()
+    }
+
+    /// `each_dir`'s choice for a library: the gem's own `sig/` first.
+    fn library_dir(&self, lib: &Library) -> Option<PathBuf> {
+        match self.gems.sig_path(&lib.name, lib.version.as_deref()) {
+            Some((_, sig)) => Some(sig),
+            None => self.repository.lookup(&lib.name, lib.version.as_deref()),
+        }
     }
 
     /// The files `load` reads, in its order, each once.
@@ -203,7 +404,7 @@ impl Loader {
             dirs.push((core.clone(), true));
         }
         for lib in &self.libs {
-            match self.repository.lookup(&lib.name, lib.version.as_deref()) {
+            match self.library_dir(lib) {
                 Some(p) => dirs.push((p, true)),
                 None => return Err(LoadError::UnknownLibrary(lib.clone())),
             }
@@ -231,6 +432,23 @@ impl Loader {
         }
         Ok(())
     }
+}
+
+/// What a target's libraries are found in: the rbs gem's directory, for its `core/` and
+/// `stdlib/`, and the installed gems.
+#[derive(Clone, Debug)]
+pub struct LibrarySources {
+    pub rbs_dir: PathBuf,
+    pub gems: Gems,
+}
+
+/// A target's library options with their paths made absolute, as `for_target` takes them.
+pub struct TargetLibraries<'a> {
+    pub libraries: &'a [String],
+    pub repo_paths: &'a [PathBuf],
+    pub core_root: Option<&'a Path>,
+    pub stdlib_root: Option<&'a Path>,
+    pub collection: Option<&'a CollectionLockfile>,
 }
 
 /// Reads and parses one file as the environment's file `id`.

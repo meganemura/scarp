@@ -79,7 +79,11 @@ fn rewrite_condition_node<'a>(var_name: &str, node: &'a Node) -> (Option<&'a Nod
             (None, n)
         }
         "begin" => {
-            let last = node.children.last().and_then(Value::node).expect("begin child");
+            let last = node
+                .children
+                .last()
+                .and_then(Value::node)
+                .expect("begin child");
             let (value, last) = rewrite_condition_node(var_name, last);
             let mut n = node.clone();
             let len = n.children.len();
@@ -107,7 +111,10 @@ impl<'a, C: Construction<'a>> CaseWhen<'a, C> {
     /// `latest_result`.
     fn latest_result(&self) -> (C, bool) {
         match self.clause_results.last() {
-            Some((_, falsy)) => (self.initial_constr.with_type_env(falsy.env.clone()), falsy.unreachable),
+            Some((_, falsy)) => (
+                self.initial_constr.with_type_env(falsy.env.clone()),
+                falsy.unreachable,
+            ),
             None => (self.initial_constr.clone(), false),
         }
     }
@@ -147,7 +154,8 @@ pub fn type_check<'a, C: Construction<'a>>(
     let (value_node, assignment_node) = rewrite_condition_node(&var_name, condition_node);
     let mut locals = Table::default();
     locals.insert(&var_name, (ty, None));
-    let initial_constr = constr.with_type_env(constr.type_env().merge_locals(&locals, &StructMap::new()));
+    let initial_constr =
+        constr.with_type_env(constr.type_env().merge_locals(&locals, &StructMap::new()));
     let mut cw = CaseWhen {
         initial_constr,
         clause_results: Vec::new(),
@@ -165,7 +173,11 @@ pub fn type_check<'a, C: Construction<'a>>(
         let mut pattern_results: Vec<(LogicResult<'a>, LogicResult<'a>)> = Vec::new();
         for pat in patterns {
             let mut test = pat.clone().updated("send");
-            test.children = vec![pat.clone().into(), Value::Sym("===".into()), cw.assignment_node.clone().into()];
+            test.children = vec![
+                pat.clone().into(),
+                Value::Sym("===".into()),
+                cw.assignment_node.clone().into(),
+            ];
             let test_node: &'a Node = logic.arena.alloc(test);
             let latest_constr = match pattern_results.last() {
                 Some((_, falsy)) => clause_constr.with_type_env(falsy.env.clone()),
@@ -184,7 +196,8 @@ pub fn type_check<'a, C: Construction<'a>>(
         let env = clause_constr.type_env().join(&envs);
         let env = cw.propagate_value_node_type(&env).unwrap_or(env);
         let mut body_constr = clause_constr.with_type_env(env);
-        let body_unreachable = unreachable_clause || pattern_results.iter().all(|(t, _)| t.unreachable);
+        let body_unreachable =
+            unreachable_clause || pattern_results.iter().all(|(t, _)| t.unreachable);
 
         let ty = match body {
             Some(b) => {
@@ -198,7 +211,11 @@ pub fn type_check<'a, C: Construction<'a>>(
         let body_result = LogicResult::new(ty, body_constr.type_env(), body_unreachable);
 
         let (_, falsy) = pattern_results.last().expect("a pattern");
-        let next_result = LogicResult::new(Ty::Any, falsy.env.clone(), unreachable_clause || falsy.unreachable);
+        let next_result = LogicResult::new(
+            Ty::Any,
+            falsy.env.clone(),
+            unreachable_clause || falsy.unreachable,
+        );
 
         if body_result.unreachable && cw.unreachable_value(&body_result.ty) {
             logic.typing.add_error(RubyDiagnostic::at(

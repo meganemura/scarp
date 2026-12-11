@@ -87,7 +87,12 @@ fn split<'a>(
     }
 }
 
-fn expand_tuple<'a>(lhss: Vec<&'a Node>, rhs_type: &Ty, tuples: Vec<Ty>, optional: bool) -> Option<Assignments<'a>> {
+fn expand_tuple<'a>(
+    lhss: Vec<&'a Node>,
+    rhs_type: &Ty,
+    tuples: Vec<Ty>,
+    optional: bool,
+) -> Option<Assignments<'a>> {
     let tuples = std::cell::RefCell::new(std::collections::VecDeque::from(tuples));
     let (leading, trailing, splat) = split(
         lhss,
@@ -104,8 +109,17 @@ fn expand_tuple<'a>(lhss: Vec<&'a Node>, rhs_type: &Ty, tuples: Vec<Ty>, optiona
     })
 }
 
-fn expand_array<'a>(lhss: Vec<&'a Node>, rhs_type: &Ty, element: Ty, optional: bool) -> Option<Assignments<'a>> {
-    let (leading, trailing, splat) = split(lhss, || Ty::optional(element.clone()), || Ty::optional(element.clone()))?;
+fn expand_array<'a>(
+    lhss: Vec<&'a Node>,
+    rhs_type: &Ty,
+    element: Ty,
+    optional: bool,
+) -> Option<Assignments<'a>> {
+    let (leading, trailing, splat) = split(
+        lhss,
+        || Ty::optional(element.clone()),
+        || Ty::optional(element.clone()),
+    )?;
     Some(Assignments {
         rhs_type: rhs_type.clone(),
         optional,
@@ -115,7 +129,12 @@ fn expand_array<'a>(lhss: Vec<&'a Node>, rhs_type: &Ty, element: Ty, optional: b
     })
 }
 
-fn expand_any<'a>(nodes: Vec<&'a Node>, rhs_type: &Ty, element: Ty, optional: bool) -> Assignments<'a> {
+fn expand_any<'a>(
+    nodes: Vec<&'a Node>,
+    rhs_type: &Ty,
+    element: Ty,
+    optional: bool,
+) -> Assignments<'a> {
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
     let mut splat = None;

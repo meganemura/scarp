@@ -18,8 +18,8 @@
 
 mod assign;
 mod block;
-mod collections;
 pub mod checker;
+mod collections;
 pub mod debug;
 mod helpers;
 mod send;

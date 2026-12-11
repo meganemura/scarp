@@ -8,12 +8,12 @@
 use std::fmt;
 use std::rc::Rc;
 
+use crate::diagnostic::ruby::RubyDiagnostic;
 use crate::method_name::MethodName;
 use crate::rbs::ast::{Member, TypeName};
 use crate::rbs::definition::TypeDef;
 use crate::rbs::types::method_type_to_s;
 use crate::ruby::ast::Node;
-use crate::diagnostic::ruby::RubyDiagnostic;
 use crate::types::{MethodType, Ty};
 
 /// `MethodDecl`: a method's name and the one overload of it that a call
@@ -251,12 +251,12 @@ impl<'a> MethodCall<'a> {
     /// `Typed#pure?`: every overload used is an attribute reader, or
     /// carries `%a{pure}`.
     pub fn is_pure(&self) -> bool {
-        self.method_decls().iter().all(|d| match d.method_def.member.member() {
-            Member::Attribute { .. } => {
-                !d.method_name.method_name().ends_with('=')
-            }
-            _ => d.method_def.annotations().any(|a| a.string == "pure"),
-        })
+        self.method_decls()
+            .iter()
+            .all(|d| match d.method_def.member.member() {
+                Member::Attribute { .. } => !d.method_name.method_name().ends_with('='),
+                _ => d.method_def.annotations().any(|a| a.string == "pure"),
+            })
     }
 }
 

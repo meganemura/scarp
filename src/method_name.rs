@@ -12,9 +12,15 @@ use crate::rbs::ast::TypeName;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MethodName {
     /// `InstanceMethodName`, printed `T#m`.
-    Instance { type_name: TypeName, method_name: String },
+    Instance {
+        type_name: TypeName,
+        method_name: String,
+    },
     /// `SingletonMethodName`, printed `T.m`.
-    Singleton { type_name: TypeName, method_name: String },
+    Singleton {
+        type_name: TypeName,
+        method_name: String,
+    },
 }
 
 impl MethodName {
@@ -97,9 +103,18 @@ mod tests {
 
     #[test]
     fn parses_and_prints_both_kinds() {
-        assert_eq!(MethodName::parse("::Foo::Bar#baz").unwrap().to_string(), "::Foo::Bar#baz");
+        assert_eq!(
+            MethodName::parse("::Foo::Bar#baz").unwrap().to_string(),
+            "::Foo::Bar#baz"
+        );
         assert_eq!(MethodName::parse("Foo.new").unwrap().to_string(), "Foo.new");
-        assert_eq!(MethodName::parse("::Foo#==").unwrap().relative().to_string(), "Foo#==");
+        assert_eq!(
+            MethodName::parse("::Foo#==")
+                .unwrap()
+                .relative()
+                .to_string(),
+            "Foo#=="
+        );
         assert!(MethodName::parse("Foo").is_none());
     }
 }

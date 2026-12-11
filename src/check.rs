@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use crate::diagnostic::{Diagnostic, Level};
 use crate::project::{Steepfile, steepfile};
+use crate::rbs::gems::Gems;
+use crate::rbs::loader::LibrarySources;
 use crate::services::type_check::{self, RubyChecker};
 use crate::signature::service::Signatures;
 
@@ -75,7 +77,7 @@ pub fn ruby_paths(project: &Steepfile) -> Vec<(String, usize)> {
 /// checks it.
 pub fn check(
     project: &Steepfile,
-    rbs_dir: &Path,
+    sources: &LibrarySources,
     ruby: &dyn RubyChecker,
 ) -> Result<Vec<Checked>, String> {
     let ruby_owners = ruby_paths(project);
@@ -119,7 +121,7 @@ pub fn check(
         signature_diagnostics.extend(crate::signature::service::check_target(
             project,
             i,
-            rbs_dir,
+            sources,
             if own.is_empty() {
                 None
             } else {
@@ -154,6 +156,33 @@ pub fn check(
 
 /// The rbs gem 4.2.0 whose `core/` and `stdlib/` Steep loads: `SCARP_RBS_DIR`,
 /// or the gem Ruby finds. scarp does not ship the signatures itself yet.
+/// Where libraries come from when `steep` runs in the working directory: the rbs gem 4.2.0
+/// and the gems Ruby has installed, seen through the bundle when there is one.
+/// `SCARP_GEM_PATH` (directories joined with `:`) stands for `Gem.path`.
+pub fn library_sources() -> Result<LibrarySources, String> {
+    let rbs_dir = rbs_dir()?;
+    let paths: Vec<PathBuf> = match std::env::var_os("SCARP_GEM_PATH") {
+        Some(p) => std::env::split_paths(&p).collect(),
+        None => {
+            let out = std::process::Command::new("ruby")
+                .args(["-e", "print Gem.path.join(%q(\n))"])
+                .output()
+                .map_err(|e| {
+                    format!("cannot run ruby to find the gem paths (set SCARP_GEM_PATH): {e}")
+                })?;
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(PathBuf::from)
+                .collect()
+        }
+    };
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    Ok(LibrarySources {
+        rbs_dir,
+        gems: Gems::discover(paths, &cwd),
+    })
+}
+
 pub fn rbs_dir() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("SCARP_RBS_DIR") {
         return Ok(PathBuf::from(dir));
@@ -177,7 +206,11 @@ pub fn rbs_dir() -> Result<PathBuf, String> {
 
 pub fn run(options: &Options) -> Result<i32, String> {
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
-    let mut checked = check(&project, &rbs_dir()?, &crate::construction::checker::Checker)?;
+    let mut checked = check(
+        &project,
+        &library_sources()?,
+        &crate::construction::checker::Checker,
+    )?;
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {

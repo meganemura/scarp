@@ -91,7 +91,10 @@ impl<'a> Command<'_, 'a> {
                 );
                 env.update(None, None, Some(globals), None, None)
             }
-            Command::ImportInstanceVariableDefinition { definition, factory } => match definition {
+            Command::ImportInstanceVariableDefinition {
+                definition,
+                factory,
+            } => match definition {
                 None => env,
                 Some(d) => {
                     let ivars = Table(

@@ -30,12 +30,19 @@ pub struct LogicResult<'a> {
 
 impl<'a> LogicResult<'a> {
     pub fn new(ty: Ty, env: TypeEnv<'a>, unreachable: bool) -> LogicResult<'a> {
-        LogicResult { env, ty, unreachable }
+        LogicResult {
+            env,
+            ty,
+            unreachable,
+        }
     }
 
     /// `update_env { ... }`.
     pub fn update_env(&self, env: TypeEnv<'a>) -> LogicResult<'a> {
-        LogicResult { env, ..self.clone() }
+        LogicResult {
+            env,
+            ..self.clone()
+        }
     }
 
     /// `update_type { ... }`.
@@ -59,7 +66,11 @@ fn sym0(node: &Node) -> Option<&str> {
 }
 
 fn union_or_bot(types: Vec<Ty>) -> Ty {
-    if types.is_empty() { Ty::Bot } else { Ty::union(types) }
+    if types.is_empty() {
+        Ty::Bot
+    } else {
+        Ty::union(types)
+    }
 }
 
 /// `LogicTypeInterpreter`.
@@ -101,14 +112,31 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     }
 
     /// `evaluate_node(env:, node:, type:)`; `None` reads the typing.
-    pub fn evaluate_node(&self, env: &TypeEnv<'a>, node: &'a Node, ty: Option<NodeType<'a>>) -> Pair<'a> {
-        let ty = ty.unwrap_or_else(|| self.typing.node_type_of(node).unwrap_or_else(|e| panic!("{e}")));
+    pub fn evaluate_node(
+        &self,
+        env: &TypeEnv<'a>,
+        node: &'a Node,
+        ty: Option<NodeType<'a>>,
+    ) -> Pair<'a> {
+        let ty = ty.unwrap_or_else(|| {
+            self.typing
+                .node_type_of(node)
+                .unwrap_or_else(|e| panic!("{e}"))
+        });
         let mut ty = match ty {
             NodeType::Env { truthy, falsy, ty } => {
                 let (t, f) = self.factory.partition_union(&ty);
                 return (
-                    LogicResult::new(t.clone().unwrap_or(Ty::Literal(Lit::Bool(true))), truthy, t.is_none()),
-                    LogicResult::new(f.clone().unwrap_or(Ty::Literal(Lit::Bool(false))), falsy, f.is_none()),
+                    LogicResult::new(
+                        t.clone().unwrap_or(Ty::Literal(Lit::Bool(true))),
+                        truthy,
+                        t.is_none(),
+                    ),
+                    LogicResult::new(
+                        f.clone().unwrap_or(Ty::Literal(Lit::Bool(false))),
+                        falsy,
+                        f.is_none(),
+                    ),
                 );
             }
             NodeType::Plain(t) => t,
@@ -130,7 +158,11 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 let name = sym0(node).unwrap_or("").to_string();
                 let (t, f) = self.factory.partition_union(&ty);
                 let side = |part: Option<Ty>| match part {
-                    Some(p) => LogicResult::new(p.clone(), env.refine_types(&[(name.clone(), p)], &[]), false),
+                    Some(p) => LogicResult::new(
+                        p.clone(),
+                        env.refine_types(&[(name.clone(), p)], &[]),
+                        false,
+                    ),
                     None => LogicResult::new(ty.clone(), env.clone(), true),
                 };
                 return (side(t), side(f));
@@ -146,7 +178,11 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             }
             "masgn" => return self.evaluate_assignment_pair(env, node),
             "begin" => {
-                let last = node.children.last().and_then(Value::node).expect("begin without children");
+                let last = node
+                    .children
+                    .last()
+                    .and_then(Value::node)
+                    .expect("begin without children");
                 return self.evaluate_node(env, last, None);
             }
             "csend" => {
@@ -190,7 +226,14 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         )
     }
 
-    fn evaluate_send(&self, env: &TypeEnv<'a>, node: &'a Node, kids: &'a Node, typed: bool, ty: Ty) -> Pair<'a> {
+    fn evaluate_send(
+        &self,
+        env: &TypeEnv<'a>,
+        node: &'a Node,
+        kids: &'a Node,
+        typed: bool,
+        ty: Ty,
+    ) -> Pair<'a> {
         match self.evaluate_send_opt(env, node, kids, typed, ty.clone()) {
             Some(p) => p,
             None => {
@@ -207,10 +250,22 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     /// through to the generic answer. `node` is the send node as Steep sees
     /// it, `kids` the node whose children are its receiver and arguments,
     /// and `typed` whether `node` itself may carry a call record.
-    fn evaluate_send_opt(&self, env: &TypeEnv<'a>, node: &'a Node, kids: &'a Node, typed: bool, ty: Ty) -> Option<Pair<'a>> {
+    fn evaluate_send_opt(
+        &self,
+        env: &TypeEnv<'a>,
+        node: &'a Node,
+        kids: &'a Node,
+        typed: bool,
+        ty: Ty,
+    ) -> Option<Pair<'a>> {
         let receiver = kids.child_node(0);
         if let Ty::Logic(logic) = ty {
-            let arguments: Vec<&'a Node> = kids.children.iter().skip(2).filter_map(Value::node).collect();
+            let arguments: Vec<&'a Node> = kids
+                .children
+                .iter()
+                .skip(2)
+                .filter_map(Value::node)
+                .collect();
             return self.evaluate_method_call(env, logic, receiver, &arguments);
         }
 
@@ -229,8 +284,10 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 falsy_result = Some(f);
             }
         }
-        let mut truthy_result = truthy_result.unwrap_or_else(|| LogicResult::new(ty.clone(), env.clone(), false));
-        let mut falsy_result = falsy_result.unwrap_or_else(|| LogicResult::new(ty.clone(), env.clone(), false));
+        let mut truthy_result =
+            truthy_result.unwrap_or_else(|| LogicResult::new(ty.clone(), env.clone(), false));
+        let mut falsy_result =
+            falsy_result.unwrap_or_else(|| LogicResult::new(ty.clone(), env.clone(), false));
 
         let (t, f) = self.factory.partition_union(&ty);
         truthy_result = match &t {
@@ -244,12 +301,18 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
 
         if truthy_result.env.node(node).is_some() && falsy_result.env.node(node).is_some() {
             if let Some(t) = &t {
-                truthy_result =
-                    LogicResult::new(t.clone(), truthy_result.env.refine_types(&[], &[(node, t.clone())]), false);
+                truthy_result = LogicResult::new(
+                    t.clone(),
+                    truthy_result.env.refine_types(&[], &[(node, t.clone())]),
+                    false,
+                );
             }
             if let Some(f) = &f {
-                falsy_result =
-                    LogicResult::new(f.clone(), falsy_result.env.refine_types(&[], &[(node, f.clone())]), false);
+                falsy_result = LogicResult::new(
+                    f.clone(),
+                    falsy_result.env.refine_types(&[], &[(node, f.clone())]),
+                    false,
+                );
             }
         }
         Some((truthy_result, falsy_result))
@@ -264,7 +327,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     }
 
     /// `evaluate_assignment(assignment_node, env, rhs_type)`.
-    pub fn evaluate_assignment(&self, node: &'a Node, env: &TypeEnv<'a>, rhs_type: &Ty) -> TypeEnv<'a> {
+    pub fn evaluate_assignment(
+        &self,
+        node: &'a Node,
+        env: &TypeEnv<'a>,
+        rhs_type: &Ty,
+    ) -> TypeEnv<'a> {
         match node.ty {
             "lvasgn" => {
                 let name = sym0(node).unwrap_or("");
@@ -340,7 +408,11 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }
             }
             "begin" => {
-                let last = node.children.last().and_then(Value::node).expect("begin without children");
+                let last = node
+                    .children
+                    .last()
+                    .and_then(Value::node)
+                    .expect("begin without children");
                 self.refine_node_type(env, last, truthy_type, falsy_type)
             }
             _ => (env.clone(), env.clone()),
@@ -378,7 +450,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 let unwrap = self.factory.unwrap_optional(&receiver_type);
                 let falsy_receiver = unwrap.clone().unwrap_or_else(|| receiver_type.clone());
                 let (te, fe) = self.refine_node_type(env, receiver, &Ty::Nil, &falsy_receiver);
-                Some(self.bool_results(te, fe, self.no_subtyping(&Ty::Nil, &receiver_type), unwrap.is_none()))
+                Some(self.bool_results(
+                    te,
+                    fe,
+                    self.no_subtyping(&Ty::Nil, &receiver_type),
+                    unwrap.is_none(),
+                ))
             }
             Logic::ReceiverIsArg => {
                 let arg = *arguments.first()?;
@@ -394,13 +471,19 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     let (te, fe) = self.refine_node_type(
                         env,
                         receiver,
-                        &t.clone().unwrap_or_else(|| self.factory.instance_type(name, None)),
+                        &t.clone()
+                            .unwrap_or_else(|| self.factory.instance_type(name, None)),
                         &f.clone().unwrap_or(Ty::Any),
                     );
                     Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
                 } else {
                     let (ts, fs) = self.literal_var_type_case_select(arg, &receiver_type, true)?;
-                    let (te, fe) = self.refine_node_type(env, receiver, &union_or_bot(ts.clone()), &union_or_bot(fs.clone()));
+                    let (te, fe) = self.refine_node_type(
+                        env,
+                        receiver,
+                        &union_or_bot(ts.clone()),
+                        &union_or_bot(fs.clone()),
+                    );
                     Some(self.bool_results(te, fe, ts.is_empty(), fs.is_empty()))
                 }
             }
@@ -420,7 +503,8 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 let (te, fe) = self.refine_node_type(
                     env,
                     arg,
-                    &t.clone().unwrap_or_else(|| self.factory.instance_type(name, None)),
+                    &t.clone()
+                        .unwrap_or_else(|| self.factory.instance_type(name, None)),
                     &f.clone().unwrap_or(Ty::Any),
                 );
                 Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
@@ -429,7 +513,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 let arg = *arguments.first()?;
                 let arg_type = self.factory.expand_alias(&self.type_of(arg));
                 let (ts, fs) = self.literal_var_type_case_select(receiver, &arg_type, false)?;
-                let (te, fe) = self.refine_node_type(env, arg, &union_or_bot(ts.clone()), &union_or_bot(fs.clone()));
+                let (te, fe) = self.refine_node_type(
+                    env,
+                    arg,
+                    &union_or_bot(ts.clone()),
+                    &union_or_bot(fs.clone()),
+                );
                 Some(self.bool_results(te, fe, ts.is_empty(), fs.is_empty()))
             }
             Logic::ArgIsAncestor => {
@@ -474,7 +563,9 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         if !call.is_typed() {
             return None;
         }
-        let Ty::Union(types) = receiver_type else { return None };
+        let Ty::Union(types) = receiver_type else {
+            return None;
+        };
         let mut truthy_types = Vec::new();
         let mut falsy_types = Vec::new();
         for t in types {
@@ -518,7 +609,8 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             "lvar" => (node, sym0(node).map(str::to_string).into_iter().collect()),
             "masgn" => Self::decompose_value(node.child_node(1).expect("masgn value")),
             "lvasgn" => {
-                let (val, mut vars) = Self::decompose_value(node.child_node(1).expect("lvasgn value"));
+                let (val, mut vars) =
+                    Self::decompose_value(node.child_node(1).expect("lvasgn value"));
                 if let Some(v) = sym0(node)
                     && !vars.iter().any(|x| x == v)
                 {
@@ -526,7 +618,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }
                 (val, vars)
             }
-            "begin" => Self::decompose_value(node.children.last().and_then(Value::node).expect("begin child")),
+            "begin" => Self::decompose_value(
+                node.children
+                    .last()
+                    .and_then(Value::node)
+                    .expect("begin child"),
+            ),
             "and" => {
                 let (_, mut lv) = Self::decompose_value(node.child_node(0).expect("and left"));
                 let (val, rv) = Self::decompose_value(node.child_node(1).expect("and right"));
@@ -545,7 +642,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     /// the types `arg_type` narrows to when it equals the literal
     /// `value_node`, and when it does not; `None` when the value is not a
     /// literal it can compare.
-    pub fn literal_var_type_case_select(&self, value_node: &Node, arg_type: &Ty, for_receiver: bool) -> Option<(Vec<Ty>, Vec<Ty>)> {
+    pub fn literal_var_type_case_select(
+        &self,
+        value_node: &Node,
+        arg_type: &Ty,
+        for_receiver: bool,
+    ) -> Option<(Vec<Ty>, Vec<Ty>)> {
         match arg_type {
             Ty::Union(types) => {
                 let mut ts = Vec::new();
@@ -557,7 +659,9 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }
                 Some((ts, fs))
             }
-            Ty::Boolean | Ty::Top | Ty::Any => Some((SINGLE(arg_type.clone()), SINGLE(arg_type.clone()))),
+            Ty::Boolean | Ty::Top | Ty::Any => {
+                Some((SINGLE(arg_type.clone()), SINGLE(arg_type.clone())))
+            }
             t => {
                 let is_lit = |b: bool| matches!(t, Ty::Literal(Lit::Bool(v)) if *v == b);
                 let part = |yes: bool| {
@@ -591,11 +695,23 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     }
 
     /// `type_case_select(type, klass)`.
-    pub fn type_case_select(&self, ty: &Ty, klass: &crate::rbs::ast::TypeName) -> (Option<Ty>, Option<Ty>) {
+    pub fn type_case_select(
+        &self,
+        ty: &Ty,
+        klass: &crate::rbs::ast::TypeName,
+    ) -> (Option<Ty>, Option<Ty>) {
         let (ts, fs) = self.type_case_select0(ty, klass);
         (
-            if ts.is_empty() { None } else { Some(Ty::union(ts)) },
-            if fs.is_empty() { None } else { Some(Ty::union(fs)) },
+            if ts.is_empty() {
+                None
+            } else {
+                Some(Ty::union(ts))
+            },
+            if fs.is_empty() {
+                None
+            } else {
+                Some(Ty::union(fs))
+            },
         )
     }
 

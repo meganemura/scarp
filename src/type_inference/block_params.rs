@@ -133,7 +133,10 @@ impl<'a> BlockParams<'a> {
 
     /// `each_single_param`.
     pub fn each_single_param(&self) -> Vec<&Param<'a>> {
-        self.params().into_iter().flat_map(AnyParam::each_param).collect()
+        self.params()
+            .into_iter()
+            .flat_map(AnyParam::each_param)
+            .collect()
     }
 
     /// `BlockParams.from_node(node, annotations:)`.
@@ -147,7 +150,10 @@ impl<'a> BlockParams<'a> {
         // rest parameter is seen, trailing after.
         let mut to_trailing = false;
         for arg in node.children.iter().filter_map(Value::node) {
-            let push = |p: AnyParam<'a>, leading: &mut Vec<AnyParam<'a>>, trailing: &mut Vec<AnyParam<'a>>, to_trailing: bool| {
+            let push = |p: AnyParam<'a>,
+                        leading: &mut Vec<AnyParam<'a>>,
+                        trailing: &mut Vec<AnyParam<'a>>,
+                        to_trailing: bool| {
                 if to_trailing {
                     trailing.push(p)
                 } else {
@@ -174,13 +180,23 @@ impl<'a> BlockParams<'a> {
                 })
             };
             match arg.ty {
-                "arg" => push(single(var, ty, None), &mut leading, &mut trailing, to_trailing),
+                "arg" => push(
+                    single(var, ty, None),
+                    &mut leading,
+                    &mut trailing,
+                    to_trailing,
+                ),
                 "procarg0" => {
                     // The parser gem's procarg0 holds a symbol, or an arg
                     // node that holds it.
                     let var = var.or_else(|| arg.child_node(0).and_then(first_sym));
                     let ty = var.as_deref().and_then(|v| annotations.lvar_type(v));
-                    push(single(var, ty, None), &mut leading, &mut trailing, to_trailing);
+                    push(
+                        single(var, ty, None),
+                        &mut leading,
+                        &mut trailing,
+                        to_trailing,
+                    );
                 }
                 "optarg" => {
                     to_trailing = true;
@@ -215,7 +231,8 @@ impl<'a> BlockParams<'a> {
     }
 
     fn params_type0(&self, hint: Option<&Params>) -> Option<Params> {
-        let types = |ps: &[AnyParam<'a>]| -> Vec<Option<Ty>> { ps.iter().map(AnyParam::ty).collect() };
+        let types =
+            |ps: &[AnyParam<'a>]| -> Vec<Option<Ty>> { ps.iter().map(AnyParam::ty).collect() };
         let fill = |own: Vec<Option<Ty>>, h: &[&Ty]| -> Vec<Ty> {
             own.into_iter()
                 .enumerate()
@@ -261,26 +278,49 @@ impl<'a> BlockParams<'a> {
                     return None;
                 };
                 rest = match (&self.rest_param, hrest) {
-                    (Some(r), Some(hr)) => Some(r.ty().as_ref().and_then(array_arg).unwrap_or_else(|| hr.clone())),
+                    (Some(r), Some(hr)) => Some(
+                        r.ty()
+                            .as_ref()
+                            .and_then(array_arg)
+                            .unwrap_or_else(|| hr.clone()),
+                    ),
                     _ => None,
                 };
             }
             None => {
-                leadings = types(&self.leading_params).into_iter().map(|t| t.unwrap_or(Ty::Any)).collect();
-                optionals = types(&self.optional_params).into_iter().map(|t| t.unwrap_or(Ty::Any)).collect();
+                leadings = types(&self.leading_params)
+                    .into_iter()
+                    .map(|t| t.unwrap_or(Ty::Any))
+                    .collect();
+                optionals = types(&self.optional_params)
+                    .into_iter()
+                    .map(|t| t.unwrap_or(Ty::Any))
+                    .collect();
                 rest = self
                     .rest_param
                     .as_ref()
                     .map(|r| r.ty().as_ref().and_then(array_arg).unwrap_or(Ty::Any));
             }
         }
-        Some(Params::build(leadings, optionals, rest, Vec::new(), Vec::new(), None))
+        Some(Params::build(
+            leadings,
+            optionals,
+            rest,
+            Vec::new(),
+            Vec::new(),
+            None,
+        ))
     }
 
     /// `zip(params_type, block, factory:)`: each parameter and the type its
     /// variable gets. Steep logs an error for trailing parameters and goes
     /// on without them in the typed branches; so does this, without the log.
-    pub fn zip(&self, params_type: Option<&Params>, block: Option<&Block>, factory: &Factory<'_>) -> Vec<(AnyParam<'a>, Ty)> {
+    pub fn zip(
+        &self,
+        params_type: Option<&Params>,
+        block: Option<&Block>,
+        factory: &Factory<'_>,
+    ) -> Vec<(AnyParam<'a>, Ty)> {
         let mut zip: Vec<(AnyParam<'a>, Ty)> = Vec::new();
         let is_rest = |p: &AnyParam<'a>| self.rest_param.as_ref() == Some(p);
 
@@ -288,15 +328,27 @@ impl<'a> BlockParams<'a> {
             Some(pt) if !untyped_args(pt) => pt,
             _ => {
                 for p in self.params() {
-                    let t = if is_rest(p) { ARRAY.instance_type(vec![Ty::Any]) } else { Ty::Any };
+                    let t = if is_rest(p) {
+                        ARRAY.instance_type(vec![Ty::Any])
+                    } else {
+                        Ty::Any
+                    };
                     zip.push((p.clone(), t));
                 }
                 return zip;
             }
         };
 
-        let lead_opt: Vec<&AnyParam<'a>> = self.leading_params.iter().chain(&self.optional_params).collect();
-        let expanded = if self.expandable() { expandable_params(params_type, factory) } else { None };
+        let lead_opt: Vec<&AnyParam<'a>> = self
+            .leading_params
+            .iter()
+            .chain(&self.optional_params)
+            .collect();
+        let expanded = if self.expandable() {
+            expandable_params(params_type, factory)
+        } else {
+            None
+        };
         match expanded {
             Some(ty) => {
                 if let Some(Ty::Name { args, .. }) = ARRAY.instance_type_of(&ty) {
@@ -325,7 +377,10 @@ impl<'a> BlockParams<'a> {
                 }
             }
             None => {
-                let mut types = params_type.flat_unnamed_params().into_iter().map(|(_, t)| t.clone());
+                let mut types = params_type
+                    .flat_unnamed_params()
+                    .into_iter()
+                    .map(|(_, t)| t.clone());
                 let rest = params_type.rest().cloned();
                 for p in &lead_opt {
                     let t = types.next().or_else(|| rest.clone()).unwrap_or(Ty::Nil);
@@ -334,7 +389,10 @@ impl<'a> BlockParams<'a> {
                 if let Some(r) = &self.rest_param {
                     let mut members: Vec<Ty> = types.collect();
                     if members.is_empty() {
-                        zip.push((r.clone(), ARRAY.instance_type(vec![rest.unwrap_or(Ty::Any)])));
+                        zip.push((
+                            r.clone(),
+                            ARRAY.instance_type(vec![rest.unwrap_or(Ty::Any)]),
+                        ));
                     } else {
                         members.extend(rest);
                         zip.push((r.clone(), ARRAY.instance_type(vec![Ty::union(members)])));
@@ -384,9 +442,7 @@ fn expandable_params(params_type: &Params, factory: &Factory<'_>) -> Option<Ty> 
     let t = factory.deep_expand_alias(&t).unwrap_or(t);
     match &t {
         Ty::Tuple(_) => Some(t),
-        Ty::Name { .. } => {
-            ARRAY.instance_type_of(&t).cloned()
-        }
+        Ty::Name { .. } => ARRAY.instance_type_of(&t).cloned(),
         _ => None,
     }
 }
