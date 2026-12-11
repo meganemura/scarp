@@ -1,0 +1,3 @@
+class Shop::Till < Shop::Base
+  KINDS: Array[Symbol]
+end

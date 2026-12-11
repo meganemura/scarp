@@ -1,0 +1,2 @@
+class Shop::Receipt < Shop::Base
+end

@@ -233,7 +233,8 @@ pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 ///
 /// Without `ruby`, each own file of a loaded target is validated here, in order, with one
 /// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
-/// in the order and with the caches of Steep's workers, and their entries stay empty.
+/// in the order and with the caches of Steep's workers, and they get no entry: every emulated
+/// worker loads the target, and an empty entry from one would replace what another validated.
 pub fn check_target(
     project: &Steepfile,
     index: usize,
@@ -397,6 +398,7 @@ pub fn check_target(
     match ruby.as_mut() {
         Some(f) => {
             f(Signatures::Loaded(loaded));
+            out.clear();
             if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
                 // Freeing a loaded target, millions of small values, took longer than loading
                 // it; a process about to exit leaves that to the operating system.
