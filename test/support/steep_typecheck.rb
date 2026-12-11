@@ -39,6 +39,8 @@ constant_resolver = RBS::Resolver::ConstantResolver.new(builder: definition_buil
 
 def range_s(loc)
   return "-" unless loc
+  # A type argument's diagnostic carries an RBS location, which names its lines differently.
+  return "#{loc.start_line}:#{loc.start_column}-#{loc.end_line}:#{loc.end_column}" if loc.is_a?(RBS::Location)
   "#{loc.first_line}:#{loc.column}-#{loc.last_line}:#{loc.last_column}"
 end
 

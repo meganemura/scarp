@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{Kind, MethodKind, RubyDiagnostic};
 use crate::rbs::ast::TypeName;
-use crate::ruby::ast::{Node, Range, Value};
+use crate::ruby::ast::{Node, Range, TypeComment, Value};
 use crate::ruby::node_helper::each_child_node;
 use crate::type_inference::method_call::{CallKind, MethodCall};
 use crate::type_inference::type_env::TypeEnv;
@@ -189,13 +189,77 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    /// `calculate_interface(type, private:)`.
+    /// `calculate_interface(type, private:)`. Where Steep's builder raises
+    /// because a definition does not build, so does this; the port's
+    /// builder answers no shape there.
     pub fn calculate_interface(&self, ty: &Ty, private: bool) -> Option<Shape> {
-        let shape =
-            self.hierarchy()
-                .builder()
-                .shape(self.hierarchy(), ty, &self.builder_config())?;
+        let config = self.builder_config();
+        let Some(shape) = self
+            .hierarchy()
+            .builder()
+            .shape(self.hierarchy(), ty, &config)
+        else {
+            if let Some(e) = self.shape_error(ty, &config, 0) {
+                super::Unexpected::of_rbs(&e, self.hierarchy().env).raise();
+            }
+            return None;
+        };
         Some(if private { shape } else { shape.public_shape() })
+    }
+
+    /// The error Steep's `raw_shape` raises for `ty`: the first definition
+    /// it builds that does not build, in the order it builds them. A union
+    /// or intersection stops at its first member with no shape, as
+    /// `raw_shape(ty, config) or return` does.
+    fn shape_error(
+        &self,
+        ty: &Ty,
+        config: &BuilderConfig,
+        depth: usize,
+    ) -> Option<Box<crate::rbs::errors::RbsError>> {
+        if depth > 64 {
+            return None;
+        }
+        let definitions = &self.hierarchy().definitions;
+        match ty {
+            Ty::SelfType => self.shape_error(config.self_type.as_ref()?, config, depth + 1),
+            Ty::Instance => self.shape_error(config.instance_type.as_ref()?, config, depth + 1),
+            Ty::Class => self.shape_error(config.class_type.as_ref()?, config, depth + 1),
+            Ty::Name {
+                kind: NameKind::Singleton,
+                name,
+                ..
+            } => definitions.build_singleton(name).err(),
+            Ty::Name {
+                kind: NameKind::Instance,
+                name,
+                ..
+            } => definitions.build_instance(name).err(),
+            Ty::Name {
+                kind: NameKind::Interface,
+                name,
+                ..
+            } => definitions.build_interface(name).err(),
+            Ty::Name {
+                kind: NameKind::Alias,
+                ..
+            } => {
+                let expanded = self.expand_alias(ty);
+                self.shape_error(&expanded, config, depth + 1)
+            }
+            Ty::Union(types) | Ty::Intersection(types) => {
+                for t in types {
+                    if let Some(e) = self.shape_error(t, config, depth + 1) {
+                        return Some(e);
+                    }
+                    self.hierarchy()
+                        .builder()
+                        .shape(self.hierarchy(), t, config)?;
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     /// `calculate_interface(type, method_name, private:)`.
@@ -691,21 +755,80 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     }
 
     /// The `Rc` of the module context, for the sets a body adds to.
-    /// The RBS type of a type comment, with names resolved in the current
-    /// nesting, `None` when it does not validate: Steep's
-    /// `Signature::Validator#validate_type` under `rescue_validation_errors`.
-    /// The validator's errors would be `RBSError`s at locations inside the
-    /// comment; this port does not report them yet.
-    pub fn validated_type(&self, ty: &crate::rbs::ast::Type) -> Option<Ty> {
-        let valid = {
-            let mut check = self.shared.check.borrow_mut();
-            let mut validator = crate::signature::validator::Validator::new(
-                &mut check,
-                &self.hierarchy().definitions,
-            );
-            validator.validate_type(ty).is_ok() && validator.errors().is_empty()
-        };
-        valid.then(|| self.factory().ty(ty))
+    /// The types of a type comment, as Steep's `TypeAssertion#type` (one
+    /// type, to the end) and `TypeApplication#types` (a list split at
+    /// commas) read them: names resolved in the current nesting, each type
+    /// validated, with its range in the source. `None` when the text does
+    /// not parse; the errors of the first type that does not validate,
+    /// each as an `RBSError` header and range, when one does not.
+    pub fn comment_types(&self, comment: &TypeComment, list: bool) -> Option<CommentTypes> {
+        use crate::annotation::rbs_text::{TYPE_TEXT_OFFSET, parse_type};
+        let text = comment.type_str();
+        let base = comment.location.end - text.len();
+        let mut out = Vec::new();
+        let mut offset = 0;
+        loop {
+            let rest = &text[offset..];
+            let parsed = parse_type(rest, !list).ok()??;
+            let ty = self.resolve_comment_type(&parsed.value);
+            let to_source = |loc: crate::rbs::ast::Loc| {
+                Range::new(
+                    base + offset + loc.start.saturating_sub(TYPE_TEXT_OFFSET),
+                    base + offset + loc.end.saturating_sub(TYPE_TEXT_OFFSET),
+                )
+            };
+            let errors = {
+                let mut check = self.shared.check.borrow_mut();
+                let mut validator = crate::signature::validator::Validator::new(
+                    &mut check,
+                    &self.hierarchy().definitions,
+                );
+                let rescued = validator.validate_type(&ty);
+                let mut errors: Vec<(String, Option<Range>)> = validator
+                    .errors()
+                    .iter()
+                    .map(|e| (e.header_line(), e.location.map(to_source)))
+                    .collect();
+                if let Err(e) = rescued
+                    && let Some(d) = crate::diagnostic::signature::from_rbs_error(&e)
+                {
+                    errors.push((d.header_line(), d.location.map(to_source)));
+                }
+                errors
+            };
+            if !errors.is_empty() {
+                return Some(Err(errors));
+            }
+            let (start, end) = parsed.range;
+            out.push((
+                self.factory().ty(&ty),
+                Range::new(base + offset + start, base + offset + end),
+            ));
+            if !list {
+                break;
+            }
+            let after = &rest[end..];
+            let Some(after_comma) = after.trim_start().strip_prefix(',') else {
+                break;
+            };
+            offset += end + (after.len() - after_comma.trim_start().len());
+        }
+        Some(Ok(out))
+    }
+
+    /// `RBSError`s of a type comment's types, on `node` at each error's
+    /// range. Steep raises on an error with no location; such an error is
+    /// not reported.
+    pub fn add_rbs_errors(&self, node: &'a Node, errors: Vec<(String, Option<Range>)>) {
+        for (header_line, range) in errors {
+            if let Some(range) = range {
+                self.add_error(RubyDiagnostic::at(
+                    Some(node),
+                    Some(range),
+                    Kind::RbsError { header_line },
+                ));
+            }
+        }
     }
 
     /// `map_type_name` with the type name resolver of the current nesting,
@@ -749,3 +872,7 @@ pub fn literal_of(v: &Value) -> Option<Lit> {
         _ => None,
     }
 }
+
+/// The types of a type comment with their ranges, or the `RBSError`s of
+/// the first that does not validate, each a header and a range.
+pub type CommentTypes = Result<Vec<(Ty, Range)>, Vec<(String, Option<Range>)>>;

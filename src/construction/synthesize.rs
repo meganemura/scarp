@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{ConstantKind, Kind, RubyDiagnostic};
-use crate::ruby::ast::{Node, TypeComment, Value};
+use crate::ruby::ast::{Node, Value};
 use crate::ruby::node_helper::{deconstruct_if_node, each_child_node};
 use crate::type_inference::case_when::{self, Construction};
 use crate::type_inference::context::BreakContext;
@@ -50,8 +50,43 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         self.alloc(Node::new(ty, children, base.loc.clone()))
     }
 
-    /// `synthesize(node, hint:, condition:)`.
+    /// `synthesize(node, hint:, condition:)`. An error raised while the
+    /// node is typed becomes an `UnexpectedError` on it, and the node and
+    /// its descendants become `untyped`, as Steep rescues `RBS::BaseError`
+    /// and `StandardError` there. A panic of the port itself is reported
+    /// the same way, as a `RuntimeError`, rather than ending the check.
     pub fn synthesize(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.synthesize_node(node, hint, condition)
+        }));
+        match result {
+            Ok(pair) => pair,
+            Err(payload) => {
+                let (message, class) = match payload.downcast::<super::Unexpected>() {
+                    Ok(u) => (u.message, u.class),
+                    Err(payload) => {
+                        let message = payload
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_default();
+                        (message, "RuntimeError".to_string())
+                    }
+                };
+                self.add_error(RubyDiagnostic::new(
+                    node,
+                    Kind::UnexpectedError {
+                        message,
+                        class,
+                        backtrace: None,
+                    },
+                ));
+                self.type_any_rec(node, false)
+            }
+        }
+    }
+
+    fn synthesize_node(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
         match node.ty {
             "begin" | "kwbegin" => {
                 let children: Vec<&'a Node> = each_child_node(node).collect();
@@ -771,8 +806,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     Some(Value::TypeComment(c)) => c,
                     _ => return self.synthesize(asserted_node, hint, false),
                 };
-                match self.assertion_type(comment) {
-                    Some(ty) => {
+                match self.comment_types(comment, false) {
+                    Some(Ok(types)) => {
+                        let ty = types.into_iter().next().expect("one type").0;
                         let pair = self.synthesize(asserted_node, Some(&ty), false);
                         let actual = pair.ty();
                         if self.no_subtyping(&ty, &actual).is_some()
@@ -788,6 +824,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         }
                         pair.constr.add_typing(node, ty)
                     }
+                    Some(Err(errors)) => {
+                        self.add_rbs_errors(node, errors);
+                        self.synthesize(asserted_node, hint, false)
+                    }
                     None => self.synthesize(asserted_node, hint, false),
                 }
             }
@@ -795,7 +835,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             "tapp" => {
                 let sendish = node.child_node(0).expect("tapp call");
                 let tapp = match node.children.get(1) {
-                    Some(Value::TypeComment(c)) => Some((c, node)),
+                    Some(Value::TypeComment(c)) => {
+                        if let Some(Err(errors)) = self.comment_types(c, true) {
+                            self.add_rbs_errors(node, errors);
+                        }
+                        Some((c, node))
+                    }
                     _ => None,
                 };
                 let pair = self.synthesize_sendish(sendish, hint, tapp);
@@ -825,13 +870,6 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         cvs.iter()
             .find(|(n, _)| n == name)
             .map(|(_, t)| self.factory().ty(t))
-    }
-
-    /// `TypeAssertion#type?(nesting, checker, [])`: the asserted type, or
-    /// `None` when it does not parse.
-    pub fn assertion_type(&self, comment: &TypeComment) -> Option<Ty> {
-        let parsed = crate::annotation::rbs_text::parse_type(comment.type_str(), true).ok()??;
-        self.validated_type(&self.resolve_comment_type(&parsed.value))
     }
 
     fn synthesize_op_asgn(&self, node: &'a Node, hint: Option<&Ty>) -> Pair<'c, 'a> {
@@ -1078,12 +1116,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 kind: NameKind::Instance,
                 name,
                 ..
-            } => definitions.build_instance(name).ok(),
+            } => Some(self.raise_on(definitions.build_instance(name))),
             Ty::Name {
                 kind: NameKind::Singleton,
                 name,
                 ..
-            } => definitions.build_singleton(name).ok(),
+            } => Some(self.raise_on(definitions.build_singleton(name))),
             _ => None,
         };
         let args_node = node.child_node(2).expect("defs args");

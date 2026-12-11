@@ -932,26 +932,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// arguments of a type application, each with its location, or `None`
     /// when one does not parse or does not validate.
     fn tapp_types(&self, comment: &TypeComment) -> Option<Vec<(Ty, crate::ruby::ast::Range)>> {
-        let text = comment.type_str();
-        let base = comment.location.end - text.len();
-        let mut out = Vec::new();
-        let mut offset = 0;
-        loop {
-            let rest = &text[offset..];
-            let parsed = crate::annotation::rbs_text::parse_type(rest, false).ok()??;
-            let ty = self.validated_type(&self.resolve_comment_type(&parsed.value))?;
-            let (start, end) = parsed.range;
-            out.push((
-                ty,
-                crate::ruby::ast::Range::new(base + offset + start, base + offset + end),
-            ));
-            let after = &rest[end..];
-            let Some(after_comma) = after.trim_start().strip_prefix(',') else {
-                break;
-            };
-            offset += end + (after.len() - after_comma.trim_start().len());
-        }
-        Some(out)
+        self.comment_types(comment, true)?.ok()
     }
 
     /// `try_method_type(node, receiver_type:, method_name:,
@@ -1068,8 +1049,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
         }
 
-        self.shared.check.borrow_mut().push_bounds(upper_bounds);
-        let result = self.try_method_type_body(
+        let _bounds = super::BoundsGuard::push(&self.shared.check, upper_bounds);
+        self.try_method_type_body(
             constr,
             node,
             receiver_type,
@@ -1083,9 +1064,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             &variance,
             &mut constraints,
             &type_param_names,
-        );
-        self.shared.check.borrow_mut().pop_bounds();
-        result
+        )
     }
 
     /// The part of `try_method_type` inside `push_variable_bounds`.

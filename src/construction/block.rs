@@ -422,12 +422,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 kind: NameKind::Instance,
                 name,
                 ..
-            }) => definitions.build_instance(name).ok(),
+            }) => Some(self.raise_on(definitions.build_instance(name))),
             Some(Ty::Name {
                 kind: NameKind::Singleton,
                 name,
                 ..
-            }) => definitions.build_singleton(name).ok(),
+            }) => Some(self.raise_on(definitions.build_singleton(name))),
             _ => None,
         };
         let factory = self.factory();

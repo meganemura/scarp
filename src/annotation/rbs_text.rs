@@ -9,7 +9,8 @@
 //! text reads the same in both places, so the tree is the one the gem builds.
 //!
 //! The boundary: text in, an RBS tree or a parse error out. Locations inside the returned tree
-//! belong to the wrapper and must not be reported.
+//! belong to the wrapper and must not be reported as they are: `TYPE_TEXT_OFFSET` maps a type's
+//! location back to the parsed text.
 
 use crate::rbs::ast::{Decl, Member, MethodType as RbsMethodType, Type as RbsType};
 use crate::rbs::parse_signature;
@@ -128,8 +129,18 @@ unsafe fn error(parser: *mut sys::rbs_parser_t, src: &str) -> Option<ParsingErro
     }
 }
 
+/// The text before a method type in the wrapper signature.
+const WRAP_HEAD: &str = "class ScarpWrap\n  def m: ";
+/// The text before a type in the method type that wraps it.
+const TYPE_HEAD: &str = "() -> (";
+
+/// Where the text `parse_type` read starts in the wrapper: a location in
+/// the returned tree minus this is an offset in that text, so a caller
+/// that knows where the text came from can report a type's location.
+pub const TYPE_TEXT_OFFSET: usize = WRAP_HEAD.len() + TYPE_HEAD.len();
+
 fn wrapped_method_type(text: &str) -> Option<RbsMethodType> {
-    let file = format!("class ScarpWrap\n  def m: {text}\nend\n");
+    let file = format!("{WRAP_HEAD}{text}\nend\n");
     let sig = parse_signature(&file).ok()?;
     match sig.decls.first()? {
         Decl::Class { members, .. } => match members.first()? {
@@ -158,7 +169,7 @@ pub fn parse_type(src: &str, require_eof: bool) -> Result<Option<Parsed<RbsType>
     };
     let text = &src[a..b];
     // Parentheses keep a union from reading as two overloads.
-    let m = wrapped_method_type(&format!("() -> ({text})"))
+    let m = wrapped_method_type(&format!("{TYPE_HEAD}{text})"))
         .unwrap_or_else(|| panic!("type `{text}` does not convert"));
     Ok(Some(Parsed {
         value: m.func.return_type().clone(),

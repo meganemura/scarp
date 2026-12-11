@@ -372,13 +372,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// around `f`; the check is borrowed only inside each relation, so the
     /// push and the pop are made apart.
     pub fn with_bounds<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.shared
-            .check
-            .borrow_mut()
-            .push_bounds(self.upper_bounds());
-        let r = f();
-        self.shared.check.borrow_mut().pop_bounds();
-        r
+        let _bounds = BoundsGuard::push(&self.shared.check, self.upper_bounds());
+        f()
     }
 
     fn method_definition_method_type(
@@ -626,7 +621,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         } else {
             let name = module_name.or(super_name)?;
             if env.module_name(name) {
-                let definition = self.hierarchy().definitions.build_instance(name).ok()?;
+                let definition = self.raise_on(self.hierarchy().definitions.build_instance(name));
                 Some(ImplementsModule {
                     name: name.clone(),
                     args: definition.type_param_names(),
@@ -658,8 +653,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     Ty::singleton(module_name.clone()),
                     Some(implement.clone()),
                     module_name.clone(),
-                    definitions.build_instance(&module_name).ok(),
-                    definitions.build_singleton(&module_name).ok(),
+                    Some(self.raise_on(definitions.build_instance(&module_name))),
+                    Some(self.raise_on(definitions.build_singleton(&module_name))),
                     nesting,
                 )
             }
@@ -675,15 +670,21 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    fn type_params_of(&self, name: &TypeName) -> Vec<crate::types::TypeParam> {
-        match self.hierarchy().definitions.build_instance(name) {
-            Ok(d) => d
-                .type_params
-                .iter()
-                .map(|p| self.factory().type_param(p))
-                .collect(),
-            Err(_) => Vec::new(),
+    /// The value, or the error raised as Steep's definition builder raises
+    /// it, for `synthesize` to report.
+    pub fn raise_on<T>(&self, r: Result<T, Box<crate::rbs::errors::RbsError>>) -> T {
+        match r {
+            Ok(v) => v,
+            Err(e) => Unexpected::of_rbs(&e, self.hierarchy().env).raise(),
         }
+    }
+
+    fn type_params_of(&self, name: &TypeName) -> Vec<crate::types::TypeParam> {
+        self.raise_on(self.hierarchy().definitions.build_instance(name))
+            .type_params
+            .iter()
+            .map(|p| self.factory().type_param(p))
+            .collect()
     }
 
     /// `for_module(node, new_module_name)`.
@@ -882,8 +883,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let singleton_definition = self
             .hierarchy()
             .definitions
-            .build_singleton(&module_context.class_name)
-            .ok();
+            .build_singleton(&module_context.class_name);
+        let singleton_definition = Some(self.raise_on(singleton_definition));
         let factory = self.factory();
         let class_type_env = type_env_builder::build(
             vec![
@@ -979,12 +980,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 kind: NameKind::Singleton,
                 name,
                 ..
-            } => definitions.build_singleton(name).ok(),
+            } => Some(self.raise_on(definitions.build_singleton(name))),
             Ty::Name {
                 kind: NameKind::Instance,
                 name,
                 ..
-            } => definitions.build_instance(name).ok(),
+            } => Some(self.raise_on(definitions.build_instance(name))),
             _ => return None,
         };
         let module_definition = match &module_type {
@@ -992,7 +993,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 kind: NameKind::Singleton,
                 name,
                 ..
-            } => definitions.build_singleton(name).ok(),
+            } => Some(self.raise_on(definitions.build_singleton(name))),
             _ => None,
         };
         let module_context = ModuleContext::new(
@@ -1098,4 +1099,65 @@ pub fn relation_of(
         _ => Ty::Any,
     };
     Relation::new(ty(&r.sub_type), ty(&r.super_type))
+}
+
+/// What Steep's `synthesize` rescues: an exception raised while a node is
+/// typed, which becomes an `UnexpectedError` on that node. The checker
+/// raises it with `resume_unwind`, which skips the panic hook, so an
+/// expected error prints nothing.
+pub struct Unexpected {
+    pub message: String,
+    pub class: String,
+}
+
+impl Unexpected {
+    /// An RBS error as Steep sees it: its message with the location's
+    /// file as the environment loaded it, and its class.
+    pub fn of_rbs(
+        error: &crate::rbs::errors::RbsError,
+        env: &crate::rbs::env::Environment,
+    ) -> Unexpected {
+        let mut message = error.message(env);
+        if let Some(l) = error.location() {
+            let short = crate::rbs::errors::location_to_s(&l, env);
+            if let Some(rest) = message.strip_prefix(&short) {
+                let f = env.file(l.file as crate::rbs::env::FileId);
+                let idx = f.line_index();
+                let (sl, sc) = idx.line_col(l.start);
+                let (el, ec) = idx.line_col(l.end);
+                message = format!("{}:{sl}:{sc}...{el}:{ec}{rest}", f.path.display());
+            }
+        }
+        Unexpected {
+            message,
+            class: error.class_name().to_string(),
+        }
+    }
+
+    pub fn raise(self) -> ! {
+        std::panic::resume_unwind(Box::new(self))
+    }
+}
+
+/// `push_variable_bounds { }`: pops the bounds it pushed when dropped, so
+/// an error that unwinds through a block leaves the check's stack as
+/// Steep's `ensure` would.
+pub struct BoundsGuard<'r, 'a> {
+    check: &'r RefCell<Check<'a>>,
+}
+
+impl<'r, 'a> BoundsGuard<'r, 'a> {
+    pub fn push(
+        check: &'r RefCell<Check<'a>>,
+        bounds: Vec<(String, Option<Ty>)>,
+    ) -> BoundsGuard<'r, 'a> {
+        check.borrow_mut().push_bounds(bounds);
+        BoundsGuard { check }
+    }
+}
+
+impl Drop for BoundsGuard<'_, '_> {
+    fn drop(&mut self) {
+        self.check.borrow_mut().pop_bounds();
+    }
 }
