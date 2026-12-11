@@ -919,8 +919,8 @@ impl Resolution<'_> {
                     o.method_type = Arc::new(self.method_type(&o.method_type, context));
                 }
             }
-            Member::Attribute { ty, .. }
-            | Member::InstanceVariable { ty, .. }
+            Member::Attribute { ty, .. } => **ty = self.ty(ty, context),
+            Member::InstanceVariable { ty, .. }
             | Member::ClassInstanceVariable { ty, .. }
             | Member::ClassVariable { ty, .. } => *ty = self.ty(ty, context),
             Member::Mixin { name, args, .. } => {

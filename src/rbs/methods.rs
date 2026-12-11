@@ -411,7 +411,7 @@ fn build_attribute(
     };
     let ty = match subst {
         Some(s) => types::sub(ty, s),
-        None => ty.clone(),
+        None => Type::clone(ty),
     };
     let name = name.clone();
     if matches!(attr, AttrKind::Reader | AttrKind::Accessor) {

@@ -70,11 +70,11 @@ impl<'s> Conv<'s> {
             .collect()
     }
 
-    fn comment(&self, c: Option<n::CommentNode>) -> Option<Comment> {
-        c.map(|c| Comment {
+    fn comment(&self, c: Option<n::CommentNode>) -> Option<Box<Comment>> {
+        c.map(|c| Box::new(Comment {
             string: c.string().as_str().into(),
             loc: loc(c.location()),
-        })
+        }))
     }
 
     fn types(&self, l: n::NodeList) -> Vec<Type> {
@@ -418,7 +418,7 @@ impl<'s> Conv<'s> {
             Node::AttrReader(a) => Member::Attribute {
                 attr: AttrKind::Reader,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),
@@ -429,7 +429,7 @@ impl<'s> Conv<'s> {
             Node::AttrWriter(a) => Member::Attribute {
                 attr: AttrKind::Writer,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),
@@ -440,7 +440,7 @@ impl<'s> Conv<'s> {
             Node::AttrAccessor(a) => Member::Attribute {
                 attr: AttrKind::Accessor,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),

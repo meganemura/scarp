@@ -631,7 +631,7 @@ impl<'e> DefinitionBuilder<'e> {
                                 type_name,
                                 &mut definition.instance_variables,
                                 ivar,
-                                ty.clone(),
+                                Type::clone(ty),
                                 source,
                             )?;
                         }

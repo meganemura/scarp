@@ -561,8 +561,8 @@ fn absolutize_member(m: &mut Member) {
         }
         Member::InstanceVariable { ty, .. }
         | Member::ClassInstanceVariable { ty, .. }
-        | Member::ClassVariable { ty, .. }
-        | Member::Attribute { ty, .. } => absolutize(ty),
+        | Member::ClassVariable { ty, .. } => absolutize(ty),
+        Member::Attribute { ty, .. } => absolutize(ty),
         Member::Mixin { name, args, .. } => {
             *name = name.absolute();
             args.iter_mut().for_each(absolutize);
