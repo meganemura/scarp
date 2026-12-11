@@ -161,7 +161,12 @@ module RbsDump
   def signature(src)
     _, dirs, decls = RBS::Parser.parse_signature(RBS::Buffer.new(name: "a.rbs", content: src))
     out = +""
-    dirs.each { out << "(use #{_1.clauses.map { |c| clause(c) }.join(" ")})\n" }
+dirs.each do |dir|
+  case dir
+  when RBS::AST::Directives::ResolveTypeNames then out << "(resolve-type-names #{dir.value})\n"
+  else out << "(use #{dir.clauses.map { |c| clause(c) }.join(" ")})\n"
+  end
+end
     decls.each { out << decl(_1, 0) << "\n" }
     out
   end

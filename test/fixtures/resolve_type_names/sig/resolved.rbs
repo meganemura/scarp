@@ -1,0 +1,5 @@
+# resolve-type-names: true
+class Chair
+  def legs: () -> Integer
+  def desk: () -> Desk::Lamp
+end

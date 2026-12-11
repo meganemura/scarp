@@ -597,6 +597,22 @@ pub fn parse_signature_in(src: &str, file: u32) -> Result<Signature, ParseError>
 }
 
 pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
+    // The gem reads the magic comment in Ruby (`Parser.magic_comment`) and starts the C
+    // parser after it, so the comment is no declaration's comment. The crate parses whole
+    // texts only; blanking the comment keeps every byte offset where the gem has it.
+    let resolve_type_names = magic_comment(src);
+    let blanked;
+    let src = match resolve_type_names {
+        Some((_, end)) => {
+            blanked = src
+                .char_indices()
+                .map(|(i, c)| if i < end && c != '\n' { ' ' } else { c })
+                .collect::<String>();
+            blanked.as_str()
+        }
+        None => src,
+    };
+    let resolve_type_names = resolve_type_names.map(|(value, _)| value);
     match n::parse(src) {
         Ok(sig) => {
             let c = Conv { src };
@@ -609,13 +625,65 @@ pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
                 })
                 .collect();
             let decls = sig.declarations().iter().map(|d| c.decl(d)).collect();
-            Ok(Signature { uses, decls })
+            Ok(Signature {
+                uses,
+                decls,
+                resolve_type_names,
+            })
         }
         Err(message) => Err(error_token(src).unwrap_or(ParseError {
             message,
             token: Loc::default(),
             token_type: String::new(),
         })),
+    }
+}
+
+/// `Parser.magic_comment`: `/\A#\s*resolve-type-names\s*:\s+(true|false)$/` against the
+/// text, giving the value and the byte offset where the value ends. Ruby's `\s` takes a
+/// newline too, and `$` matches before any newline or at the end.
+fn magic_comment(src: &str) -> Option<(bool, usize)> {
+    let b = src.as_bytes();
+    let space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'\x0b');
+    let mut i = 0;
+    if b.first() != Some(&b'#') {
+        return None;
+    }
+    i += 1;
+    while i < b.len() && space(b[i]) {
+        i += 1;
+    }
+    if !src[i..].starts_with("resolve-type-names") {
+        return None;
+    }
+    i += "resolve-type-names".len();
+    while i < b.len() && space(b[i]) {
+        i += 1;
+    }
+    if b.get(i) != Some(&b':') {
+        return None;
+    }
+    i += 1;
+    let spaces = i;
+    while i < b.len() && space(b[i]) {
+        i += 1;
+    }
+    if i == spaces {
+        return None;
+    }
+    // `\s+` gives back what `(true|false)$` needs; a value never starts with a space, so
+    // the greedy match is the only one.
+    let (value, len) = if src[i..].starts_with("true") {
+        (true, 4)
+    } else if src[i..].starts_with("false") {
+        (false, 5)
+    } else {
+        return None;
+    };
+    let end = i + len;
+    match b.get(end) {
+        None | Some(b'\n') => Some((value, end)),
+        _ => None,
     }
 }
 

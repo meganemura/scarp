@@ -1,0 +1,9 @@
+# resolve-type-names: false
+module ::Shelf
+  class ::Shelf::Book
+    attr_reader title: ::String
+    def pages: () -> ::Integer
+    def shelf: () -> ::Shelf::Book
+    def self.find: (::Integer) -> ::Shelf::Book?
+  end
+end

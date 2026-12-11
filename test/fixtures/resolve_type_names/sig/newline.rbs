@@ -1,0 +1,6 @@
+#
+resolve-type-names:
+false
+class Sofa
+  def seats: () -> ::Integer
+end

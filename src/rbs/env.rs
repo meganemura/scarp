@@ -46,6 +46,8 @@ pub struct Source {
     pub file: FileId,
     pub uses: Vec<Vec<UseClause>>,
     pub decls: Vec<Rc<Decl>>,
+    /// `false` when the file says `# resolve-type-names: false`.
+    pub resolve_type_names: bool,
 }
 
 /// The gem's `Resolver::context`: `[outer, inner]`, where `inner` is a
@@ -578,7 +580,8 @@ impl Environment {
     pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
         let id = self.files.len();
         self.files.push(Rc::new(file));
-        self.add_source_in(id, sig.uses, sig.decls)
+        let resolve = sig.resolve_type_names.unwrap_or(true);
+        self.add_source_in(id, sig.uses, sig.decls, resolve)
     }
 
     fn add_source_in(
@@ -586,9 +589,15 @@ impl Environment {
         file: FileId,
         uses: Vec<Vec<UseClause>>,
         decls: Vec<Decl>,
+        resolve_type_names: bool,
     ) -> Result<(), Box<RbsError>> {
         let decls = decls.into_iter().map(Rc::new).collect();
-        let source = Rc::new(Source { file, uses, decls });
+        let source = Rc::new(Source {
+            file,
+            uses,
+            decls,
+            resolve_type_names,
+        });
         self.sources.push(source.clone());
         for d in &source.decls {
             self.insert_decl(d, &None, &Namespace::root(), file)?;
@@ -781,6 +790,13 @@ impl Environment {
             ),
         };
         for source in &self.sources[kept..] {
+            // A file that turns resolution off keeps its names as written, relative ones
+            // included; what reads them later fails as the gem does on such a name.
+            if !source.resolve_type_names {
+                let decls = source.decls.iter().map(|d| (**d).clone()).collect();
+                env.add_source_in(source.file, source.uses.clone(), decls, false)?;
+                continue;
+            }
             let mut map = UseMap::default();
             for clauses in &source.uses {
                 for c in clauses {
@@ -796,7 +812,7 @@ impl Environment {
                 .iter()
                 .map(|d| r.declaration(d, &None, &Namespace::root()))
                 .collect();
-            env.add_source_in(source.file, source.uses.clone(), decls)?;
+            env.add_source_in(source.file, source.uses.clone(), decls, true)?;
         }
         Ok(env)
     }

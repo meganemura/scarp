@@ -456,6 +456,9 @@ pub enum UseClause {
 pub struct Signature {
     pub uses: Vec<Vec<UseClause>>,
     pub decls: Vec<Decl>,
+    /// The value of a `# resolve-type-names: true|false` magic comment on the file's first
+    /// line; `resolve_type_names` leaves a file whose value is `false` as it is written.
+    pub resolve_type_names: Option<bool>,
 }
 
 impl Function {

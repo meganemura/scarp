@@ -1,0 +1,4 @@
+#resolve-type-names:false
+class Stool
+  def legs: () -> Integer
+end

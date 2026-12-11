@@ -302,6 +302,7 @@ pub fn check_target(
                 parsed.push(Signature {
                     uses: vec![],
                     decls: vec![],
+                    resolve_type_names: None,
                 })
             }
         }

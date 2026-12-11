@@ -26,7 +26,7 @@ Rust で書いた Ruby の型検査器です。
 | RBS の定義 | core と全 stdlib ライブラリでの rbs gem の `DefinitionBuilder` | 72043 / 72043 |
 | Steep の型とメソッド表 | Steep の `Factory` と `Interface::Builder` | 型 11692 / 11692、メソッド表 1558 / 1558 |
 
-まだできないこと: Ruby ファイルの中の RBS インライン宣言、`resolve-type-names: false`、UTF-8 以外の Ruby ソース。
+まだできないこと: Ruby ファイルの中の RBS インライン宣言と、UTF-8 以外の Ruby ソース。
 
 ## 使い方
 

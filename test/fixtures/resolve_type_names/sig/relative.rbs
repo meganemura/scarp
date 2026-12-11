@@ -1,0 +1,11 @@
+# resolve-type-names: false
+module Desk
+  class Lamp
+    def bulb: () -> Bulb
+    def watts: () -> Integer
+  end
+  class Bulb
+  end
+  def self.lamp: () -> Lamp
+  def self.count: () -> ::Integer
+end

@@ -521,7 +521,10 @@ impl<'a> Dumper<'a> {
         }
     }
 
-    pub fn signature(&mut self, s: &Signature) {
+pub fn signature(&mut self, s: &Signature) {
+    if let Some(value) = s.resolve_type_names {
+        self.out.push_str(&format!("(resolve-type-names {value})\n"));
+    }
         for u in &s.uses {
             let v: Vec<String> = u
                 .iter()
