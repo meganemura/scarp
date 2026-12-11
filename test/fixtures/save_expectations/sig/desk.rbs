@@ -1,0 +1,5 @@
+# resolve-type-names: false
+class ::Desk
+  def lamp: () -> Lamp
+  def height: () -> ::Integer
+end

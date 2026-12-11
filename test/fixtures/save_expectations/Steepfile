@@ -1,0 +1,4 @@
+target :app do
+  signature "sig"
+  check "lib", "lib-x"
+end

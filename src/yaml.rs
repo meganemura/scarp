@@ -2,10 +2,12 @@
 //! collection lockfile, a gem's `.rbs_meta.yaml`, and a library's `manifest.yaml`.
 //!
 //! Psych is not available here, and a YAML dependency is not wanted for files of one regular
-//! shape, so this reads block mappings and sequences of scalars. A scalar stays a string, as
-//! every field these files hold is read as one. Anything else (anchors, flow collections
-//! with items, block scalars) is an error, so a file is never read differently from Psych
-//! without a word.
+//! shape, so this reads block mappings and sequences of scalars, and the expectations file
+//! `--save-expectations` merges into, whose messages Psych writes as literal block scalars or
+//! as quoted or plain scalars folded over lines. A scalar stays a string, as every field
+//! these files hold is read as one. Anything else (anchors, flow collections with items,
+//! folded block scalars) is an error, so a file is never read differently from Psych without
+//! a word.
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Yaml {
@@ -68,146 +70,384 @@ impl std::fmt::Display for YamlError {
 }
 
 struct Line<'a> {
+    /// The line's index in `Doc::raw`.
     number: usize,
     indent: usize,
     text: &'a str,
 }
 
+/// The document's lines: `lines` are the ones that hold structure, without blank and comment
+/// lines; `raw` is every line, which a scalar spanning lines reads.
+struct Doc<'a> {
+    lines: Vec<Line<'a>>,
+    raw: Vec<&'a str>,
+}
+
+impl Doc<'_> {
+    fn error(&self, number: usize, message: &str) -> YamlError {
+        YamlError {
+            line: number + 1,
+            message: message.into(),
+        }
+    }
+
+    /// Moves `at` past the structure lines a scalar ending at raw line `last` took.
+    fn skip_through(&self, at: &mut usize, last: usize) {
+        while *at < self.lines.len() && self.lines[*at].number <= last {
+            *at += 1;
+        }
+    }
+}
+
 /// Reads one document.
 pub fn parse(src: &str) -> Result<Yaml, YamlError> {
+    let raw: Vec<&str> = src.lines().collect();
     let mut lines = Vec::new();
-    for (i, raw) in src.lines().enumerate() {
-        let body = raw.trim_end();
+    for (i, raw_line) in raw.iter().enumerate() {
+        let body = raw_line.trim_end();
         let trimmed = body.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if i == 0 || lines.is_empty() {
+        if lines.is_empty() {
             if trimmed == "---" {
                 continue;
             }
             if let Some(rest) = trimmed.strip_prefix("--- ") {
-                return scalar(rest, i + 1);
+                let doc = Doc { lines, raw };
+                return Ok(doc.scalar(rest, i, 0)?.0);
             }
         }
         lines.push(Line {
-            number: i + 1,
+            number: i,
             indent: body.len() - trimmed.len(),
             text: trimmed,
         });
     }
-    if lines.is_empty() {
+    let doc = Doc { lines, raw };
+    if doc.lines.is_empty() {
         return Ok(Yaml::Null);
     }
     let mut at = 0;
-    let indent = lines[0].indent;
-    let value = block(&lines, &mut at, indent)?;
-    if at < lines.len() {
-        return Err(YamlError {
-            line: lines[at].number,
-            message: "unexpected indentation".into(),
-        });
+    let indent = doc.lines[0].indent;
+    let value = doc.block(&mut at, indent)?;
+    if at < doc.lines.len() {
+        return Err(doc.error(doc.lines[at].number, "unexpected indentation"));
     }
     Ok(value)
 }
 
-/// A block at `indent`: a sequence when its first line starts with `- `, else a mapping.
-fn block(lines: &[Line<'_>], at: &mut usize, indent: usize) -> Result<Yaml, YamlError> {
-    if lines[*at].text == "-" || lines[*at].text.starts_with("- ") {
-        let mut items = Vec::new();
-        while *at < lines.len() && lines[*at].indent == indent {
-            let line = &lines[*at];
-            let rest = if line.text == "-" {
-                ""
-            } else if let Some(rest) = line.text.strip_prefix("- ") {
-                rest.trim_start()
-            } else {
+impl Doc<'_> {
+    /// A block at `indent`: a sequence when its first line starts with `- `, else a mapping.
+    fn block(&self, at: &mut usize, indent: usize) -> Result<Yaml, YamlError> {
+        let lines = &self.lines;
+        if lines[*at].text == "-" || lines[*at].text.starts_with("- ") {
+            let mut items = Vec::new();
+            while *at < lines.len() && lines[*at].indent == indent {
+                let line = &lines[*at];
+                let rest = if line.text == "-" {
+                    ""
+                } else if let Some(rest) = line.text.strip_prefix("- ") {
+                    rest.trim_start()
+                } else {
+                    break;
+                };
+                if rest.is_empty() {
+                    *at += 1;
+                    items.push(self.nested_or_null(at, indent)?);
+                } else if key_of(rest).is_some() {
+                    // `- key: value` opens a mapping whose keys sit two columns in.
+                    let inner = indent + (line.text.len() - rest.len());
+                    let mut pairs = Vec::new();
+                    self.pair(at, rest, line.number, inner, &mut pairs)?;
+                    self.mapping_rest(at, inner, &mut pairs)?;
+                    items.push(Yaml::Map(pairs));
+                } else {
+                    let (value, last) = self.scalar(rest, line.number, indent)?;
+                    items.push(value);
+                    self.skip_through(at, last);
+                }
+            }
+            Ok(Yaml::Seq(items))
+        } else {
+            let mut pairs = Vec::new();
+            self.mapping_rest(at, indent, &mut pairs)?;
+            Ok(Yaml::Map(pairs))
+        }
+    }
+
+    fn mapping_rest(
+        &self,
+        at: &mut usize,
+        indent: usize,
+        pairs: &mut Vec<(String, Yaml)>,
+    ) -> Result<(), YamlError> {
+        while *at < self.lines.len() && self.lines[*at].indent == indent {
+            let line = &self.lines[*at];
+            if line.text.starts_with("- ") || line.text == "-" {
                 break;
-            };
-            if rest.is_empty() {
-                *at += 1;
-                items.push(nested(lines, at, indent)?);
-            } else if key_of(rest).is_some() {
-                // `- key: value` opens a mapping whose keys sit two columns in.
-                let inner = indent + (line.text.len() - rest.len());
-                let mut pairs = Vec::new();
-                pair(lines, at, rest, line.number, inner, &mut pairs)?;
-                mapping_rest(lines, at, inner, &mut pairs)?;
-                items.push(Yaml::Map(pairs));
-            } else {
-                items.push(scalar(rest, line.number)?);
-                *at += 1;
+            }
+            self.pair(at, line.text, line.number, indent, pairs)?;
+        }
+        Ok(())
+    }
+
+    /// One `key: value` at `text`, whose block (if the value is on the next lines) is deeper
+    /// than `indent`.
+    fn pair(
+        &self,
+        at: &mut usize,
+        text: &str,
+        number: usize,
+        indent: usize,
+        pairs: &mut Vec<(String, Yaml)>,
+    ) -> Result<(), YamlError> {
+        let Some((key, rest)) = key_of(text) else {
+            return Err(self.error(number, "expected `key: value`"));
+        };
+        *at += 1;
+        let value = if rest.is_empty() {
+            self.nested_or_null(at, indent)?
+        } else {
+            let (value, last) = self.scalar(rest, number, indent)?;
+            self.skip_through(at, last);
+            value
+        };
+        pairs.push((key, value));
+        Ok(())
+    }
+
+    /// The block under a key with no value: deeper lines, or a sequence at the same
+    /// indentation (Psych writes a mapping's sequence value at the key's own column).
+    fn nested_or_null(&self, at: &mut usize, indent: usize) -> Result<Yaml, YamlError> {
+        match self.lines.get(*at) {
+            Some(next) if next.indent > indent => {
+                let inner = next.indent;
+                self.block(at, inner)
+            }
+            Some(next)
+                if next.indent == indent && (next.text.starts_with("- ") || next.text == "-") =>
+            {
+                self.block(at, indent)
+            }
+            _ => Ok(Yaml::Null),
+        }
+    }
+
+    /// The scalar that starts with `text` on raw line `number`, in a collection at `indent`,
+    /// and the raw line it ends on: a block scalar, or a quoted or plain one, which may go on
+    /// over more deeply indented lines (Psych folds a long one so).
+    fn scalar(&self, text: &str, number: usize, indent: usize) -> Result<(Yaml, usize), YamlError> {
+        if let Some(header) = text.strip_prefix('|') {
+            return self.literal(header, number, indent);
+        }
+        if let Some(q) = text.chars().next().filter(|c| *c == '\'' || *c == '"') {
+            // The quoted text, over as many lines as it takes to close it.
+            let mut body = text[1..].to_string();
+            let mut last = number;
+            loop {
+                if let Some(value) = quoted(&body, q).map_err(|m| self.error(number, m))? {
+                    return Ok((Yaml::Str(value), last));
+                }
+                last += 1;
+                let Some(next) = self.raw.get(last) else {
+                    return Err(self.error(number, "unterminated quoted scalar"));
+                };
+                body.push('\n');
+                body.push_str(next);
             }
         }
-        Ok(Yaml::Seq(items))
-    } else {
-        let mut pairs = Vec::new();
-        mapping_rest(lines, at, indent, &mut pairs)?;
-        Ok(Yaml::Map(pairs))
+        let mut last = number;
+        let mut parts = vec![text.trim_end()];
+        while let Some(next) = self.raw.get(last + 1) {
+            let body = next.trim_end();
+            let trimmed = body.trim_start();
+            let deeper = body.len() - trimmed.len() > indent;
+            if !(trimmed.is_empty() || deeper) || trimmed.starts_with('#') {
+                break;
+            }
+            parts.push(trimmed);
+            last += 1;
+        }
+        // Blank lines at the end belong to no scalar.
+        while parts.len() > 1 && parts.last() == Some(&"") {
+            parts.pop();
+            last -= 1;
+        }
+        let joined = fold(&parts);
+        Ok((plain(&joined).map_err(|m| self.error(number, m))?, last))
+    }
+
+    /// A literal block scalar (`|`, `|-`, `|+`, with an optional indentation indicator) under
+    /// a collection at `indent`. Psych writes a message with newlines so.
+    fn literal(
+        &self,
+        header: &str,
+        number: usize,
+        indent: usize,
+    ) -> Result<(Yaml, usize), YamlError> {
+        let mut chomp = ' ';
+        let mut explicit = None;
+        for c in header.trim().chars() {
+            match c {
+                '-' | '+' => chomp = c,
+                '1'..='9' => explicit = c.to_digit(10).map(|d| indent + d as usize),
+                _ => return Err(self.error(number, "scarp does not read this YAML syntax")),
+            }
+        }
+        let mut content: Vec<&str> = Vec::new();
+        let mut last = number;
+        let mut width = explicit;
+        while let Some(line) = self.raw.get(last + 1) {
+            let trimmed = line.trim_start_matches(' ');
+            let spaces = line.len() - trimmed.len();
+            if trimmed.is_empty() {
+                content.push("");
+                last += 1;
+                continue;
+            }
+            let w = *width.get_or_insert(spaces);
+            if spaces < w || w <= indent {
+                break;
+            }
+            content.push(&line[w..]);
+            last += 1;
+        }
+        let mut trailing = 0;
+        while content.last() == Some(&"") {
+            content.pop();
+            trailing += 1;
+        }
+        last -= if chomp == '+' { 0 } else { trailing };
+        let mut value = content.join("\n");
+        match chomp {
+            '-' => {}
+            '+' => value.push_str(&"\n".repeat(trailing + usize::from(!content.is_empty()))),
+            _ if !content.is_empty() => value.push('\n'),
+            _ => {}
+        }
+        Ok((Yaml::Str(value), last))
     }
 }
 
-fn mapping_rest(
-    lines: &[Line<'_>],
-    at: &mut usize,
-    indent: usize,
-    pairs: &mut Vec<(String, Yaml)>,
-) -> Result<(), YamlError> {
-    while *at < lines.len() && lines[*at].indent == indent {
-        let line = &lines[*at];
-        if line.text.starts_with("- ") || line.text == "-" {
-            break;
+/// YAML's line folding of a flow scalar's lines, each trimmed: one line break becomes a
+/// space, and each blank line after it a newline.
+fn fold(parts: &[&str]) -> String {
+    let mut out = String::from(parts[0]);
+    let mut blanks = 0;
+    for p in &parts[1..] {
+        if p.is_empty() {
+            blanks += 1;
+            continue;
         }
-        pair(lines, at, line.text, line.number, indent, pairs)?;
+        if blanks == 0 {
+            out.push(' ');
+        } else {
+            out.push_str(&"\n".repeat(blanks));
+        }
+        blanks = 0;
+        out.push_str(p);
     }
-    Ok(())
+    out
 }
 
-/// One `key: value` at `text`, whose block (if the value is on the next lines) is deeper than
-/// `indent`.
-fn pair(
-    lines: &[Line<'_>],
-    at: &mut usize,
-    text: &str,
-    number: usize,
-    indent: usize,
-    pairs: &mut Vec<(String, Yaml)>,
-) -> Result<(), YamlError> {
-    let Some((key, rest)) = key_of(text) else {
-        return Err(YamlError {
-            line: number,
-            message: "expected `key: value`".into(),
-        });
-    };
-    *at += 1;
-    let value = if rest.is_empty() {
-        nested_or_null(lines, at, indent)?
-    } else {
-        scalar(rest, number)?
-    };
-    pairs.push((key, value));
-    Ok(())
-}
-
-fn nested(lines: &[Line<'_>], at: &mut usize, indent: usize) -> Result<Yaml, YamlError> {
-    nested_or_null(lines, at, indent)
-}
-
-/// The block under a key with no value: deeper lines, or a sequence at the same indentation
-/// (Psych writes a mapping's sequence value at the key's own column).
-fn nested_or_null(lines: &[Line<'_>], at: &mut usize, indent: usize) -> Result<Yaml, YamlError> {
-    match lines.get(*at) {
-        Some(next) if next.indent > indent => {
-            let inner = next.indent;
-            block(lines, at, inner)
+/// The value of a quoted scalar whose text after the opening quote `q` is `body` (lines
+/// joined with `\n`), or `None` when `body` does not close it yet.
+fn quoted(body: &str, q: char) -> Result<Option<String>, &'static str> {
+    // Each raw line's text, to be folded once the scalar is known to close.
+    let mut lines: Vec<String> = vec![String::new()];
+    // Whether the previous line ended in an escaped line break, which joins without a space.
+    let mut joins: Vec<bool> = vec![];
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        let cur = lines.last_mut().expect("one line at least");
+        match c {
+            '\n' => {
+                joins.push(false);
+                lines.push(String::new());
+            }
+            c if c == q => {
+                if q == '\'' && chars.peek() == Some(&'\'') {
+                    chars.next();
+                    cur.push('\'');
+                    continue;
+                }
+                let mut out = String::new();
+                let mut blanks = 0;
+                for (i, line) in lines.iter().enumerate() {
+                    let first = i == 0;
+                    let last = i + 1 == lines.len();
+                    let mut text = line.as_str();
+                    if !first {
+                        text = text.trim_start_matches([' ', '\t']);
+                    }
+                    if !last {
+                        text = text.trim_end_matches([' ', '\t']);
+                    }
+                    if first {
+                        out.push_str(text);
+                        continue;
+                    }
+                    if text.is_empty() && !last {
+                        blanks += 1;
+                        continue;
+                    }
+                    if joins[i - 1 - blanks] {
+                        // An escaped line break joins the lines as they are.
+                    } else if blanks == 0 {
+                        out.push(' ');
+                    } else {
+                        out.push_str(&"\n".repeat(blanks));
+                    }
+                    blanks = 0;
+                    out.push_str(text);
+                }
+                return Ok(Some(out));
+            }
+            '\\' if q == '"' => {
+                let escaped = match chars.next() {
+                    Some('\n') => {
+                        joins.push(true);
+                        lines.push(String::new());
+                        continue;
+                    }
+                    Some('n') => '\n',
+                    Some('t') | Some('\t') => '\t',
+                    Some('r') => '\r',
+                    Some('e') => '\u{1b}',
+                    Some('0') => '\0',
+                    Some('a') => '\u{7}',
+                    Some('b') => '\u{8}',
+                    Some('v') => '\u{b}',
+                    Some('f') => '\u{c}',
+                    Some(' ') => ' ',
+                    Some('"') => '"',
+                    Some('/') => '/',
+                    Some('\\') => '\\',
+                    Some('N') => '\u{85}',
+                    Some('_') => '\u{a0}',
+                    Some('L') => '\u{2028}',
+                    Some('P') => '\u{2029}',
+                    Some(k @ ('x' | 'u' | 'U')) => {
+                        let n = match k {
+                            'x' => 2,
+                            'u' => 4,
+                            _ => 8,
+                        };
+                        let hex: String = (0..n).filter_map(|_| chars.next()).collect();
+                        u32::from_str_radix(&hex, 16)
+                            .ok()
+                            .and_then(char::from_u32)
+                            .ok_or("bad escape in a quoted scalar")?
+                    }
+                    _ => return Err("unsupported escape in a quoted scalar"),
+                };
+                cur.push(escaped);
+            }
+            c => cur.push(c),
         }
-        Some(next)
-            if next.indent == indent && (next.text.starts_with("- ") || next.text == "-") =>
-        {
-            block(lines, at, indent)
-        }
-        _ => Ok(Yaml::Null),
     }
+    Ok(None)
 }
 
 /// `key: rest` with a plain or quoted key; `rest` is empty when the value is a block.
@@ -231,47 +471,7 @@ fn key_of(text: &str) -> Option<(String, &str)> {
     Some((key.to_string(), text[colon + 1..].trim()))
 }
 
-fn scalar(text: &str, line: usize) -> Result<Yaml, YamlError> {
-    let err = |message: &str| YamlError {
-        line,
-        message: message.into(),
-    };
-    if let Some(body) = text.strip_prefix('\'') {
-        let mut out = String::new();
-        let mut chars = body.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\'' {
-                if chars.peek() == Some(&'\'') {
-                    chars.next();
-                    out.push('\'');
-                } else {
-                    return Ok(Yaml::Str(out));
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        return Err(err("unterminated quoted scalar"));
-    }
-    if let Some(body) = text.strip_prefix('"') {
-        let mut out = String::new();
-        let mut chars = body.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => return Ok(Yaml::Str(out)),
-                '\\' => match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('/') => out.push('/'),
-                    _ => return Err(err("unsupported escape in a quoted scalar")),
-                },
-                c => out.push(c),
-            }
-        }
-        return Err(err("unterminated quoted scalar"));
-    }
+fn plain(text: &str) -> Result<Yaml, &'static str> {
     let plain = match text.find(" #") {
         Some(i) => text[..i].trim_end(),
         None => text,
@@ -281,7 +481,7 @@ fn scalar(text: &str, line: usize) -> Result<Yaml, YamlError> {
         "[]" => Ok(Yaml::Seq(vec![])),
         "{}" => Ok(Yaml::Map(vec![])),
         _ if plain.starts_with(['[', '{', '&', '*', '|', '>', '!']) => {
-            Err(err("scarp does not read this YAML syntax"))
+            Err("scarp does not read this YAML syntax")
         }
         _ => Ok(Yaml::Str(plain.to_string())),
     }

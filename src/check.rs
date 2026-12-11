@@ -517,7 +517,16 @@ pub fn run(options: &Options) -> Result<i32, String> {
             .filter(|c| saved.contains(&c.path))
             .map(|c| (c.path.clone(), c.diagnostics.clone()))
             .collect();
-        std::fs::write(path, crate::expectations::to_yaml(&files)).map_err(|e| e.to_string())?;
+        // `save_expectations` starts from the file when there is one: the entries of files
+        // this run did not check stay.
+        let yaml = if path.is_file() {
+            let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            crate::expectations::merge(&existing, &files)
+                .map_err(|e| format!("cannot read {}: {e}", display(path)))?
+        } else {
+            crate::expectations::to_yaml(&files)
+        };
+        std::fs::write(path, yaml).map_err(|e| e.to_string())?;
         timing("saved", started);
         if !options.json {
             println!("Saved expectations in {}...", display(path));

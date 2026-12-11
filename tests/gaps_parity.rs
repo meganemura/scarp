@@ -99,6 +99,85 @@ fn resolve_type_names_directive_tree() {
     }
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Runs `command check` in `dir` with `args`, saving into `file`.
+fn save(command: &[&str], dir: &Path, file: &Path, args: &[&str]) {
+    let out = Command::new(command[0])
+        .args(&command[1..])
+        .arg("check")
+        .args(args)
+        .arg(format!("--save-expectations={}", file.display()))
+        .env("BUNDLE_GEMFILE", concat!(env!("CARGO_MANIFEST_DIR"), "/Gemfile"))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        file.is_file(),
+        "{command:?} saved nothing: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `--save-expectations` into a file that exists keeps the entries of files the run did not
+/// check, replaces those it checked, and drops those it checked and found nothing in. The
+/// file both tools start from is one Steep saved on an earlier state of the project, at the
+/// hint level, so it holds what Psych writes: block scalars, quoted messages, `lib-x/` before
+/// `lib/`'s files as `Pathname`s sort.
+#[test]
+fn save_expectations_merges_into_an_existing_file() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("scarp-save-expectations-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    copy_dir(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/save_expectations")),
+        &dir,
+    );
+    let steep = ["bundle", "exec", "steep"];
+    let scarp = [env!("CARGO_BIN_EXE_scarp")];
+    let seed = dir.join("seed.yml");
+    save(&steep, &dir, &seed, &["--severity-level=hint"]);
+    let seed_text = std::fs::read_to_string(&seed).unwrap();
+    assert!(seed_text.contains("lib/gone.rb") && seed_text.contains("|"), "{seed_text}");
+
+    std::fs::remove_file(dir.join("lib/gone.rb")).unwrap();
+    std::fs::write(dir.join("lib/fixed.rb"), "1 + 1\n").unwrap();
+    std::fs::write(dir.join("lib/changed.rb"), "\"a\".bar\n:c.baz\n").unwrap();
+    for args in [&[][..], &["--severity-level=hint"][..]] {
+        let ours = dir.join("scarp.yml");
+        let theirs = dir.join("steep.yml");
+        std::fs::copy(&seed, &ours).unwrap();
+        std::fs::copy(&seed, &theirs).unwrap();
+        save(&steep, &dir, &theirs, args);
+        save(&scarp, &dir, &ours, args);
+        let (theirs, ours) = (
+            std::fs::read_to_string(&theirs).unwrap(),
+            std::fs::read_to_string(&ours).unwrap(),
+        );
+        assert!(theirs.contains("lib/gone.rb") && !theirs.contains("lib/fixed.rb"));
+        assert_eq!(ours, theirs, "{args:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// A library that does not parse, or whose classes' ancestors fail, makes each Ruby file of
 /// the target report `Ruby::LibraryRBSError` where Steep's signature status says so, and
 /// leaves the target on the core alone where the project's signature files load after it.
