@@ -1,0 +1,3 @@
+class Shop::Base
+  def open: () -> void
+end

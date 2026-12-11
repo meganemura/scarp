@@ -1,0 +1,3 @@
+class Shop::Orders::Item < Shop::Base
+  LIMIT: 10
+end

@@ -1,0 +1,3 @@
+class Shop::Cart < Shop::Base
+  def add: (Integer) -> void
+end

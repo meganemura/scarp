@@ -414,28 +414,33 @@ pub fn library_sources() -> Result<LibrarySources, String> {
         Some(_) => None,
         None => Some(
             std::process::Command::new("ruby")
-                .args(["-e", "print Gem.path.join(%q(\n))"])
+                .args([
+                    "-e",
+                    "print [RbConfig::CONFIG[%q(ruby_version)], *Gem.path].join(%q(\n))",
+                ])
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .map_err(cannot)?,
         ),
     };
     let rbs_dir = rbs_dir()?;
-    let paths: Vec<PathBuf> = match (given, gem_path_ruby) {
-        (Some(p), _) => std::env::split_paths(&p).collect(),
+    // A given `Gem.path` stands for the one `bundle exec` shows, so the bundle's own path is
+    // not added to it; the one Ruby prints without Bundler lacks that path.
+    let (paths, ruby_version): (Vec<PathBuf>, Option<String>) = match (given, gem_path_ruby) {
+        (Some(p), _) => (std::env::split_paths(&p).collect(), None),
         (None, Some(ruby)) => {
             let out = ruby.wait_with_output().map_err(cannot)?;
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .map(PathBuf::from)
-                .collect()
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mut lines = text.lines();
+            let version = lines.next().map(str::to_string);
+            (lines.map(PathBuf::from).collect(), version)
         }
         (None, None) => unreachable!("started above"),
     };
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     Ok(LibrarySources {
         rbs_dir,
-        gems: Gems::discover(paths, &cwd),
+        gems: Gems::discover(paths, &cwd, ruby_version.as_deref()),
     })
 }
 

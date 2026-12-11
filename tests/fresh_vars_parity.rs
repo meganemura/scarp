@@ -4,7 +4,7 @@
 //! workers and on where the project is. This runs both tools on `test/fixtures/fresh_vars/`,
 //! copied to a new directory, with several `--jobs` counts and with none, and compares the
 //! saved expectations byte for byte. It runs Steep, so it skips where `bundle exec steep` is not
-//! available.
+//! available. It also holds the split of signature files among the workers.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -94,4 +94,45 @@ fn fresh_variables_are_numbered_per_steep_worker() {
     for (jobs, text) in &steep_by_jobs[1..3] {
         assert_ne!(text, one, "--jobs={jobs:?} numbers as one worker does");
     }
+}
+
+/// Each worker loads every target, and the signature files are split among the workers: a
+/// file's diagnostics come from the worker it was given to, whatever the others found. On
+/// `test/fixtures/split_signatures/`, whose files each name a namespace no file declares,
+/// every `--jobs` count must report every file.
+#[test]
+fn signature_diagnostics_come_from_the_worker_given_the_file() {
+    let steep_available = Command::new("bundle")
+        .args(["exec", "steep", "version"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !steep_available {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("scarp-split-signatures-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    copy_dir(
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test/fixtures/split_signatures"
+        )),
+        &dir,
+    );
+    let scarp = env!("CARGO_BIN_EXE_scarp");
+    for jobs in [Some(1), Some(2), Some(3), Some(4), None] {
+        let steep = expectations(&["bundle", "exec", "steep"], &dir, jobs, "steep");
+        let ours = expectations(&[scarp], &dir, jobs, "scarp");
+        assert_eq!(
+            steep.matches("RBS::UnknownTypeName").count(),
+            8,
+            "Steep with --jobs={jobs:?}"
+        );
+        assert_eq!(steep, ours, "--jobs={jobs:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
