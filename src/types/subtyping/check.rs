@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use super::cache::{Cache, CacheKey, ContextId, NO_CONTEXT, context_id};
 use super::constraints::Constraints;
 use super::relation::{IntoOperand, Operand, Relation};
-use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res};
+use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res, settled};
 use super::variable_variance::VariableVariance;
 use crate::rbs::ast::{Type as RbsType, Variance};
 use crate::types::builtin;
@@ -314,7 +314,8 @@ impl<'h> Check<'h> {
             .expect("assumptions are set by with_context")
             .insert(relation.clone());
         let result = self.check_type0(&relation);
-        self.cache.insert(key, result.clone());
+        let kept = if result.success() { settled(&result) } else { result.clone() };
+        self.cache.insert(key, kept);
         if let Some(a) = self.assumptions.as_mut() {
             a.remove(&relation);
         }

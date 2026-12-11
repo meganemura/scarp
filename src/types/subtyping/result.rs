@@ -305,3 +305,43 @@ impl fmt::Display for CheckResult {
         write!(f, "{}({})", self.class_name(), self.relation())
     }
 }
+
+/// A successful result with only what can still be read of it: its own kind and relation,
+/// which a dump prints, and enough below it to answer `success` and `failure` the same.
+/// `failure_path` stops at a success, so nothing reads deeper; a cache that keeps a
+/// success keeps this, rather than every node checked under it.
+pub fn settled(r: &Res) -> Res {
+    match &**r {
+        CheckResult::Expand { relation, child } => {
+            let c = settled(child);
+            if Rc::ptr_eq(&c, child) {
+                return r.clone();
+            }
+            Rc::new(CheckResult::Expand {
+                relation: relation.clone(),
+                child: c,
+            })
+        }
+        CheckResult::All { relation, branches } if !branches.is_empty() => {
+            Rc::new(CheckResult::All {
+                relation: relation.clone(),
+                branches: Vec::new(),
+            })
+        }
+        CheckResult::Any { relation, branches } => {
+            let first = branches
+                .iter()
+                .find(|b| b.success())
+                .expect("a successful `Any` has a successful branch");
+            let b = settled(first);
+            if branches.len() == 1 && Rc::ptr_eq(&b, first) {
+                return r.clone();
+            }
+            Rc::new(CheckResult::Any {
+                relation: relation.clone(),
+                branches: vec![b],
+            })
+        }
+        _ => r.clone(),
+    }
+}
