@@ -328,6 +328,7 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
         severity,
         message: d.full_message(),
         code: d.diagnostic_code(),
+        call: d.call.clone(),
     })
 }
 

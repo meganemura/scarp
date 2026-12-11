@@ -1,0 +1,17 @@
+class Model
+  def self.has_many: (Symbol name, ?^() -> untyped scope, ?class_name: String, ?dependent: Symbol) -> void
+  def self.scope: (Symbol name, ^() -> untyped body) -> void
+  def self.where: (**untyped) -> Array[Model]
+
+  def save: (validate: bool) -> bool
+  def update: (Hash[Symbol, untyped] attributes, ?touch: bool) -> bool
+  def name: () -> String
+end
+
+class Post < Model
+  def touch_all: (Array[Integer] items, String? title) -> void
+end
+
+class User < Model
+  def greet: (String) -> String
+end

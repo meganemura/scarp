@@ -1140,6 +1140,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     block.self_type.clone(),
                 );
                 let mut block_constr = block_constr.with_child_typing();
+                block_constr.set_cursor_body_context(node);
 
                 for (param, ty) in &pairs {
                     match param {

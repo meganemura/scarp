@@ -31,7 +31,10 @@ Known gaps: RBS inline declarations in Ruby files, the `resolve-type-names: fals
 scarp check                       # like `steep check`
 scarp check --save-expectations   # like `steep check --save-expectations`
 scarp check --jobs=2              # number fresh type variables as Steep does with 2 workers
+scarp check --format=json         # the diagnostics, with the call each sits on, as JSON
 ```
+
+`--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 
 scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
 

@@ -249,6 +249,11 @@ pub struct RubyDiagnostic {
     pub node_type: Option<&'static str>,
     /// The reported range; `None` where Steep's is `nil`.
     pub location: Option<Range>,
+    /// The address of the node the diagnostic is on, as `Source` keys annotations: what
+    /// `--format=json` looks the node up by, while the tree is alive, to read its call.
+    pub node_id: Option<usize>,
+    /// What `--format=json` reports of the call the node makes (`json_output::attach_calls`).
+    pub call: Option<Box<crate::json_output::CallInfo>>,
 }
 
 fn send_of(node: &Node) -> Option<&Node> {
@@ -438,6 +443,8 @@ impl RubyDiagnostic {
         RubyDiagnostic {
             location: kind.location(node),
             node_type: Some(node.ty),
+            node_id: Some(node as *const Node as usize),
+            call: None,
             kind,
         }
     }
@@ -447,6 +454,8 @@ impl RubyDiagnostic {
         RubyDiagnostic {
             kind,
             node_type: node.map(|n| n.ty),
+            node_id: node.map(|n| n as *const Node as usize),
+            call: None,
             location,
         }
     }

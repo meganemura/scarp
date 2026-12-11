@@ -7,6 +7,7 @@ pub mod diagnostic;
 pub mod expectations;
 pub mod interface;
 pub mod jobs_option;
+pub mod json_output;
 pub mod method_name;
 pub mod project;
 pub mod rbs;
