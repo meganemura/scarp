@@ -41,7 +41,7 @@ impl SelfTypeMethods {
         self.sources
             .iter()
             .rev()
-            .find_map(|(d, s)| d.methods.get(&name.to_string()).map(|m| m.sub(s)))
+            .find_map(|(d, s)| d.methods.get_by(name).map(|m| m.sub(s)))
     }
 }
 
@@ -634,14 +634,14 @@ impl<'e> DefinitionBuilder<'e> {
         if entry.is_class {
             let new_method = definition
                 .methods
-                .get(&"new".to_string())
+                .get_by("new")
                 .cloned()
                 .ok_or_else(|| runtime("undefined method `defs' for nil"))?;
             let class_name = TypeName::root("Class");
             if new_method.defs.iter().all(|d| d.defined_in == class_name) {
                 // `new` is still `Class#new`, untyped: derive a typed one
                 // from `initialize`.
-                let mut alias_methods: Vec<String> = Vec::new();
+                let mut alias_methods: Vec<Rc<str>> = Vec::new();
                 for (name, method) in definition.methods.iter() {
                     let mut m = Some(method.clone());
                     while let Some(x) = m {
@@ -653,7 +653,7 @@ impl<'e> DefinitionBuilder<'e> {
                     }
                 }
                 let instance = self.build_instance(&type_name)?;
-                if let Some(initialize) = instance.methods.get(&"initialize".to_string()) {
+                if let Some(initialize) = instance.methods.get_by("initialize") {
                     let class_params = entry.type_params()?.to_vec();
                     let instance_type = types::class_instance(
                         type_name.clone(),
@@ -689,7 +689,7 @@ impl<'e> DefinitionBuilder<'e> {
                     });
                     definition
                         .methods
-                        .insert("new".to_string(), typed_new.clone());
+                        .insert(Rc::from("new"), typed_new.clone());
                     for alias_name in alias_methods {
                         let m = definition.methods.get(&alias_name).unwrap().clone();
                         definition.methods.insert(
@@ -877,7 +877,7 @@ impl<'e> DefinitionBuilder<'e> {
         defined_in: &TypeName,
         implemented_in: Option<&TypeName>,
     ) -> Result<(), Box<RbsError>> {
-        let key = method.name.clone();
+        let key: Rc<str> = Rc::from(method.name.as_str());
         let existing = methods
             .get(&key)
             .or_else(|| definition.methods.get(&key))
@@ -902,8 +902,8 @@ impl<'e> DefinitionBuilder<'e> {
                     unreachable!()
                 };
                 let original = methods
-                    .get(old_name)
-                    .or_else(|| definition.methods.get(old_name))
+                    .get_by(old_name.as_str())
+                    .or_else(|| definition.methods.get_by(old_name.as_str()))
                     .cloned()
                     .or_else(|| self_type_methods.and_then(|s| s.get(old_name)));
                 let Some(original) = original else {
@@ -942,7 +942,7 @@ impl<'e> DefinitionBuilder<'e> {
                     members.extend(dup.members().iter().map(|m| m.location()));
                     return Err(RbsError::DuplicatedMethodDefinition {
                         self_type: definition.self_type.clone(),
-                        method_name: key,
+                        method_name: key.to_string(),
                         members,
                     }
                     .into());
@@ -994,7 +994,7 @@ impl<'e> DefinitionBuilder<'e> {
                     members.push(member.location());
                     return Err(RbsError::DuplicatedMethodDefinition {
                         self_type: definition.self_type.clone(),
-                        method_name: key,
+                        method_name: key.to_string(),
                         members,
                     }
                     .into());
@@ -1044,7 +1044,7 @@ impl<'e> DefinitionBuilder<'e> {
                 } else {
                     return Err(RbsError::InvalidOverloadMethod {
                         type_name: definition.type_name.clone(),
-                        method_name: key,
+                        method_name: key.to_string(),
                         kind: ErrMethodKind::Instance,
                         members: method.overloads.iter().map(|(m, _)| m.location()).collect(),
                     }
@@ -1337,9 +1337,9 @@ impl<'e> DefinitionBuilder<'e> {
 }
 
 /// `Hash#merge!`: a key already there keeps its place and takes the new value.
-fn merge<V: Clone>(
-    into: &mut super::env::OrderedMap<String, V>,
-    from: &super::env::OrderedMap<String, V>,
+fn merge<K: Clone + std::hash::Hash + Eq, V: Clone>(
+    into: &mut super::env::OrderedMap<K, V>,
+    from: &super::env::OrderedMap<K, V>,
 ) {
     for (k, v) in from.iter() {
         into.insert(k.clone(), v.clone());

@@ -314,7 +314,9 @@ pub enum DefinitionKind {
     Interface,
 }
 
-pub type Methods = OrderedMap<String, Rc<Method>>;
+/// Keyed by shared names: a class's definition copies every method of its ancestors, and a
+/// shared name copies without an allocation.
+pub type Methods = OrderedMap<Rc<str>, Rc<Method>>;
 pub type Variables = OrderedMap<String, Rc<Variable>>;
 
 /// `RBS::Definition`: the methods and variables of one class, module, or
@@ -380,7 +382,10 @@ impl Definition {
     }
 }
 
-pub fn map_values<V>(m: &OrderedMap<String, V>, f: impl Fn(&V) -> V) -> OrderedMap<String, V> {
+pub fn map_values<K: Clone + std::hash::Hash + Eq, V>(
+    m: &OrderedMap<K, V>,
+    f: impl Fn(&V) -> V,
+) -> OrderedMap<K, V> {
     let mut out = OrderedMap::default();
     for (k, v) in m.iter() {
         out.insert(k.clone(), f(v));

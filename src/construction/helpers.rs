@@ -589,20 +589,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         if let Some(def) = &mc.instance_definition {
             for (name, method) in def.methods.iter() {
                 if method.implemented_in() == Some(&def.type_name)
-                    && !expected_instance.contains(name)
+                    && !expected_instance.iter().any(|e| **e == **name)
                 {
-                    expected_instance.push(name.clone());
+                    expected_instance.push(name.to_string());
                 }
             }
         }
         let mut expected_module: Vec<String> = Vec::new();
         if let Some(def) = &mc.module_definition {
             for (name, method) in def.methods.iter() {
-                if name != "new"
+                if &**name != "new"
                     && method.implemented_in() == Some(&def.type_name)
-                    && !expected_module.contains(name)
+                    && !expected_module.iter().any(|e| **e == **name)
                 {
-                    expected_module.push(name.clone());
+                    expected_module.push(name.to_string());
                 }
             }
         }

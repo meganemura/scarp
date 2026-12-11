@@ -406,7 +406,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         definition: Option<&Rc<Definition>>,
         method_name: &str,
     ) -> Option<MethodType> {
-        let method = definition?.methods.get(&method_name.to_string())?;
+        let method = definition?.methods.get_by(method_name.to_string().as_str())?;
         let mut types = method.method_types().map(|t| self.factory().method_type(t));
         let first = types.next()?;
         Some(types.fold(first, |a, b| a.unify_overload(&b)))
@@ -460,7 +460,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
         let this_method = definition
             .as_ref()
-            .and_then(|d| d.methods.get(&method_name.to_string()).cloned());
+            .and_then(|d| d.methods.get_by(method_name.to_string().as_str()).cloned());
         let super_method = this_method.as_ref().and_then(|m| {
             if self.module_context().class_name == *m.defined_in() {
                 m.super_method.clone()
