@@ -39,15 +39,11 @@ pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for target in &project.targets {
-        for p in target.signature_pattern().paths(&project.base_dir) {
-            let p = p.to_string_lossy().into_owned();
-            if !seen.insert(p.clone()) {
+        for (p, signature) in target.paths_in_target(&project.base_dir) {
+            if !signature || !seen.insert(p.clone()) {
                 continue;
             }
-            let owner = project
-                .targets
-                .iter()
-                .position(|t| t.signature_pattern().matches(&p));
+            let owner = project.targets.iter().position(|t| t.owns_signature(&p));
             if let Some(owner) = owner {
                 out.push((p, owner));
             }

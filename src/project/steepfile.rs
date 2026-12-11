@@ -67,6 +67,19 @@ impl LibraryDsl {
     }
 }
 
+/// `Project::Group`: patterns of a target whose Ruby files have a diagnostics configuration
+/// of their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    pub sources: Vec<String>,
+    pub ignored_sources: Vec<String>,
+    pub signatures: Vec<String>,
+    pub ignored_signatures: Vec<String>,
+    /// The group's configuration, or the target's when the group set none.
+    pub ruby_config: RubyConfig,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub name: String,
@@ -80,6 +93,7 @@ pub struct Target {
     pub unreferenced: bool,
     pub implicitly_returns_nil: bool,
     pub ruby_config: RubyConfig,
+    pub groups: Vec<Group>,
 }
 
 impl Target {
@@ -94,6 +108,7 @@ impl Target {
             unreferenced: false,
             implicitly_returns_nil: false,
             ruby_config: RubyConfig::default_preset(),
+            groups: Vec::new(),
         }
     }
 }
@@ -178,6 +193,10 @@ struct Eval<'a> {
     targets: Vec<Target>,
     /// The target whose block is running.
     current: Option<Target>,
+    /// The group whose block is running, with the configuration it set so far.
+    current_group: Option<(Group, Option<RubyConfig>)>,
+    /// The groups of the current target, each with the configuration it set.
+    groups: Vec<(Group, Option<RubyConfig>)>,
     /// The name of the block parameter that holds the diagnostics hash, inside
     /// `configure_code_diagnostics do |hash| ... end`.
     config_param: Option<String>,
@@ -473,6 +492,10 @@ impl<'a> Eval<'a> {
                     self.statements(b.body())?;
                 }
                 let mut target = self.current.take().unwrap();
+                for (mut group, config) in std::mem::take(&mut self.groups) {
+                    group.ruby_config = config.unwrap_or_else(|| target.ruby_config.clone());
+                    target.groups.push(group);
+                }
                 let library = std::mem::take(&mut self.current_library);
                 if library.configured {
                     target.options = Some(library.options(&self.base_dir));
@@ -533,7 +556,31 @@ impl<'a> Eval<'a> {
                 library.collection_config_path = Some(None);
                 Ok(Value::Nil)
             }
-            (None, "group") => self.err(node, "scarp does not read `group` in a Steepfile yet"),
+            (None, "group") => {
+                let (args, _) = self.args(call)?;
+                let gname = match args.first() {
+                    Some(Value::Sym(s)) | Some(Value::Str(s)) => s.clone(),
+                    _ => return self.err(node, "group needs a name"),
+                };
+                if self.current.is_none() || self.current_group.is_some() {
+                    return self.err(node, "`group` outside a target");
+                }
+                let group = Group {
+                    name: gname,
+                    sources: Vec::new(),
+                    ignored_sources: Vec::new(),
+                    signatures: Vec::new(),
+                    ignored_signatures: Vec::new(),
+                    ruby_config: RubyConfig::empty(),
+                };
+                self.current_group = Some((group, None));
+                if let Some(b) = block {
+                    self.statements(b.body())?;
+                }
+                let group = self.current_group.take().unwrap();
+                self.groups.push(group);
+                Ok(Value::Nil)
+            }
             (None, method @ ("check" | "ignore" | "signature" | "ignore_signature")) => {
                 let (args, keywords) = self.args(call)?;
                 if keywords
@@ -543,14 +590,26 @@ impl<'a> Eval<'a> {
                     return self.err(node, "scarp does not read inline RBS yet");
                 }
                 let values = self.strings(node, args)?;
-                let Some(t) = self.current.as_mut() else {
-                    return self.err(node, format!("`{method}` outside a target"));
+                let lists = match (self.current_group.as_mut(), self.current.as_mut()) {
+                    (Some((g, _)), _) => (
+                        &mut g.sources,
+                        &mut g.ignored_sources,
+                        &mut g.signatures,
+                        &mut g.ignored_signatures,
+                    ),
+                    (None, Some(t)) => (
+                        &mut t.sources,
+                        &mut t.ignored_sources,
+                        &mut t.signatures,
+                        &mut t.ignored_signatures,
+                    ),
+                    (None, None) => return self.err(node, format!("`{method}` outside a target")),
                 };
                 let list = match method {
-                    "check" => &mut t.sources,
-                    "ignore" => &mut t.ignored_sources,
-                    "signature" => &mut t.signatures,
-                    _ => &mut t.ignored_signatures,
+                    "check" => lists.0,
+                    "ignore" => lists.1,
+                    "signature" => lists.2,
+                    _ => lists.3,
                 };
                 list.extend(values);
                 Ok(Value::Nil)
@@ -573,6 +632,41 @@ impl<'a> Eval<'a> {
                 }
                 Ok(Value::Nil)
             }
+            (None, "configure_code_diagnostics") if self.current_group.is_some() => {
+                // `GroupDSL#configure_code_diagnostics`: with a block, the group's hash (the
+                // given one or a copy of the target's when it has none yet) is yielded; without
+                // one, the given hash, or none, becomes the group's.
+                let (args, _) = self.args(call)?;
+                let given = match args.into_iter().next() {
+                    None => None,
+                    Some(Value::Config(preset)) => Some(preset),
+                    Some(Value::Array(edits)) => {
+                        let mut config = RubyConfig::empty();
+                        self.apply_config_edits(node, &mut config, edits)?;
+                        Some(config)
+                    }
+                    Some(_) => return self.err(node, "unsupported diagnostics configuration"),
+                };
+                let Some(b) = block else {
+                    self.current_group.as_mut().unwrap().1 = given;
+                    return Ok(Value::Nil);
+                };
+                let existing = self.current_group.as_ref().unwrap().1.clone();
+                let mut config = match existing {
+                    Some(mut config) => {
+                        if let Some(given) = given {
+                            config.merge(&given);
+                        }
+                        config
+                    }
+                    None => {
+                        given.unwrap_or_else(|| self.current.as_ref().unwrap().ruby_config.clone())
+                    }
+                };
+                config = self.yield_config(&b, config, node)?;
+                self.current_group.as_mut().unwrap().1 = Some(config);
+                Ok(Value::Nil)
+            }
             (None, "configure_code_diagnostics") => {
                 let (args, _) = self.args(call)?;
                 let Some(mut config) = self.current.as_ref().map(|t| t.ruby_config.clone()) else {
@@ -581,25 +675,14 @@ impl<'a> Eval<'a> {
                 match args.into_iter().next() {
                     None => {}
                     // A preset replaces every entry: `merge!` of a complete hash.
-                    Some(Value::Config(preset)) => config = preset,
+                    Some(Value::Config(preset)) => config.merge(&preset),
                     Some(Value::Array(edits)) => {
                         self.apply_config_edits(node, &mut config, edits)?
                     }
                     Some(_) => return self.err(node, "unsupported diagnostics configuration"),
                 }
                 if let Some(b) = block {
-                    let param = self.block_param(&b)?;
-                    let saved = self.locals.insert(param.clone(), Value::Config(config));
-                    let saved_param = self.config_param.replace(param.clone());
-                    self.statements(b.body())?;
-                    self.config_param = saved_param;
-                    config = match self.locals.remove(&param) {
-                        Some(Value::Config(c)) => c,
-                        _ => return self.err(node, "the diagnostics hash was replaced"),
-                    };
-                    if let Some(v) = saved {
-                        self.locals.insert(param, v);
-                    }
+                    config = self.yield_config(&b, config, node)?;
                 }
                 self.current.as_mut().unwrap().ruby_config = config;
                 Ok(Value::Nil)
@@ -861,6 +944,29 @@ impl<'a> Eval<'a> {
         }
     }
 
+    /// Runs a `configure_code_diagnostics` block with `config` as its parameter, and gives
+    /// the hash back with the block's edits.
+    fn yield_config(
+        &mut self,
+        b: &ruby_prism::BlockNode<'_>,
+        config: RubyConfig,
+        node: &Node<'_>,
+    ) -> R<RubyConfig> {
+        let param = self.block_param(b)?;
+        let saved = self.locals.insert(param.clone(), Value::Config(config));
+        let saved_param = self.config_param.replace(param.clone());
+        self.statements(b.body())?;
+        self.config_param = saved_param;
+        let config = match self.locals.remove(&param) {
+            Some(Value::Config(c)) => c,
+            _ => return self.err(node, "the diagnostics hash was replaced"),
+        };
+        if let Some(v) = saved {
+            self.locals.insert(param, v);
+        }
+        Ok(config)
+    }
+
     fn block_param(&self, block: &ruby_prism::BlockNode<'_>) -> R<String> {
         let as_node = block.as_node();
         let param = block
@@ -929,6 +1035,8 @@ pub fn parse(src: &[u8], base_dir: PathBuf) -> Result<Steepfile, SteepfileError>
         locals: HashMap::new(),
         targets: Vec::new(),
         current: None,
+        current_group: None,
+        groups: Vec::new(),
         config_param: None,
         global_library: LibraryDsl::default(),
         current_library: LibraryDsl::default(),
@@ -1050,5 +1158,32 @@ end
         assert_eq!(t.sources, vec!["main", "no-steep"]);
         assert_eq!(t.signatures, vec!["../rbs"]);
         assert_eq!(t.options, None);
+    }
+
+    #[test]
+    fn reads_groups_of_a_target() {
+        let src = br#"
+target :app do
+  check "lib"
+  group :core do
+    check "lib/core"
+    ignore "lib/core/gen"
+    signature "sig/core"
+  end
+end
+"#;
+        let sf = parse(src, PathBuf::from(".")).unwrap();
+        let t = &sf.targets[0];
+        assert_eq!(t.groups.len(), 1);
+        let g = &t.groups[0];
+        assert_eq!(g.name, "core");
+        assert_eq!(g.sources, vec!["lib/core"]);
+        assert_eq!(g.ignored_sources, vec!["lib/core/gen"]);
+        assert_eq!(g.signatures, vec!["sig/core"]);
+        assert_eq!(t.sources, vec!["lib"]);
+        assert_eq!(g.ruby_config, t.ruby_config);
+        assert!(t.owns_source("lib/core/a.rb"));
+        assert!(t.owns_signature("sig/core/a.rbs"));
+        assert!(!t.owns_signature("sig/other.rbs"));
     }
 }

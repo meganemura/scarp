@@ -78,14 +78,32 @@ impl RubyConfig {
         RubyConfig::preset("default").expect("the default preset exists")
     }
 
-    /// Sets one diagnostic's severity; false when no Ruby diagnostic has that name.
+    /// A hash with no entry, which `merge!` and `[]=` fill: the configuration of a group
+    /// that names only some diagnostics.
+    pub fn empty() -> RubyConfig {
+        RubyConfig { levels: Vec::new() }
+    }
+
+    /// Sets one diagnostic's severity, adding its entry when the hash has none; false when
+    /// no Ruby diagnostic has that name.
     pub fn set(&mut self, name: &str, level: Option<Level>) -> bool {
-        match self.levels.iter_mut().find(|(n, _)| *n == name) {
-            Some(slot) => {
-                slot.1 = level;
+        if let Some(slot) = self.levels.iter_mut().find(|(n, _)| *n == name) {
+            slot.1 = level;
+            return true;
+        }
+        match presets::TABLE.iter().find(|(n, _)| *n == name) {
+            Some((n, _)) => {
+                self.levels.push((n, level));
                 true
             }
             None => false,
+        }
+    }
+
+    /// `Hash#merge!`: every entry of `other` replaces this one's.
+    pub fn merge(&mut self, other: &RubyConfig) {
+        for (name, level) in &other.levels {
+            self.set(name, *level);
         }
     }
 

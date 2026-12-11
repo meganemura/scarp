@@ -30,15 +30,30 @@ pub struct Checked {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Every file of every target, in Steep's order: each target's sources, then its signatures.
+/// Every file of every target, in Steep's order (`each_path_in_target`).
 pub fn files(project: &Steepfile) -> Vec<(usize, String, bool)> {
     let mut out: Vec<(usize, String, bool)> = Vec::new();
     for (i, target) in project.targets.iter().enumerate() {
-        for p in target.source_pattern().paths(&project.base_dir) {
-            out.push((i, p.to_string_lossy().into_owned(), false));
+        for (p, signature) in target.paths_in_target(&project.base_dir) {
+            out.push((i, p, signature));
         }
-        for p in target.signature_pattern().paths(&project.base_dir) {
-            out.push((i, p.to_string_lossy().into_owned(), true));
+    }
+    out
+}
+
+/// The files `save_expectations` writes: those of each target's own patterns
+/// (`print_typecheck_result`'s `all_files`). A group's files are checked and printed, but
+/// Steep leaves them out of the expectations unless the target's patterns take them too.
+pub fn expectation_files(project: &Steepfile) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    for target in &project.targets {
+        for p in target
+            .source_pattern()
+            .paths(&project.base_dir)
+            .into_iter()
+            .chain(target.signature_pattern().paths(&project.base_dir))
+        {
+            out.insert(p.to_string_lossy().into_owned());
         }
     }
     out
@@ -50,21 +65,14 @@ pub fn files(project: &Steepfile) -> Vec<(usize, String, bool)> {
 pub fn ruby_paths(project: &Steepfile) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     for target in &project.targets {
-        for p in target.source_pattern().paths(&project.base_dir) {
-            let p = p.to_string_lossy().into_owned();
-            if out.iter().any(|(q, _)| *q == p)
-                || project
-                    .targets
-                    .iter()
-                    .any(|t| t.signature_pattern().matches(&p))
+        for (p, signature) in target.paths_in_target(&project.base_dir) {
+            if signature
+                || out.iter().any(|(q, _)| *q == p)
+                || project.targets.iter().any(|t| t.owns_signature(&p))
             {
                 continue;
             }
-            if let Some(owner) = project
-                .targets
-                .iter()
-                .position(|t| t.source_pattern().matches(&p))
-            {
+            if let Some(owner) = project.targets.iter().position(|t| t.owns_source(&p)) {
                 out.push((p, owner));
             }
         }
@@ -113,7 +121,7 @@ pub fn check(
                     path,
                     &factory,
                     &mut *type_check,
-                    &target.ruby_config,
+                    target.ruby_config_for(path),
                 );
                 ruby_diagnostics.insert((*path).clone(), ds);
             }
@@ -218,8 +226,10 @@ pub fn run(options: &Options) -> Result<i32, String> {
             .retain(|d| type_check::keep_diagnostic(d, options.severity_level));
     }
     if let Some(path) = &options.save_expectations {
+        let saved = expectation_files(&project);
         let files: Vec<(String, Vec<Diagnostic>)> = checked
             .iter()
+            .filter(|c| saved.contains(&c.path))
             .map(|c| (c.path.clone(), c.diagnostics.clone()))
             .collect();
         std::fs::write(path, crate::expectations::to_yaml(&files)).map_err(|e| e.to_string())?;

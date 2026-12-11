@@ -50,6 +50,37 @@ const STEEPFILES: &[(&str, &str)] = &[
          \x20 configure_code_diagnostics(D::Ruby::UnknownConstant => :information)\n\
          end\n",
     ),
+    (
+        "grouped",
+        "D = Steep::Diagnostic\n\
+         target :app do\n\
+         \x20 configure_code_diagnostics(D::Ruby.lenient)\n\
+         \x20 group :inherits do\n\
+         \x20   check \"lib/a\"\n\
+         \x20 end\n\
+         \x20 group :copied do\n\
+         \x20   configure_code_diagnostics do |hash|\n\
+         \x20     hash[D::Ruby::NoMethod] = :hint\n\
+         \x20   end\n\
+         \x20 end\n\
+         \x20 group :partial do\n\
+         \x20   configure_code_diagnostics(D::Ruby::FallbackAny => :warning) do |hash|\n\
+         \x20     hash[D::Ruby::NoMethod] = nil\n\
+         \x20   end\n\
+         \x20 end\n\
+         \x20 group :replaced do\n\
+         \x20   configure_code_diagnostics(D::Ruby.strict)\n\
+         \x20   configure_code_diagnostics\n\
+         \x20 end\n\
+         \x20 group :merged do\n\
+         \x20   configure_code_diagnostics(D::Ruby.silent) {|h| }\n\
+         \x20   configure_code_diagnostics(D::Ruby::FallbackAny => :error) {|h| }\n\
+         \x20 end\n\
+         \x20 configure_code_diagnostics do |hash|\n\
+         \x20   hash[D::Ruby::UnknownConstant] = :error\n\
+         \x20 end\n\
+         end\n",
+    ),
 ];
 
 fn name(level: Level) -> &'static str {
@@ -71,9 +102,19 @@ fn ours(path: &str, file: &Path) -> String {
         ("error", Some(Level::Error)),
     ];
     let mut out = String::new();
+    let mut configs = Vec::new();
     for target in &project.targets {
+        configs.push((target.name.clone(), &target.ruby_config));
+        for group in &target.groups {
+            configs.push((
+                format!("{}.{}", target.name, group.name),
+                &group.ruby_config,
+            ));
+        }
+    }
+    for (label, config) in configs {
         for (diagnostic, _) in TABLE.iter() {
-            let severity = target.ruby_config.severity(diagnostic);
+            let severity = config.severity(diagnostic);
             let kept = match severity {
                 Some(severity) => {
                     let d = Diagnostic {
@@ -99,8 +140,7 @@ fn ours(path: &str, file: &Path) -> String {
                 None => "-".to_string(),
             };
             out.push_str(&format!(
-                "{path} {} {diagnostic} {} {kept}\n",
-                target.name,
+                "{path} {label} {diagnostic} {} {kept}\n",
                 severity.map_or("hidden", name)
             ));
         }
