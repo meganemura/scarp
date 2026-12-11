@@ -28,6 +28,22 @@ Rust で書いた Ruby の型検査器です。
 
 まだできないこと: Ruby ファイルの中の RBS インライン宣言と、UTF-8 と日本語のエンコーディング (Shift_JIS、Windows-31J、EUC-JP、eucJP-ms、CP51932) 以外のマルチバイトエンコーディングで書かれた非 ASCII のテキストを含む Ruby ソース。
 
+## インストール
+
+scarp は、macOS(arm64、x86_64)と Linux(x86_64、aarch64。glibc と musl)向けにビルド済みのバイナリを入れた gem です。
+
+```ruby
+# Gemfile
+gem "scarp", require: false, group: :development
+```
+
+`gem install scarp` でも入ります。
+scarp は、Steep 2.1.0 が使う rbs 4.2.0 gem の core と stdlib のシグネチャを読みます。
+そのため rbs 4.2.0 gem も入れておいてください(`gem install rbs -v 4.2.0`、または Gemfile に `gem "rbs", "4.2.0"`)。
+ほかのプラットフォームでも gem は入りますが、`scarp` はバイナリのあるプラットフォームを示して止まります。
+そのときは `cargo build --release` でビルドした scarp を `SCARP_EXECUTABLE` で指定します。
+gem の作りは [docs/gem.md](docs/gem.md) にあります。
+
 ## 使い方
 
 ```sh
@@ -44,14 +60,44 @@ scarp stats                       # `steep stats --format=csv` と同じ
 
 core と stdlib のシグネチャは、入っている rbs 4.2.0 gem から読みます(`SCARP_RBS_DIR` で場所を変えられます)。
 
+scarp は Ruby を動かさずに Steepfile を読みます。
+Steepfile でよく使う Ruby だけを読み、それ以外があればメッセージを出して止まります。
+読める範囲は [docs/steepfile.md](docs/steepfile.md) にあります。
+
+## Ruby API
+
+Ruby で書いた道具は、`Scarp.check` で検査を走らせ、`--format=json` の内容を Ruby の値(`Data`)で受け取れます。
+型は `sig/scarp.rbs` にあります。
+
+```ruby
+require "scarp"
+
+result = Scarp.check(dir: "path/to/project", calls: true)  # steepfile:、severity_level:、jobs: も渡せる
+result.success?                                            # 診断が残れば false
+result.diagnostics.each do |d|
+  puts "#{d.code} #{d.start.line}:#{d.start.column} #{d.header}"
+  puts "  on #{d.call.method_name} of #{d.call.receiver_type}" if d.call
+end
+result.files.select(&:calls).each do |file|      # 型付けのある Ruby ファイル
+  untyped = file.calls.select(&:untyped?)
+  puts "#{file.path}: #{untyped.size} untyped calls"
+end
+```
+
+検査が走れないとき(終了ステータス 2)、`Scarp.check` は scarp の出したメッセージを持つ `Scarp::CheckFailed` を投げます。
+バイナリを自分で動かす道具は、`Scarp.executable` でバイナリの場所を、`Scarp.command_env` で渡す環境変数を得られます。
+
 ## 開発
 
 ```sh
 bundle install                 # 手本の steep 2.1.0 と rbs 4.2.0
 test/support/fetch-corpora     # 比べるテストが読む Steep と Prism のソース
 cargo test --release
+script/test-ruby               # gem の Ruby API のテスト(素の `ruby` で動く)
+bundle exec steep check        # Ruby API を sig/scarp.rbs と照らす
 cargo build --release && bundle exec ruby test/compat/run.rb   # 上の smoke の数字
 bundle exec ruby test/compat/run.rb --real --severity-level hint   # Steep 本体のリポジトリ
 ```
 
 作りと、互換性の測り方は [docs/design.md](docs/design.md) にあります。
+gem のリリースの手順は [docs/releasing.md](docs/releasing.md) にあります。

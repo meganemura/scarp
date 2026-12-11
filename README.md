@@ -25,6 +25,20 @@ The layers under the checker are held to the reference on their own:
 
 Known gaps: RBS inline declarations in Ruby files, and Ruby source with non-ASCII text in a multibyte encoding other than UTF-8 and the Japanese ones (Shift_JIS, Windows-31J, EUC-JP, eucJP-ms, CP51932).
 
+## Install
+
+scarp is a gem with a prebuilt binary for macOS (arm64, x86_64) and Linux (x86_64, aarch64; glibc and musl):
+
+```ruby
+# Gemfile
+gem "scarp", require: false, group: :development
+```
+
+or `gem install scarp`.
+scarp reads the core and stdlib signatures of the rbs gem 4.2.0, the one Steep 2.1.0 uses, so that gem must be installed too (`gem install rbs -v 4.2.0`, or `gem "rbs", "4.2.0"` in the Gemfile).
+On another platform the gem installs, and `scarp` says which platforms have a binary; set `SCARP_EXECUTABLE` to a scarp built with `cargo build --release`.
+See [docs/gem.md](docs/gem.md) for how the gem is laid out.
+
 ## Usage
 
 ```sh
@@ -40,16 +54,42 @@ scarp stats                       # like `steep stats --format=csv`
 
 scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
 
+scarp reads a Steepfile without running Ruby, so it reads the Ruby that Steepfiles use and stops with a message on anything else: see [docs/steepfile.md](docs/steepfile.md).
+
+## Ruby API
+
+A tool written in Ruby runs a check with `Scarp.check` and gets the document of `--format=json` as Ruby values (`Data`), typed in `sig/scarp.rbs`:
+
+```ruby
+require "scarp"
+
+result = Scarp.check(dir: "path/to/project", calls: true)  # also steepfile:, severity_level:, jobs:
+result.success?                                            # false when a diagnostic is kept
+result.diagnostics.each do |d|
+  puts "#{d.code} #{d.start.line}:#{d.start.column} #{d.header}"
+  puts "  on #{d.call.method_name} of #{d.call.receiver_type}" if d.call
+end
+result.files.select(&:calls).each do |file|      # the Ruby files with a typing
+  untyped = file.calls.select(&:untyped?)
+  puts "#{file.path}: #{untyped.size} untyped calls"
+end
+```
+
+`Scarp.check` raises `Scarp::CheckFailed` when the check cannot run (exit status 2), with what scarp printed.
+`Scarp.executable` is the path of the binary, for a tool that runs it itself, and `Scarp.command_env` the environment to run it with.
+
 ## Development
 
 ```sh
 bundle install                 # steep 2.1.0 and rbs 4.2.0, the reference implementation
 test/support/fetch-corpora     # Steep and Prism sources the parity tests read
 cargo test --release
+script/test-ruby               # the gem's Ruby API, with plain `ruby`
+bundle exec steep check        # the Ruby API against sig/scarp.rbs
 cargo build --release && bundle exec ruby test/compat/run.rb   # the smoke numbers above
 bundle exec ruby test/compat/run.rb --real --severity-level hint   # Steep's own repository
 ```
 
-See [docs/design.md](docs/design.md) for how scarp is built and how compatibility is measured.
+See [docs/design.md](docs/design.md) for how scarp is built and how compatibility is measured, and [docs/releasing.md](docs/releasing.md) for how the gems are released.
 
 [日本語](README.ja.md)
