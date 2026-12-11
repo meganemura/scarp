@@ -6,6 +6,7 @@
 //! constant resolver also reads the ancestors a `DefinitionBuilder` builds.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
 
 use super::ast::{Decl, Type, TypeKind, TypeName};
@@ -232,7 +233,9 @@ pub enum ConstantEntryRef {
     Constant(TypeName),
 }
 
-type ConstantTable = HashMap<String, Constant>;
+/// Constants by name. A context's table copies those of its module's ancestors and of the
+/// top level, so its entries are shared rather than copied.
+pub type ConstantTable = HashMap<Rc<str>, Rc<Constant>>;
 
 /// `ConstantResolver::Table`.
 struct Table {
@@ -273,7 +276,7 @@ impl Table {
                     .ok_or_else(|| broken(&format!("{p} not found by {name}")))?,
                 None => &mut t.toplevel,
             };
-            table.insert(name.name.clone(), c.clone());
+            table.insert(name.name.as_str().into(), Rc::new(c.clone()));
             t.constants_table.insert(name.clone(), c);
         }
         for name in env.class_alias_decls.keys() {
@@ -292,7 +295,7 @@ impl Table {
                 }
                 None => &mut t.toplevel,
             };
-            table.insert(name.name.clone(), c);
+            table.insert(name.name.as_str().into(), Rc::new(c));
         }
         for (name, entry) in env.constant_decls.iter() {
             let ty = match entry.decl.as_ref() {
@@ -311,7 +314,7 @@ impl Table {
                     .ok_or_else(|| broken("parent of a constant"))?,
                 None => &mut t.toplevel,
             };
-            table.insert(name.name.clone(), c);
+            table.insert(name.name.as_str().into(), Rc::new(c));
         }
         Ok(t)
     }
@@ -355,7 +358,7 @@ impl<'b> ConstantResolver<'b> {
             .get(context)
             .and_then(Option::as_ref)
         {
-            Some(cs) => Ok(cs.get(name).cloned()),
+            Some(cs) => Ok(cs.get(name).map(|c| Constant::clone(c))),
             None => Err(RbsError::Runtime("Broken context is given".into()).into()),
         }
     }
@@ -389,7 +392,7 @@ impl<'b> ConstantResolver<'b> {
         }
         Ok(self.child_constants_cache.borrow()[&module_name]
             .get(name)
-            .cloned())
+            .map(|c| Constant::clone(c)))
     }
 
     pub fn children(&self, module_name: &TypeName) -> Result<ConstantTable, Box<RbsError>> {
@@ -536,10 +539,10 @@ impl<'b> ConstantResolver<'b> {
             None => {
                 let c = t
                     .toplevel
-                    .get(&typename.name)
+                    .get(typename.name.as_str())
                     .cloned()
                     .ok_or_else(|| RbsError::Runtime(format!("no constant {typename}")))?;
-                constants.insert(typename.name.clone(), c);
+                constants.insert(typename.name.as_str().into(), c);
             }
             Some(p) => {
                 let hash = t
@@ -547,12 +550,12 @@ impl<'b> ConstantResolver<'b> {
                     .get(&p)
                     .ok_or_else(|| RbsError::Runtime("constants_itself".into()))?;
                 // The gem stores `nil` under the name, which hides it.
-                match hash.get(&typename.name) {
+                match hash.get(typename.name.as_str()) {
                     Some(c) => {
-                        constants.insert(typename.name.clone(), c.clone());
+                        constants.insert(typename.name.as_str().into(), c.clone());
                     }
                     None => {
-                        constants.remove(&typename.name);
+                        constants.remove(typename.name.as_str());
                     }
                 }
             }
