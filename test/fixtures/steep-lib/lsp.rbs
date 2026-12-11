@@ -1,0 +1,19 @@
+# Type aliases of language_server-protocol that Steep's sig/ names and the gem's own
+# signatures lack. Only the steep_typecheck parity test loads them.
+module LanguageServer
+  module Protocol
+    module Interface
+      class Range
+        type json = untyped
+      end
+      class Diagnostic
+        type json = untyped
+      end
+    end
+    module Constant
+      module SymbolKind
+        type t = untyped
+      end
+    end
+  end
+end
