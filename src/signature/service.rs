@@ -286,6 +286,9 @@ pub fn check_target(
     };
 
     let base = env.files.len();
+    // The tables are copied, the declarations shared; the resolved library is what the
+    // target's resolution keeps as it is.
+    let library_env = env.clone();
     let mut files: Vec<(String, String, LineIndex)> = Vec::new();
     let mut parsed: Vec<Signature> = Vec::new();
     let mut syntax_errors: Vec<(usize, SignatureDiagnostic)> = Vec::new();
@@ -350,7 +353,7 @@ pub fn check_target(
     }
     let unresolved_env = env;
     let env = unresolved_env
-        .resolve_type_names()
+        .resolve_new_sources(&library_env)
         .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
     let builder = DefinitionBuilder::new(&env);
 
@@ -405,6 +408,7 @@ pub fn check_target(
                 std::mem::forget(env);
                 std::mem::forget(files);
                 std::mem::forget(unresolved_env);
+                std::mem::forget(library_env);
             }
         }
         None => {

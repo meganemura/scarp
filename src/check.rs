@@ -382,7 +382,15 @@ fn timing(what: &str, since: std::time::Instant) {
     if std::env::var_os("SCARP_TIMING").is_some() {
         let rss = std::fs::read_to_string("/proc/self/status")
             .ok()
-            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(str::to_string))
+            .map(|s| {
+                let field = |name: &str| {
+                    s.lines()
+                        .find(|l| l.starts_with(name))
+                        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .unwrap_or_default()
+                };
+                format!("{} {}", field("VmRSS:"), field("VmHWM:"))
+            })
             .unwrap_or_default();
         eprintln!(
             "{:?} {what}: {:.3} s {rss}",

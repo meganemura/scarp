@@ -683,6 +683,25 @@ impl Environment {
     /// `resolve_type_names`: a new environment whose declarations name every
     /// type absolutely, where the resolver can find it.
     pub fn resolve_type_names(&self) -> Result<Environment, Box<RbsError>> {
+        self.resolve_type_names_after(None)
+    }
+
+    /// `resolve_type_names(only: new_decls)`, as Steep's `SignatureService` calls it after
+    /// adding a target's files to the resolved library environment `resolved`: the sources
+    /// `resolved` holds (its files, the first of this environment's) are kept as they are,
+    /// and only the files added after them are resolved. Keeping them also keeps their
+    /// entries, which share their declarations with `resolved` instead of being copied.
+    pub fn resolve_new_sources(
+        &self,
+        resolved: &Environment,
+    ) -> Result<Environment, Box<RbsError>> {
+        self.resolve_type_names_after(Some(resolved))
+    }
+
+    fn resolve_type_names_after(
+        &self,
+        resolved: Option<&Environment>,
+    ) -> Result<Environment, Box<RbsError>> {
         let resolver = TypeNameResolver::build(self);
         let mut table = UseTable::default();
         for k in self
@@ -700,11 +719,30 @@ impl Environment {
                     .push(k.clone());
             }
         }
-        let mut env = Environment {
-            files: self.files.clone(),
-            ..Environment::default()
+        let (mut env, kept) = match resolved {
+            Some(r) => (
+                Environment {
+                    files: self.files.clone(),
+                    sources: r.sources.clone(),
+                    class_decls: r.class_decls.clone(),
+                    interface_decls: r.interface_decls.clone(),
+                    type_alias_decls: r.type_alias_decls.clone(),
+                    constant_decls: r.constant_decls.clone(),
+                    global_decls: r.global_decls.clone(),
+                    class_alias_decls: r.class_alias_decls.clone(),
+                    normalize_module_name_cache: RefCell::default(),
+                },
+                r.sources.len(),
+            ),
+            None => (
+                Environment {
+                    files: self.files.clone(),
+                    ..Environment::default()
+                },
+                0,
+            ),
         };
-        for source in &self.sources {
+        for source in &self.sources[kept..] {
             let mut map = UseMap::default();
             for clauses in &source.uses {
                 for c in clauses {
