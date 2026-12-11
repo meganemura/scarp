@@ -567,7 +567,7 @@ fn absolutize_member(m: &mut Member) {
             name.absolute = true;
             args.iter_mut().for_each(absolutize);
         }
-        Member::Decl(d) => absolutize_decl(d),
+        Member::Decl(d) => absolutize_decl(std::rc::Rc::make_mut(d)),
         _ => {}
     }
 }

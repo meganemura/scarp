@@ -461,7 +461,7 @@ impl<'s> Conv<'s> {
                 comment: self.comment(a.comment()),
                 loc: loc(a.location()),
             },
-            other => Member::Decl(Box::new(self.decl(other))),
+            other => Member::Decl(std::rc::Rc::new(self.decl(other))),
         }
     }
 

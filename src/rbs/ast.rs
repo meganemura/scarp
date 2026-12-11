@@ -347,7 +347,9 @@ pub enum Member {
         comment: Option<Comment>,
         loc: Loc,
     },
-    Decl(Box<Decl>),
+    /// Shared, so the environment's entry for a declaration without nested ones is the
+    /// declaration itself rather than a copy.
+    Decl(std::rc::Rc<Decl>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

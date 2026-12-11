@@ -45,7 +45,7 @@ impl SourceFile {
 pub struct Source {
     pub file: FileId,
     pub uses: Vec<Vec<UseClause>>,
-    pub decls: Vec<Decl>,
+    pub decls: Vec<Rc<Decl>>,
 }
 
 /// The gem's `Resolver::context`: `[outer, inner]`, where `inner` is a
@@ -387,18 +387,23 @@ pub fn member_loc(m: &Member) -> Loc {
     }
 }
 
-/// The declaration without its nested declarations.
-fn without_nested(d: &Decl) -> Decl {
-    let mut d = d.clone();
+/// The declaration without its nested declarations: the declaration itself when it has
+/// none, which most have, so the entry shares it with the source.
+fn without_nested(d: &Rc<Decl>) -> Rc<Decl> {
+    if nested_decls(d).next().is_none() {
+        return d.clone();
+    }
+    // A nested declaration is shared, so the copy costs the members of this one only.
+    let mut d = Decl::clone(d);
     if let Decl::Class { members, .. } | Decl::Module { members, .. } = &mut d {
         members.retain(|m| !matches!(m, Member::Decl(_)));
     }
-    d
+    Rc::new(d)
 }
 
-fn nested_decls(d: &Decl) -> impl Iterator<Item = &Decl> {
+fn nested_decls(d: &Decl) -> impl Iterator<Item = &Rc<Decl>> {
     decl_members(d).iter().filter_map(|m| match m {
-        Member::Decl(d) => Some(d.as_ref()),
+        Member::Decl(d) => Some(d),
         _ => None,
     })
 }
@@ -582,6 +587,7 @@ impl Environment {
         uses: Vec<Vec<UseClause>>,
         decls: Vec<Decl>,
     ) -> Result<(), Box<RbsError>> {
+        let decls = decls.into_iter().map(Rc::new).collect();
         let source = Rc::new(Source { file, uses, decls });
         self.sources.push(source.clone());
         for d in &source.decls {
@@ -605,14 +611,14 @@ impl Environment {
 
     fn insert_decl(
         &mut self,
-        decl: &Decl,
+        decl: &Rc<Decl>,
         context: &Context,
         namespace: &Namespace,
         file: FileId,
     ) -> Result<(), Box<RbsError>> {
-        match decl {
+        match decl.as_ref() {
             Decl::Class { name, .. } | Decl::Module { name, .. } => {
-                let is_class = matches!(decl, Decl::Class { .. });
+                let is_class = matches!(decl.as_ref(), Decl::Class { .. });
                 let name = name.with_prefix(namespace);
                 if let Some(ConstantLookup::Constant(e) | ConstantLookup::ClassAlias(e)) =
                     self.constant_entry(&name, false)
@@ -632,7 +638,7 @@ impl Environment {
                 let entry = self.class_decls.get_mut(&name).unwrap();
                 entry.decls.push(ContextDecl {
                     context: context.clone(),
-                    decl: Rc::new(without_nested(decl)),
+                    decl: without_nested(decl),
                     file,
                 });
                 let inner_context = context_push(context, Some(name.clone()));
@@ -643,7 +649,7 @@ impl Environment {
             }
             Decl::Interface { name, .. } | Decl::TypeAlias { name, .. } => {
                 let name = name.with_prefix(namespace);
-                let table = if matches!(decl, Decl::Interface { .. }) {
+                let table = if matches!(decl.as_ref(), Decl::Interface { .. }) {
                     &self.interface_decls
                 } else {
                     &self.type_alias_decls
@@ -654,11 +660,11 @@ impl Environment {
                 }
                 let entry = SingleEntry {
                     name: name.clone(),
-                    decl: Rc::new(decl.clone()),
+                    decl: decl.clone(),
                     context: context.clone(),
                     file,
                 };
-                if matches!(decl, Decl::Interface { .. }) {
+                if matches!(decl.as_ref(), Decl::Interface { .. }) {
                     self.interface_decls.insert(name, entry);
                 } else {
                     self.type_alias_decls.insert(name, entry);
@@ -673,11 +679,11 @@ impl Environment {
                 }
                 let entry = SingleEntry {
                     name: name.clone(),
-                    decl: Rc::new(decl.clone()),
+                    decl: decl.clone(),
                     context: context.clone(),
                     file,
                 };
-                if matches!(decl, Decl::Constant { .. }) {
+                if matches!(decl.as_ref(), Decl::Constant { .. }) {
                     self.constant_decls.insert(name, entry);
                 } else {
                     self.class_alias_decls.insert(name, entry);
@@ -692,7 +698,7 @@ impl Environment {
                     name.clone(),
                     SingleEntry {
                         name: TypeName::root(name),
-                        decl: Rc::new(decl.clone()),
+                        decl: decl.clone(),
                         context: context.clone(),
                         file,
                     },
@@ -918,7 +924,7 @@ impl Resolution<'_> {
     fn members(&self, ms: &[Member], context: &Context, prefix: &Namespace) -> Vec<Member> {
         ms.iter()
             .map(|m| match m {
-                Member::Decl(d) => Member::Decl(Box::new(self.declaration(d, context, prefix))),
+                Member::Decl(d) => Member::Decl(Rc::new(self.declaration(d, context, prefix))),
                 m => self.member(m, context),
             })
             .collect()
