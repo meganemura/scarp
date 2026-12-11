@@ -1,0 +1,5 @@
+# encoding: Shift_JIS
+x = "“ú–{Œê"
+x.foo
+y = 1
+y.bar # ƒA

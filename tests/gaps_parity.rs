@@ -201,3 +201,43 @@ fn library_rbs_errors() {
         assert!(n >= 12, "Steep reports {n} diagnostics");
     }
 }
+
+/// Ruby source in another encoding than UTF-8: a magic comment's encoding is converted to
+/// UTF-8 as the parser gem converts it, an ASCII-8BIT source counts bytes, and a file Ruby
+/// cannot convert has no data. Both the diagnostics and the trees must be Steep's.
+#[test]
+fn sources_in_other_encodings() {
+    if let Some(n) = compat("encodings") {
+        assert!(n >= 25, "Steep reports {n} diagnostics");
+    }
+    if !steep_available() {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files: Vec<String> = std::fs::read_dir(root.join("test/fixtures/encodings/lib"))
+        .unwrap()
+        .map(|e| e.unwrap().path().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    let gem = Command::new("bundle")
+        .args(["exec", "ruby", "test/support/ruby_dump.rb"])
+        .args(&files)
+        .env("LANG", "C.UTF-8")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
+        .arg("ruby-dump")
+        .args(&files)
+        .output()
+        .unwrap();
+    assert!(
+        gem.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gem.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&ours.stdout),
+        String::from_utf8_lossy(&gem.stdout)
+    );
+}

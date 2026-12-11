@@ -77,7 +77,10 @@ fn value(v: &Value, depth: usize, chars: &Chars, out: &mut String) {
     match v {
         Value::Nil => out.push_str(&format!("{pad}nil\n")),
         Value::Node(n) => node(n, depth, chars, out),
-        Value::Sym(s) => out.push_str(&format!("{pad}:{}\n", inspect_bytes(s.as_bytes()))),
+        Value::Sym(s) => out.push_str(&format!(
+            "{pad}:{}\n",
+            inspect_bytes(&super::ast::symbol_bytes(s))
+        )),
         Value::Str(s) => out.push_str(&format!("{pad}{}\n", inspect_bytes(s))),
         Value::Int(i) => out.push_str(&format!("{pad}int {i}\n")),
         Value::Float(f) => out.push_str(&format!("{pad}float {:016x}\n", f.to_bits())),
@@ -124,8 +127,15 @@ fn node(n: &Node, depth: usize, chars: &Chars, out: &mut String) {
 }
 
 /// The dump of a parse: the tree, `nil` for an empty program, or `syntax error`.
-pub fn dump(src: &[u8], tree: &Result<Option<Node>, String>) -> String {
-    let chars = Chars::new(src);
+/// `binary` is an ASCII-8BIT source, whose positions count bytes.
+pub fn dump(src: &[u8], binary: bool, tree: &Result<Option<Node>, String>) -> String {
+    let chars = if binary {
+        Chars {
+            table: (0..=src.len()).collect(),
+        }
+    } else {
+        Chars::new(src)
+    };
     let mut out = String::new();
     match tree {
         Err(_) => out.push_str("syntax error\n"),

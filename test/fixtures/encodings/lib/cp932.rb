@@ -1,0 +1,3 @@
+# encoding: cp932
+x = "‡@"
+x.foo

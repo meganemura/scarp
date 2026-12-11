@@ -32,6 +32,13 @@ fn string_body(s: &str) -> String {
             '\u{1b}' => out.push_str("\\e"),
             // `#{`, `#$` and `#@` would interpolate if the text were read back.
             '#' if matches!(chars.get(i + 1), Some('{' | '$' | '@')) => out.push_str("\\#"),
+            // A byte of a symbol's name that is no part of UTF-8, as Ruby escapes it.
+            c if crate::ruby::ast::raw_byte(c).is_some() => {
+                out.push_str(&format!(
+                    "\\x{:02X}",
+                    crate::ruby::ast::raw_byte(c).unwrap_or(0)
+                ));
+            }
             c if !printable(c) => {
                 let n = c as u32;
                 if n > 0xFFFF {
@@ -84,7 +91,9 @@ fn identifier(s: &str) -> bool {
 }
 
 fn simple_symbol(s: &str) -> bool {
-    if s.chars().any(|c| !printable(c)) {
+    if s.chars()
+        .any(|c| !printable(c) || crate::ruby::ast::raw_byte(c).is_some())
+    {
         return false;
     }
     if OPERATORS.contains(&s) {

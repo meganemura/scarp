@@ -1,0 +1,3 @@
+# encoding: Shift_JIS
+# @type var x: Integer
+x = "“ú–{"

@@ -1,0 +1,2 @@
+# encoding: Shift_JIS
+y = "“ú–{" # @type var z: Strin

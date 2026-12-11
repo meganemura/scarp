@@ -32,7 +32,7 @@ struct Raw {
 /// The first error prism reports on `src`, parsed with the options
 /// `Prism::Translation::Parser34` passes: Ruby 3.4, a partial script, and the encoding locked
 /// (`encoding: false`), because the parser gem's buffer has already decoded the source.
-fn first_raw_error(src: &[u8], path: &str) -> Option<Raw> {
+fn first_raw_error(src: &[u8], path: &str, binary: bool) -> Option<Raw> {
     let path = CString::new(path.replace('\0', "")).ok()?;
     // SAFETY: every pointer is created here and freed before return, parser before arena and
     // options, as `ruby_prism::ParseResult` frees them; `src` and `path` outlive the parser.
@@ -41,7 +41,9 @@ fn first_raw_error(src: &[u8], path: &str) -> Option<Raw> {
         sys::pm_options_filepath_set(options, path.as_ptr());
         sys::pm_options_version_set(options, c"3.4".as_ptr(), 3);
         sys::pm_options_partial_script_set(options, true);
-        sys::pm_options_encoding_locked_set(options, true);
+        // An ASCII-8BIT source is parsed as its magic comment says; the parser gem has made
+        // any other one UTF-8.
+        sys::pm_options_encoding_locked_set(options, !binary);
         let arena = sys::pm_arena_new();
         let parser = sys::pm_parser_new(arena, src.as_ptr(), src.len(), options);
         sys::pm_parse(parser);
@@ -119,7 +121,12 @@ fn slice(src: &[u8], start: usize, end: usize) -> String {
 
 /// The error `Parser::SyntaxError` carries for `src`, or `None` when prism accepts it.
 pub fn first_error(src: &[u8], path: &str) -> Option<ParseError> {
-    let raw = first_raw_error(src, path)?;
+    first_error_in(src, path, false)
+}
+
+/// `first_error` of a source that is ASCII-8BIT when `binary`, else UTF-8.
+pub fn first_error_in(src: &[u8], path: &str, binary: bool) -> Option<ParseError> {
+    let raw = first_raw_error(src, path, binary)?;
     let mut end = raw.start + raw.length;
     let message = match parser_message(&raw.ty) {
         None => raw.message,

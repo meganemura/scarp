@@ -67,10 +67,11 @@ end
 ARGV.each do |path|
   puts "== #{path}" if ARGV.size > 1
   source = File.read(path)
-  buffer = Parser::Source::Buffer.new(path, 1, source: source)
   begin
+    # `source=` re-encodes the text by its magic comment, and raises where it cannot.
+    buffer = Parser::Source::Buffer.new(path, 1, source: source)
     tree, = Steep::Source.new_parser.parse_with_comments(buffer)
-  rescue Parser::SyntaxError
+  rescue Parser::SyntaxError, EncodingError
     puts "syntax error"
     next
   end

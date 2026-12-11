@@ -58,7 +58,12 @@ fn walk(node: &Node, text: &SourceText, out: &mut String) {
 
 fn ours(path: &str, factory: &Factory) -> String {
     let code = std::fs::read(path).unwrap();
-    let text = SourceText::new(&code);
+    // A file the parser gem cannot re-encode has no data; its text still gives positions.
+    let buffer = scarp::ruby::encoding::reencode(&code).unwrap_or(scarp::ruby::encoding::Buffer {
+        text: code.clone(),
+        binary: false,
+    });
+    let text = SourceText::new(&buffer);
     let config = RubyConfig::preset("all_error").unwrap();
     let file = type_check_file(&code, path, factory, &mut |_| Some(Vec::new()));
     let mut out = format!(

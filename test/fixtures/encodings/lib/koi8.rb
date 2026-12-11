@@ -1,0 +1,3 @@
+# encoding: koi8-r
+x = "Á"
+x.foo

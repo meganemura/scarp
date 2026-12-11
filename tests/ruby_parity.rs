@@ -11,10 +11,6 @@ use std::process::Command;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
-/// Fixtures whose source declares a non-UTF-8 encoding. The parser gem re-encodes such a source
-/// to UTF-8 before it parses; scarp reads files as UTF-8 and does not yet.
-const KNOWN_GAPS: [&str; 2] = ["encoding_binary.txt", "regex_char_width.txt"];
-
 fn gem_dirs() -> Option<Vec<PathBuf>> {
     let out = Command::new("bundle")
         .args([
@@ -99,7 +95,6 @@ fn trees_match_steeps_parser() {
     } else {
         eprintln!("prism fixtures not fetched; run test/support/fetch-corpora for the full corpus");
     }
-    files.retain(|f| !KNOWN_GAPS.iter().any(|g| f.ends_with(g)));
     files.sort();
     files.dedup();
     assert!(files.len() > 300, "found {} files", files.len());

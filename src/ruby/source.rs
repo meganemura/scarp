@@ -87,9 +87,19 @@ fn lspace(b: u8) -> bool {
 impl Source {
     /// `Source.parse(source_code, path:, factory:)`.
     pub fn parse(code: &[u8], path: &str, factory: &Factory) -> Result<Source, SourceError> {
+        Self::parse_in(code, false, path, factory)
+    }
+
+    /// `Source.parse` of a source that is ASCII-8BIT when `binary`, else UTF-8.
+    pub fn parse_in(
+        code: &[u8],
+        binary: bool,
+        path: &str,
+        factory: &Factory,
+    ) -> Result<Source, SourceError> {
         let text = super::translate::buffer_source(code);
-        let (node, mut comments) =
-            super::translate::parse_with_comments(&text, path).map_err(SourceError::Ruby)?;
+        let (node, mut comments) = super::translate::parse_with_comments_in(&text, path, binary)
+            .map_err(SourceError::Ruby)?;
         let lines = Lines::new(&text);
         let parser = AnnotationParser::new(factory);
         let mut annotations: Vec<Annotation> = Vec::new();

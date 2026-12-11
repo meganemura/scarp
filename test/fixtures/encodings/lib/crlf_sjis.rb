@@ -1,0 +1,2 @@
+# encoding: Shift_JIS
+x = "“ú–{".foo

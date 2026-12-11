@@ -1,0 +1,3 @@
+# encoding: Shift_JIS
+"“ú–{".foo # steep:ignore
+1.bar # steep:ignore NoMethod

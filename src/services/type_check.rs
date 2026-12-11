@@ -25,6 +25,7 @@ use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
 use crate::diagnostic::{Diagnostic, Level, Position, RubyConfig};
 use crate::interface::EnvHierarchy;
 use crate::ruby::ast::Range;
+use crate::ruby::encoding::{Buffer, Unreadable};
 use crate::ruby::source::{Source, SourceError};
 use crate::types::Factory;
 use crate::types::subtyping::cache::Cache;
@@ -89,12 +90,41 @@ pub fn type_check_file(
     factory: &Factory,
     check: &mut dyn FnMut(&Source) -> Option<Vec<RubyDiagnostic>>,
 ) -> SourceFile {
-    // `Parser::Source::Buffer#source=` raises `EncodingError` on bytes that are not UTF-8,
-    // and Steep keeps no data. A magic comment naming another encoding is not followed.
-    if std::str::from_utf8(code).is_err() {
-        return SourceFile::NoData;
+    // `Parser::Source::Buffer#source=` re-encodes the text to UTF-8 by its magic comment, and
+    // raises `EncodingError` where it cannot; Steep keeps no data then.
+    match reencode(code, path) {
+        Some(buffer) => type_check_buffer(&buffer, path, factory, check),
+        None => SourceFile::NoData,
     }
-    match Source::parse(code, path, factory) {
+}
+
+/// `Buffer.reencode_string` of a file, `None` where Steep keeps no data for it. scarp says so
+/// where Steep would not: a name Ruby does not know stops Steep's worker, and an encoding
+/// scarp has no table for is a gap of the port.
+fn reencode(code: &[u8], path: &str) -> Option<Buffer> {
+    match crate::ruby::encoding::reencode(code) {
+        Ok(buffer) => Some(buffer),
+        Err(Unreadable::Encoding) => None,
+        Err(Unreadable::UnknownEncoding(name)) => {
+            eprintln!("{path}: unknown encoding name - {name}; the file is not checked");
+            None
+        }
+        Err(Unreadable::Unsupported(name)) => {
+            eprintln!("{path}: scarp does not read {name} yet; the file is not checked");
+            None
+        }
+    }
+}
+
+/// `type_check_file` of a file's source as the parser gem holds it.
+fn type_check_buffer(
+    buffer: &Buffer,
+    path: &str,
+    factory: &Factory,
+    check: &mut dyn FnMut(&Source) -> Option<Vec<RubyDiagnostic>>,
+) -> SourceFile {
+    let code = buffer.text.as_slice();
+    match Source::parse_in(code, buffer.binary, path, factory) {
         Ok(source) => match check(&source) {
             Some(errors) => {
                 let ignores = IgnoreRanges::new(&source.ignores);
@@ -124,7 +154,7 @@ pub fn type_check_file(
         ))),
         Err(SourceError::Ruby(_)) => {
             let text = crate::ruby::translate::buffer_source(code);
-            match crate::ruby::parse_error::first_error(&text, path) {
+            match crate::ruby::parse_error::first_error_in(&text, path, buffer.binary) {
                 Some(e) => SourceFile::SyntaxError(Box::new(RubyDiagnostic::at(
                     None,
                     Some(Range::new(e.start, e.end)),
@@ -212,14 +242,16 @@ pub struct SourceText {
 }
 
 impl SourceText {
-    pub fn new(code: &[u8]) -> SourceText {
-        let parser = crate::ruby::translate::buffer_source(code);
+    /// `buffer` is the file's source as the parser gem holds it.
+    pub fn new(buffer: &Buffer) -> SourceText {
+        let parser = crate::ruby::translate::buffer_source(&buffer.text);
         let mut chars = Vec::with_capacity(parser.len() + 1);
         let mut parser_lines = vec![0];
         let mut n = 0;
         for &b in &parser {
-            // A UTF-8 continuation byte belongs to the character before it.
-            if b & 0xC0 == 0x80 {
+            // A UTF-8 continuation byte belongs to the character before it; in an ASCII-8BIT
+            // source every byte is a character.
+            if !buffer.binary && b & 0xC0 == 0x80 {
                 chars.push(n - 1);
                 continue;
             }
@@ -233,7 +265,20 @@ impl SourceText {
         SourceText {
             chars,
             parser_lines,
-            rbs_lines: rbs_ranges(&String::from_utf8_lossy(code)),
+            // `reencode_string` retags the string Steep read in place, so the `RBS::Buffer` of
+            // annotations counts the characters of the file's own encoding, which are those of
+            // the UTF-8 it became, or bytes in ASCII-8BIT.
+            rbs_lines: if buffer.binary {
+                rbs_ranges(
+                    &buffer
+                        .text
+                        .iter()
+                        .map(|&b| char::from(b))
+                        .collect::<String>(),
+                )
+            } else {
+                rbs_ranges(&String::from_utf8_lossy(&buffer.text))
+            },
             parser,
         }
     }
@@ -283,6 +328,19 @@ impl SourceText {
             (self.parser_position(start), self.parser_position(end))
         }
     }
+}
+
+/// The file as read, as a Ruby string tagged UTF-8 counts its characters: a valid sequence is
+/// one, and each byte of a broken one is one.
+pub fn ruby_chars(code: &[u8]) -> String {
+    let mut out = String::with_capacity(code.len());
+    for chunk in code.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for _ in chunk.invalid() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+    out
 }
 
 /// `RBS::Buffer#ranges`: `content.lines`, plus an empty line after a final newline, each
@@ -336,10 +394,15 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
 /// in library files: one `Ruby::LibraryRBSError` for each, on the whole file as read. Steep
 /// reads the file only as text here, so a file that does not parse gets them too.
 pub fn library_rbs_errors(code: &[u8], errors: &[Kind], config: &RubyConfig) -> Vec<Diagnostic> {
-    let text = SourceText::new(code);
+    // The text as Steep read it, UTF-8 in name: the parser never sees it here.
+    let buffer = Buffer {
+        text: ruby_chars(code).into_bytes(),
+        binary: false,
+    };
+    let text = SourceText::new(&buffer);
     // `RBS::Location.new(buffer:, start_pos: 0, end_pos: text.size)`, characters of the text
     // as read.
-    let size = String::from_utf8_lossy(code).chars().count();
+    let size = ruby_chars(code).chars().count();
     let (start, end) = (text.rbs_position(0), text.rbs_position(size));
     errors
         .iter()
@@ -378,8 +441,11 @@ pub fn check_file(
     check: &mut dyn FnMut(&Source) -> Option<Vec<RubyDiagnostic>>,
     config: &RubyConfig,
 ) -> Vec<Diagnostic> {
-    let text = SourceText::new(code);
-    type_check_file(code, path, factory, check)
+    let Some(buffer) = reencode(code, path) else {
+        return Vec::new();
+    };
+    let text = SourceText::new(&buffer);
+    type_check_buffer(&buffer, path, factory, check)
         .diagnostics(&text)
         .iter()
         .filter_map(|d| format(d, config, &text))

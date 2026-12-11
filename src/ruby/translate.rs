@@ -740,7 +740,7 @@ impl<'s> Translator<'s> {
             let s = parts.into_iter().next().unwrap();
             let map = collection_map(begin_t, &[s.loc.expression], end_t);
             let name = match &s.children[0] {
-                Value::Str(b) => bytes_str(b),
+                Value::Str(b) => super::ast::symbol_name(b),
                 _ => String::new(),
             };
             // A collapsed `dstr` has no single value; the parser gem would raise on it too.
@@ -3649,7 +3649,7 @@ impl<'s> Translator<'s> {
 
     fn visit_symbol(&mut self, node: &P<'_>) -> Node {
         let x = node.as_symbol_node().unwrap();
-        let name = Value::Sym(bytes_str(x.unescaped()));
+        let name = Value::Sym(super::ast::symbol_name(x.unescaped()));
         if x.closing_loc().is_none() {
             let t = self.tok_v(x.unescaped(), r(&node.location()));
             if x.opening_loc().is_none() {
@@ -4050,18 +4050,35 @@ fn ends_with_escaped_n(line: &[u8]) -> bool {
 
 /// The parser-gem tree of a Ruby source, or the first syntax error prism reports.
 pub fn parse(src: &[u8], path: &str) -> Result<Option<Node>, String> {
-    parse_with_comments(src, path).map(|(n, _)| n)
+    parse_in(src, path, false)
+}
+
+/// `parse` of a source that is ASCII-8BIT when `binary`, else UTF-8.
+pub fn parse_in(src: &[u8], path: &str, binary: bool) -> Result<Option<Node>, String> {
+    parse_with_comments_in(src, path, binary).map(|(n, _)| n)
 }
 
 /// `parse_with_comments`: the tree and the byte range of every comment, `#` and `=begin` alike,
-/// in source order.
+/// in source order, of a UTF-8 source.
 pub fn parse_with_comments(src: &[u8], path: &str) -> Result<(Option<Node>, Vec<Range>), String> {
+    parse_with_comments_in(src, path, false)
+}
+
+/// `parse_with_comments` of a source that is ASCII-8BIT when `binary`, else UTF-8.
+pub fn parse_with_comments_in(
+    src: &[u8],
+    path: &str,
+    binary: bool,
+) -> Result<(Option<Node>, Vec<Range>), String> {
     // The options `Prism::Translation::Parser34` passes: Ruby 3.4 syntax, and a partial script,
-    // so a `break` or `next` at the top level is not an error.
+    // so a `break` or `next` at the top level is not an error. The parser gem has re-encoded
+    // any other source to UTF-8, so the encoding is locked there (`encoding: false`): a magic
+    // comment that names the source's old encoding no longer applies.
     let options = ruby_prism::Options::default()
         .filepath(path)
         .version(ruby_prism::Version::CRuby3_4)
         .partial_script(true)
+        .encoding_locked(!binary)
         .build();
     let result = ruby_prism::parse_with_options(src, &options);
     if let Some(e) = result.errors().next() {

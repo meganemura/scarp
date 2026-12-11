@@ -1,0 +1,3 @@
+# -*- coding: euc-jp -*-
+x = "ฦüหÜธ์"
+x.foo

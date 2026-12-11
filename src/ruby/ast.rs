@@ -225,3 +225,41 @@ impl Node {
         self.children.get(i).and_then(Value::node)
     }
 }
+
+/// The first of the private-use characters that stand for a byte of a symbol's name that is no
+/// part of valid UTF-8: `U+F700 + byte`.
+const RAW_BYTE: u32 = 0xF700;
+
+/// A symbol's name as `Value::Sym` holds it. A symbol of an ASCII-8BIT source can hold bytes
+/// that are not UTF-8 (`:"\xCD"`); each such byte becomes the private-use character
+/// `U+F700 + byte`, so the name keeps its bytes and stays a `String` everywhere else.
+pub fn symbol_name(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for &b in chunk.invalid() {
+            out.push(char::from_u32(RAW_BYTE + u32::from(b)).expect("a private-use character"));
+        }
+    }
+    out
+}
+
+/// The bytes of a name `symbol_name` made.
+pub fn symbol_bytes(name: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for c in name.chars() {
+        match raw_byte(c) {
+            Some(b) => out.push(b),
+            None => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    out
+}
+
+/// The byte a character of a symbol's name stands for, when it stands for one.
+pub fn raw_byte(c: char) -> Option<u8> {
+    let n = c as u32;
+    (RAW_BYTE + 0x80..=RAW_BYTE + 0xFF)
+        .contains(&n)
+        .then(|| (n - RAW_BYTE) as u8)
+}

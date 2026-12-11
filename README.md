@@ -23,7 +23,7 @@ The layers under the checker are held to the reference on their own:
 | RBS definitions | the rbs gem's `DefinitionBuilder` on core and every stdlib library | 72043 of 72043 names |
 | Steep's types and shapes | Steep's `Factory` and `Interface::Builder` | 11692 of 11692 types, 1558 of 1558 shapes |
 
-Known gaps: RBS inline declarations in Ruby files, and Ruby source in an encoding other than UTF-8.
+Known gaps: RBS inline declarations in Ruby files, and Ruby source with non-ASCII text in a multibyte encoding other than UTF-8 and the Japanese ones (Shift_JIS, Windows-31J, EUC-JP, eucJP-ms, CP51932).
 
 ## Usage
 

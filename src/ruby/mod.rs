@@ -2,6 +2,8 @@
 
 pub mod ast;
 pub mod dump;
+pub mod encoding;
+mod encoding_tables;
 pub mod node_helper;
 pub mod parse_error;
 pub mod source;

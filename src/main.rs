@@ -102,16 +102,22 @@ fn main() -> ExitCode {
         }
         Some("ruby-dump") => {
             for path in &args[1..] {
-                let src =
-                    scarp::ruby::translate::buffer_source(&std::fs::read(path).expect("read file"));
+                let code = std::fs::read(path).expect("read file");
                 if args.len() > 2 {
                     println!("== {}", path);
                 }
-                let tree = scarp::ruby::translate::parse(&src, path);
+                // `Buffer#source=` raises on a file it cannot re-encode, as on a syntax error.
+                let Ok(buffer) = scarp::ruby::encoding::reencode(&code) else {
+                    eprintln!("{path}: cannot re-encode the source");
+                    println!("syntax error");
+                    continue;
+                };
+                let src = scarp::ruby::translate::buffer_source(&buffer.text);
+                let tree = scarp::ruby::translate::parse_in(&src, path, buffer.binary);
                 if let Err(e) = &tree {
                     eprintln!("{path}: {e}");
                 }
-                print!("{}", scarp::ruby::dump::dump(&src, &tree));
+                print!("{}", scarp::ruby::dump::dump(&src, buffer.binary, &tree));
             }
             ExitCode::SUCCESS
         }

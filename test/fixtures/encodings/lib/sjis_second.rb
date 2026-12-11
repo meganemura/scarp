@@ -1,0 +1,4 @@
+#!/usr/bin/env ruby
+# coding: sjis
+x = "“ú–{"
+x.foo
