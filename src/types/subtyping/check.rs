@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::cache::{Cache, CacheKey};
+use super::cache::{Cache, CacheKey, ContextId, NO_CONTEXT, context_id};
 use super::constraints::Constraints;
 use super::relation::{IntoOperand, Operand, Relation};
 use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res};
@@ -59,6 +59,8 @@ pub struct Check<'h> {
     self_type: Option<Ty>,
     instance_type: Option<Ty>,
     class_type: Option<Ty>,
+    /// `context_id` of the three types above.
+    context: ContextId,
     constraints: Option<Constraints>,
     assumptions: Option<HashSet<Relation<Ty>>>,
 }
@@ -89,6 +91,7 @@ impl<'h> Check<'h> {
             self_type: None,
             instance_type: None,
             class_type: None,
+            context: NO_CONTEXT,
             constraints: None,
             assumptions: None,
         }
@@ -108,6 +111,11 @@ impl<'h> Check<'h> {
         constraints: &mut Constraints,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        self.context = context_id(
+            Some(self_type.clone()),
+            instance_type.clone(),
+            class_type.clone(),
+        );
         self.self_type = Some(self_type);
         self.instance_type = instance_type;
         self.class_type = class_type;
@@ -118,6 +126,7 @@ impl<'h> Check<'h> {
         self.self_type = None;
         self.instance_type = None;
         self.class_type = None;
+        self.context = NO_CONTEXT;
         self.assumptions = None;
         r
     }
@@ -285,13 +294,7 @@ impl<'h> Check<'h> {
         let bounds = self.cache_bounds(&relation);
         let mut fvs = relation.sub_type.free_variables();
         fvs.extend(relation.super_type.free_variables());
-        let key: CacheKey = (
-            relation.clone(),
-            self.self_type.clone(),
-            self.instance_type.clone(),
-            self.class_type.clone(),
-            bounds,
-        );
+        let key: CacheKey = (relation.clone(), self.context, bounds);
         if let Some(cached) = self.cache.get(&key)
             && !fvs
                 .iter()
