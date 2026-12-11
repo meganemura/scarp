@@ -212,9 +212,6 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     let Ok(env) = library_env.resolve_type_names() else {
         return Ok(None);
     };
-    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
-        std::mem::forget(library_env);
-    }
     LIBRARIES.with(|c| {
         if let Some(kept) = c.borrow_mut().as_mut() {
             kept.push((paths, env.clone()));
