@@ -74,7 +74,7 @@ impl MethodSource for DefinitionMethods {
         self.definition.methods.get_index(i).expect("in range").1.is_private()
     }
 
-    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Vec<MethodOverload> {
+    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Rc<Vec<MethodOverload>> {
         let (method_name, method) = self.definition.methods.get_index(i).expect("in range");
         let factory = Factory::new(h);
         method
@@ -92,7 +92,8 @@ impl MethodSource for DefinitionMethods {
                     method_defs: vec![type_def.clone()],
                 }
             })
-            .collect()
+            .collect::<Vec<_>>()
+            .into()
     }
 }
 

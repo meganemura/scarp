@@ -142,12 +142,16 @@ impl fmt::Display for Entry {
 pub type ChooseEntry = dyn Fn(&Entry, &Entry) -> Entry;
 
 /// What one `Methods` value has worked out from its entries: the merged
-/// substitution and each entry with it applied (`@subst`,
-/// `resolved_methods`). Shared by the clones of one value, which agree.
+/// substitution and the overloads of each entry with it applied, by the
+/// entry's position (`@subst`, `resolved_methods`). Shared by the clones of
+/// one value, which agree.
+///
+/// Overloads under an empty substitution are not kept: they are the entry's
+/// own, and reading them again costs no more than finding them here.
 #[derive(Default, Debug)]
 struct Resolved {
     subst: OnceCell<Substitution>,
-    entries: RefCell<HashMap<String, Option<Entry>>>,
+    overloads: RefCell<HashMap<usize, Option<Rc<Vec<MethodOverload>>>>>,
 }
 
 /// The overloads of a union's entry, which `Interface::Builder#union_shape` joins in the
@@ -182,8 +186,41 @@ pub trait MethodSource {
     fn name(&self, i: usize) -> &str;
     fn position(&self, name: &str) -> Option<usize>;
     fn is_private(&self, i: usize) -> bool;
-    /// The overloads of the method at `i`, which always has some.
-    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Vec<MethodOverload>;
+    /// The overloads of the method at `i`, which always has some. Converting draws no fresh
+    /// variable and raises nothing, so when it runs changes nothing.
+    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Rc<Vec<MethodOverload>>;
+}
+
+/// The entries of another definition-backed `Methods`, read through it, so with its
+/// substitutions applied: what `merge!` puts in an empty shape, made when each is read.
+struct MergedSource {
+    from: Methods,
+    source: Rc<dyn MethodSource>,
+}
+
+impl MethodSource for MergedSource {
+    fn len(&self) -> usize {
+        self.source.len()
+    }
+
+    fn name(&self, i: usize) -> &str {
+        self.source.name(i)
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.source.position(name)
+    }
+
+    fn is_private(&self, i: usize) -> bool {
+        self.source.is_private(i)
+    }
+
+    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Rc<Vec<MethodOverload>> {
+        self.from
+            .get(self.source.name(i), h)
+            .and_then(|e| e.overloads)
+            .expect("an entry of a definition has overloads")
+    }
 }
 
 impl LazyOverloads {
@@ -206,7 +243,7 @@ impl LazyOverloads {
             let (name, members) = match pending {
                 Some(Pending::Join(name, members)) => (name, members),
                 Some(Pending::Convert(source, i)) => {
-                    let _ = self.value.set(Some(Rc::new(source.convert(i, h))));
+                    let _ = self.value.set(Some(source.convert(i, h)));
                     return self.value.get().expect("set above");
                 }
                 // Being forced already; the first value stays.
@@ -242,25 +279,87 @@ struct Slot {
     lazy: Option<Rc<LazyOverloads>>,
 }
 
-/// The entries of a definition's shape, each made when it is first read.
+/// The entries of a definition's shape, each made when it is first read, and the entries
+/// inserted over them.
+#[derive(Clone)]
 struct DefinitionTable {
     source: Rc<dyn MethodSource>,
-    slots: Vec<OnceCell<Slot>>,
+    /// Whether the private methods of `source` are not in the table at all.
+    without_private: bool,
+    slots: Vec<OnceCell<Box<Slot>>>,
+    /// Entries inserted since: one with the name of a method of `source` takes its place,
+    /// and the others follow the methods of `source`.
+    own: OrderedMap<String, Slot>,
 }
 
 impl DefinitionTable {
-    fn slot(&self, i: usize) -> &Slot {
-        self.slots[i].get_or_init(|| Slot {
-            entry: Entry {
-                method_name: self.source.name(i).to_string(),
-                overloads: None,
-                private_method: self.source.is_private(i),
-            },
-            lazy: Some(Rc::new(LazyOverloads::new(Pending::Convert(
-                self.source.clone(),
-                i,
-            )))),
+    fn new(source: Rc<dyn MethodSource>, without_private: bool) -> DefinitionTable {
+        DefinitionTable {
+            slots: (0..source.len()).map(|_| OnceCell::new()).collect(),
+            source,
+            without_private,
+            own: OrderedMap::default(),
+        }
+    }
+
+    fn has(&self, i: usize) -> bool {
+        !(self.without_private && self.source.is_private(i))
+    }
+
+    /// The position of a method of `source` in the table.
+    fn source_position(&self, name: &str) -> Option<usize> {
+        self.source.position(name).filter(|&i| self.has(i))
+    }
+
+    /// The entry of the method of `source` at `i`, unless one was inserted over it.
+    fn source_slot(&self, i: usize) -> &Slot {
+        self.slots[i].get_or_init(|| {
+            Box::new(Slot {
+                entry: Entry {
+                    method_name: self.source.name(i).to_string(),
+                    overloads: None,
+                    private_method: self.source.is_private(i),
+                },
+                lazy: Some(Rc::new(LazyOverloads::new(Pending::Convert(
+                    self.source.clone(),
+                    i,
+                )))),
+            })
         })
+    }
+
+    fn slot(&self, name: &str) -> Option<&Slot> {
+        if let Some(s) = self.own.get_by(name) {
+            return Some(s);
+        }
+        Some(self.source_slot(self.source_position(name)?))
+    }
+
+    /// The names, in insertion order.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        (0..self.source.len())
+            .filter(|&i| self.has(i))
+            .map(|i| self.source.name(i))
+            .chain(
+                self.own
+                    .keys()
+                    .filter(|n| self.source_position(n).is_none())
+                    .map(String::as_str),
+            )
+    }
+
+    /// Whether `name` is a method of `source` whose entry is not made yet: it would convert.
+    fn unmade(&self, name: &str) -> Option<bool> {
+        if self.own.contains_key_by(name) {
+            return Some(false);
+        }
+        let i = self.source_position(name)?;
+        Some(self.slots[i].get().is_none())
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.source_position(name)
+            .or_else(|| self.own.position(name).map(|i| self.source.len() + i))
     }
 }
 
@@ -269,7 +368,7 @@ impl DefinitionTable {
 enum Table {
     /// Inserted one by one, in the order the builder inserted them.
     Built(Rc<OrderedMap<String, Slot>>),
-    /// Every method of a definition, until something is inserted.
+    /// Every method of a definition, with the entries inserted since.
     Definition(Rc<DefinitionTable>),
 }
 
@@ -308,9 +407,8 @@ impl fmt::Debug for Methods {
 impl Methods {
     /// The entries of `source`, each made when it is first read.
     pub fn from_source(source: Rc<dyn MethodSource>) -> Methods {
-        let slots = (0..source.len()).map(|_| OnceCell::new()).collect();
         Methods {
-            table: Table::Definition(Rc::new(DefinitionTable { source, slots })),
+            table: Table::Definition(Rc::new(DefinitionTable::new(source, false))),
             ..Methods::default()
         }
     }
@@ -324,59 +422,76 @@ impl Methods {
                     .filter(move |(_, s)| !(public_only && s.entry.private_method))
                     .map(|(n, _)| n.as_str()),
             ),
-            Table::Definition(t) => Box::new(
-                (0..t.source.len())
-                    .filter(move |&i| !(public_only && t.source.is_private(i)))
-                    .map(|i| t.source.name(i)),
-            ),
+            Table::Definition(t) => {
+                if public_only {
+                    Box::new(
+                        t.names()
+                            .filter(move |n| t.slot_private(n) == Some(false)),
+                    )
+                } else {
+                    Box::new(t.names())
+                }
+            }
+        }
+    }
+
+    /// The position of the entry of `name` in the table, private or not.
+    fn position(&self, name: &str) -> Option<usize> {
+        match &self.table {
+            Table::Built(map) => map.position(name),
+            Table::Definition(t) => t.position(name),
         }
     }
 
     fn slot(&self, name: &str) -> Option<&Slot> {
         let slot = match &self.table {
             Table::Built(map) => map.get_by(name)?,
-            Table::Definition(t) => t.slot(t.source.position(name)?),
+            Table::Definition(t) => t.slot(name)?,
         };
         (!(self.public_only && slot.entry.private_method)).then_some(slot)
     }
 
-    /// The entries to insert into: a definition's are all made, and a public shape keeps
-    /// only its public entries.
-    fn built_mut(&mut self) -> &mut OrderedMap<String, Slot> {
-        let materialize = match &self.table {
-            Table::Built(_) => self.public_only,
-            Table::Definition(_) => true,
-        };
-        if materialize {
-            let mut map = OrderedMap::default();
-            for name in self.names().map(str::to_string).collect::<Vec<_>>() {
-                let slot = self.slot(&name).expect("listed").clone();
-                map.insert(name, slot);
-            }
-            self.table = Table::Built(Rc::new(map));
+    /// Inserts a slot. A definition's table keeps its methods and takes the slot over them;
+    /// a public shape keeps only its public entries.
+    fn insert_slot(&mut self, name: &str, slot: Slot) {
+        if self.public_only {
+            self.table = match &self.table {
+                Table::Built(map) => {
+                    let mut public = OrderedMap::default();
+                    for (n, s) in map.iter().filter(|(_, s)| !s.entry.private_method) {
+                        public.insert(n.clone(), s.clone());
+                    }
+                    Table::Built(Rc::new(public))
+                }
+                Table::Definition(t) => {
+                    let mut public = (**t).clone();
+                    public.without_private = true;
+                    public.own = OrderedMap::default();
+                    for (n, s) in t.own.iter().filter(|(_, s)| !s.entry.private_method) {
+                        public.own.insert(n.clone(), s.clone());
+                    }
+                    Table::Definition(Rc::new(public))
+                }
+            };
             self.public_only = false;
         }
         match &mut self.table {
-            Table::Built(map) => Rc::make_mut(map),
-            Table::Definition(_) => unreachable!("made above"),
+            Table::Built(map) => Rc::make_mut(map).insert(name.to_string(), slot),
+            Table::Definition(t) => Rc::make_mut(t).own.insert(name.to_string(), slot),
         }
+        // The clones that share the old cache keep their entries.
+        self.resolved = Rc::default();
     }
 
     /// `key?`: forces a lazy union entry, as `has_method_type?` does. A class's entry always
     /// has a method type, so it waits.
     pub fn key(&self, name: &str, h: &dyn Hierarchy) -> bool {
-        if let Table::Definition(t) = &self.table {
+        if let Table::Definition(t) = &self.table
+            && t.unmade(name) == Some(true)
+        {
             // An entry of a definition not yet made would convert; making it is not needed
             // to say so.
-            let Some(i) = t.source.position(name) else {
-                return false;
-            };
-            if self.public_only && t.source.is_private(i) {
-                return false;
-            }
-            if t.slots[i].get().is_none() {
-                return true;
-            }
+            return !(self.public_only && t.slot_private(name) == Some(true));
         }
         let Some(slot) = self.slot(name) else {
             return false;
@@ -396,20 +511,11 @@ impl Methods {
 
     /// Whether the entry of `name`, if there is one, is private; reading it makes no entry.
     pub fn private_method(&self, name: &str) -> Option<bool> {
-        match &self.table {
-            Table::Definition(t) => {
-                let i = t.source.position(name)?;
-                let private = t.source.is_private(i);
-                (!(self.public_only && private)).then_some(private)
-            }
-            Table::Built(_) => self.raw(name).map(|e| e.private_method),
-        }
-    }
-
-    fn insert_slot(&mut self, name: &str, slot: Slot) {
-        self.built_mut().insert(name.to_string(), slot);
-        // The clones that share the old cache keep their entries.
-        self.resolved = Rc::default();
+        let private = match &self.table {
+            Table::Definition(t) => t.slot_private(name)?,
+            Table::Built(map) => map.get_by(name)?.entry.private_method,
+        };
+        (!(self.public_only && private)).then_some(private)
     }
 
     /// `[]=`.
@@ -439,31 +545,30 @@ impl Methods {
         if !self.key(name, h) {
             return None;
         }
-        if let Some(e) = self.resolved.entries.borrow().get(name) {
-            return e.clone();
-        }
+        let position = self.position(name)?;
         let slot = self.slot(name)?;
+        let entry = |overloads| Entry {
+            method_name: name.to_string(),
+            overloads,
+            private_method: slot.entry.private_method,
+        };
+        if let Some(o) = self.resolved.overloads.borrow().get(&position) {
+            return Some(entry(o.clone()));
+        }
         let overloads = match &slot.lazy {
             Some(lazy) => lazy.force(h).as_ref(),
             None => slot.entry.overloads.as_ref(),
         };
         let s = self.subst();
-        let resolved = Entry {
-            method_name: name.to_string(),
-            overloads: overloads.map(|os| {
-                if s.is_empty() {
-                    os.clone()
-                } else {
-                    Rc::new(os.iter().map(|o| o.subst(s)).collect())
-                }
-            }),
-            private_method: slot.entry.private_method,
-        };
+        if s.is_empty() {
+            return Some(entry(overloads.cloned()));
+        }
+        let resolved = overloads.map(|os| Rc::new(os.iter().map(|o| o.subst(s)).collect()));
         self.resolved
-            .entries
+            .overloads
             .borrow_mut()
-            .insert(name.to_string(), Some(resolved.clone()));
-        Some(resolved)
+            .insert(position, resolved.clone());
+        Some(entry(resolved))
     }
 
     /// `each`: every entry that has a method type, in insertion order.
@@ -505,7 +610,28 @@ impl Methods {
 
     /// `merge!`: every entry of `other`, substituted, put in this one;
     /// `choose` picks between an entry already here and the new one.
+    ///
+    /// Merging a definition's entries into an empty one, as a tuple's, a record's, and a
+    /// proc's shape merge `Array`'s, `Hash`'s, and `Proc`'s, reads each entry of `other`
+    /// when it is first read here instead: reading one converts and substitutes, which draws
+    /// no fresh variable, so the entries answer the same.
     pub fn merge(&mut self, other: &Methods, choose: Option<&ChooseEntry>, h: &dyn Hierarchy) {
+        if let (Table::Built(mine), Table::Definition(theirs)) = (&self.table, &other.table)
+            && mine.is_empty()
+            && !self.public_only
+            && theirs.own.is_empty()
+        {
+            let source = MergedSource {
+                from: other.clone(),
+                source: theirs.source.clone(),
+            };
+            self.table = Table::Definition(Rc::new(DefinitionTable::new(
+                Rc::new(source),
+                theirs.without_private || other.public_only,
+            )));
+            self.resolved = Rc::default();
+            return;
+        }
         for (name, entry) in other.each(h) {
             let entry = match (choose, self.raw(&name)) {
                 (Some(choose), Some(old)) => choose(old, &entry),
@@ -528,8 +654,7 @@ impl Methods {
     /// that a lazy entry not yet forced is listed.
     fn listed(&self, name: &str) -> bool {
         if let Table::Definition(t) = &self.table
-            && let Some(i) = t.source.position(name)
-            && t.slots[i].get().is_none()
+            && t.unmade(name) == Some(true)
         {
             return true;
         }
@@ -540,6 +665,16 @@ impl Methods {
             Some(Slot { entry, lazy: None }) => entry.has_method_type(),
             None => false,
         }
+    }
+}
+
+impl DefinitionTable {
+    /// Whether the entry of `name` is private, without making it.
+    fn slot_private(&self, name: &str) -> Option<bool> {
+        if let Some(s) = self.own.get_by(name) {
+            return Some(s.entry.private_method);
+        }
+        self.source_position(name).map(|i| self.source.is_private(i))
     }
 }
 

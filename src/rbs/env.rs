@@ -267,6 +267,15 @@ impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
         self.index.get(k).map(|&i| &mut self.entries[i].1)
     }
 
+    /// `contains_key` by a borrowed key.
+    pub fn contains_key_by<Q>(&self, k: &Q) -> bool
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.index.contains_key(k)
+    }
+
     pub fn contains_key(&self, k: &K) -> bool {
         self.index.contains_key(k)
     }
