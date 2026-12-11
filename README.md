@@ -2,23 +2,47 @@
 
 A Ruby type checker, written in Rust, that aims to report exactly what [Steep](https://github.com/soutaro/steep) 2.1.0 reports.
 
-scarp is at an early stage. It reads RBS signatures; it does not type check Ruby code yet.
+`scarp check` reads the same `Steepfile` and signatures as `steep check` and reports the same diagnostics: the same files, ranges, severities, codes, and messages. `--save-expectations` writes the same YAML as Steep's.
 
 ## Status
 
-| Stage | State |
-| --- | --- |
-| Read RBS signatures | Same tree as the rbs gem 4.2.0 on all 250 core and stdlib files |
-| Read the Steepfile | Not yet |
-| Signature diagnostics | Not yet |
-| Ruby diagnostics | Not yet |
+Every number below compares `scarp check` with `steep check` run on the same checkout.
+
+| Corpus | Steep's diagnostics | scarp matches | scarp reports extra |
+| --- | --- | --- | --- |
+| Steep's 44 smoke projects (v2.1.0) | 303 | 303 | 0 |
+| Steep's own repository (v2.1.0), default level | 11 | 11 | 0 |
+| Steep's own repository (v2.1.0), `--severity-level=hint` | 3117 | 3117 | 0 |
+
+The layers under the checker are held to the reference on their own:
+
+| Layer | Compared with | Result |
+| --- | --- | --- |
+| Ruby tree | Steep's parser on every bundled gem and Prism's fixtures | Same tree, except two fixtures with a non-UTF-8 magic comment |
+| RBS tree | the rbs gem on every core and stdlib file | Same tree |
+| RBS definitions | the rbs gem's `DefinitionBuilder` on core and every stdlib library | 72043 of 72043 names |
+| Steep's types and shapes | Steep's `Factory` and `Interface::Builder` | 11692 of 11692 types, 1558 of 1558 shapes |
+
+Known gaps: RBS inline declarations in Ruby files, the `resolve-type-names: false` directive, and Ruby source in an encoding other than UTF-8.
+
+## Usage
+
+```sh
+scarp check                       # like `steep check`
+scarp check --save-expectations   # like `steep check --save-expectations`
+scarp check --jobs=2              # number fresh type variables as Steep does with 2 workers
+```
+
+scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
 
 ## Development
 
 ```sh
-bundle install   # steep 2.1.0 and rbs 4.2.0, the reference implementation
-cargo test
-cargo run -- rbs-dump path/to/file.rbs
+bundle install                 # steep 2.1.0 and rbs 4.2.0, the reference implementation
+test/support/fetch-corpora     # Steep and Prism sources the parity tests read
+cargo test --release
+cargo build --release && bundle exec ruby test/compat/run.rb   # the smoke numbers above
+bundle exec ruby test/compat/run.rb --real --severity-level hint   # Steep's own repository
 ```
 
 See [docs/design.md](docs/design.md) for how scarp is built and how compatibility is measured.
