@@ -801,9 +801,9 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
 /// The value of an `int`, `str`, or `sym` node as a literal type's value.
 fn node_literal(node: &Node) -> Option<Lit> {
     match (node.ty, node.children.first()?) {
-        ("int", Value::Int(s)) => Some(Lit::Integer(s.clone())),
-        ("str", Value::Str(b)) => Some(Lit::String(String::from_utf8_lossy(b).into_owned())),
-        ("sym", Value::Sym(s)) => Some(Lit::Symbol(s.clone())),
+        ("int", Value::Int(s)) => Some(Lit::Integer(s.as_str().into())),
+        ("str", Value::Str(b)) => Some(Lit::String(String::from_utf8_lossy(b).into_owned().into())),
+        ("sym", Value::Sym(s)) => Some(Lit::Symbol(s.as_str().into())),
         _ => None,
     }
 }

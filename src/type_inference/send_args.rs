@@ -266,7 +266,7 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
         let mut types: Vec<Ty> = self
             .all_keys()
             .into_iter()
-            .map(|k| Ty::Literal(Lit::Symbol(k)))
+            .map(|k| Ty::Literal(Lit::Symbol(k.into())))
             .collect();
         if self.rest_type().is_some() {
             types.push(SYMBOL.instance_type(vec![]));
@@ -316,7 +316,7 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
                         Some((
                             ArgItem::ArgTypePairs {
                                 pairs: vec![
-                                    (key_node, Ty::Literal(Lit::Symbol(key.clone()))),
+                                    (key_node, Ty::Literal(Lit::Symbol(key.as_str().into()))),
                                     (value_node, vt.clone()),
                                 ],
                             },
@@ -379,7 +379,7 @@ impl<'a, 'p> KeywordArgs<'a, 'p> {
         let mut unexpected: Option<Option<String>> = None;
         for key in keys {
             let name = match key {
-                Lit::Symbol(s) => Some(s.as_str()),
+                Lit::Symbol(s) => Some(&**s),
                 _ => None,
             };
             if let Some(t) = name.and_then(|n| self.keyword_type(n)) {

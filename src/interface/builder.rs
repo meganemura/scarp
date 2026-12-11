@@ -893,7 +893,7 @@ fn intersection_shape(h: &dyn Hierarchy, ty: &Ty, shapes: Vec<Shape>) -> Shape {
 fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
     let mut shape = Shape::new(tuple.clone(), true);
     shape.methods.merge(&array_shape.methods, None, h);
-    let index = |i: usize| Ty::Literal(Lit::Integer(i.to_string()));
+    let index = |i: usize| Ty::Literal(Lit::Integer(i.to_string().into()));
 
     let aref = array_shape.methods.get("[]", h)?;
     let mut os = overloads_of(

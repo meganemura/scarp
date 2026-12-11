@@ -822,9 +822,9 @@ fn decl_annotations(decl: &crate::rbs::ast::Decl) -> &[crate::rbs::ast::Annotati
 /// The literal of a `str`, `sym`, or `int` node's value.
 pub fn literal_of(v: &Value) -> Option<Lit> {
     match v {
-        Value::Int(s) => Some(Lit::Integer(s.clone())),
-        Value::Sym(s) => Some(Lit::Symbol(s.clone())),
-        Value::Str(b) => Some(Lit::String(String::from_utf8_lossy(b).into_owned())),
+        Value::Int(s) => Some(Lit::Integer(s.as_str().into())),
+        Value::Sym(s) => Some(Lit::Symbol(s.as_str().into())),
+        Value::Str(b) => Some(Lit::String(String::from_utf8_lossy(b).into_owned().into())),
         _ => None,
     }
 }

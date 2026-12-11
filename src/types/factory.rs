@@ -109,17 +109,17 @@ pub fn normalize_args(params: &[RbsTypeParam], args: &[RbsType]) -> Vec<RbsType>
 fn lit(l: &Literal) -> Lit {
     match l {
         Literal::Integer(s) => Lit::integer(s),
-        Literal::String(s) => Lit::String(s.clone()),
-        Literal::Symbol(s) => Lit::Symbol(s.clone()),
+        Literal::String(s) => Lit::String(s.as_str().into()),
+        Literal::Symbol(s) => Lit::Symbol(s.as_str().into()),
         Literal::Bool(b) => Lit::Bool(*b),
     }
 }
 
 fn lit_1(l: &Lit) -> Literal {
     match l {
-        Lit::Integer(s) => Literal::Integer(s.clone()),
-        Lit::String(s) => Literal::String(s.clone()),
-        Lit::Symbol(s) => Literal::Symbol(s.clone()),
+        Lit::Integer(s) => Literal::Integer(s.to_string()),
+        Lit::String(s) => Literal::String(s.to_string()),
+        Lit::Symbol(s) => Literal::Symbol(s.to_string()),
         Lit::Bool(b) => Literal::Bool(*b),
     }
 }

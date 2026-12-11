@@ -20,11 +20,13 @@ use crate::rbs::ast::TypeName;
 
 /// The Ruby value of a literal type. An integer keeps its decimal digits,
 /// so a literal wider than 64 bits prints as Ruby prints it.
+///
+/// The text is shared, as a type's lists are, which also keeps every `Ty` at 32 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lit {
-    Integer(String),
-    String(String),
-    Symbol(String),
+    Integer(std::rc::Rc<str>),
+    String(std::rc::Rc<str>),
+    Symbol(std::rc::Rc<str>),
     Bool(bool),
 }
 
@@ -38,18 +40,18 @@ impl Lit {
         };
         let digits = digits.trim_start_matches('0');
         if digits.is_empty() {
-            Lit::Integer("0".to_string())
+            Lit::Integer("0".to_string().into())
         } else if neg {
-            Lit::Integer(format!("-{digits}"))
+            Lit::Integer(format!("-{digits}").into())
         } else {
-            Lit::Integer(digits.to_string())
+            Lit::Integer(digits.to_string().into())
         }
     }
 
     /// `value.inspect`.
     pub fn inspect(&self) -> String {
         match self {
-            Lit::Integer(s) => s.clone(),
+            Lit::Integer(s) => s.to_string(),
             Lit::String(s) => inspect::string(s),
             Lit::Symbol(s) => inspect::symbol(s),
             Lit::Bool(b) => b.to_string(),
@@ -59,7 +61,7 @@ impl Lit {
     /// `value.to_s`, which `Record#to_s` sorts keys by.
     pub fn to_s(&self) -> String {
         match self {
-            Lit::Integer(s) | Lit::String(s) | Lit::Symbol(s) => s.clone(),
+            Lit::Integer(s) | Lit::String(s) | Lit::Symbol(s) => s.to_string(),
             Lit::Bool(b) => b.to_string(),
         }
     }
