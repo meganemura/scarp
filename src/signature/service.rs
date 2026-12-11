@@ -176,12 +176,15 @@ pub fn target_diagnostics(
     check_target(project, index, sources, None)
 }
 
+/// A resolved library environment and the files it was read from.
+type KeptLibraries = (Vec<PathBuf>, Environment);
+
 thread_local! {
     /// The resolved library environments this thread loaded, by the files they read, when the
     /// thread keeps them: `steep check`'s targets usually load the same libraries, and loading
     /// and resolving them again cost more than copying the entries, which share their
     /// declarations.
-    static LIBRARIES: std::cell::RefCell<Option<Vec<(Vec<PathBuf>, Environment)>>> =
+    static LIBRARIES: std::cell::RefCell<Option<Vec<KeptLibraries>>> =
         const { std::cell::RefCell::new(None) };
 }
 
