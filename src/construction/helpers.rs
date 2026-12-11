@@ -194,6 +194,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// builder answers no shape there.
     pub fn calculate_interface(&self, ty: &Ty, private: bool) -> Option<Shape> {
         let config = self.builder_config();
+        if let Some(shape) = self.hierarchy().builder().kept_interface(ty, &config, private) {
+            return Some(shape);
+        }
         let Some(shape) = self
             .hierarchy()
             .builder()
@@ -208,7 +211,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
             return None;
         };
-        Some(if private { shape } else { shape.public_shape() })
+        let shape = if private { shape } else { shape.public_shape() };
+        self.hierarchy()
+            .builder()
+            .keep_interface(ty, &config, private, &shape);
+        Some(shape)
     }
 
     /// `calculate_interface(type, method_name, private:)`.

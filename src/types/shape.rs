@@ -19,7 +19,7 @@ use super::ty::{FreeVar, Ty};
 use crate::rbs::definition::TypeDef;
 use crate::rbs::env::OrderedMap;
 /// `Interface::Builder::Config`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BuilderConfig {
     pub self_type: Option<Ty>,
     pub class_type: Option<Ty>,

@@ -35,6 +35,12 @@ pub struct Builder {
     object_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     singleton_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     union_shape_cache: RefCell<HashMap<Ty, Option<Shape>>>,
+    /// The answers of `TypeConstruction#calculate_interface`, by type, config, and privacy.
+    /// Steep builds a new substituted shape on every call; building one draws no fresh
+    /// variable and the lazy entries it reads are shared, so the shape built the first time
+    /// answers every later call the same, and keeping it saves rebuilding it and resolving
+    /// its entries again.
+    interface_cache: RefCell<HashMap<(Ty, BuilderConfig, bool), Shape>>,
     /// The cache of `subtyping`, the check Steep memoizes on the builder for joining
     /// overloads, so a relation settled once is not checked again (and draws no fresh
     /// variables again).
@@ -137,6 +143,7 @@ impl Builder {
             object_shape_cache: RefCell::default(),
             singleton_shape_cache: RefCell::default(),
             union_shape_cache: RefCell::default(),
+            interface_cache: RefCell::default(),
             subtyping_cache: RefCell::default(),
         }
     }
@@ -147,7 +154,23 @@ impl Builder {
         self.object_shape_cache.borrow_mut().clear();
         self.singleton_shape_cache.borrow_mut().clear();
         self.union_shape_cache.borrow_mut().clear();
+        self.interface_cache.borrow_mut().clear();
         *self.subtyping_cache.borrow_mut() = Cache::default();
+    }
+
+    /// The shape `calculate_interface` answered for `ty` under `config`, if it was kept.
+    pub fn kept_interface(&self, ty: &Ty, config: &BuilderConfig, private: bool) -> Option<Shape> {
+        self.interface_cache
+            .borrow()
+            .get(&(ty.clone(), config.clone(), private))
+            .cloned()
+    }
+
+    /// Keeps the shape `calculate_interface` answered.
+    pub fn keep_interface(&self, ty: &Ty, config: &BuilderConfig, private: bool, shape: &Shape) {
+        self.interface_cache
+            .borrow_mut()
+            .insert((ty.clone(), config.clone(), private), shape.clone());
     }
 
     /// `shape(type, config)`.
