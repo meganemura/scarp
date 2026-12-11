@@ -381,7 +381,7 @@ impl SignatureDiagnostic {
             },
             message: self.full_message(),
             code: self.diagnostic_code(),
-            call: None,
+            facts: None,
         })
     }
 }

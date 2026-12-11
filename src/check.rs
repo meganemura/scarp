@@ -32,6 +32,8 @@ pub struct Options {
     pub json: bool,
     /// `--output PATH`: where the JSON document goes; standard output without it.
     pub output: Option<PathBuf>,
+    /// `--calls`: every call of every Ruby file in the JSON document.
+    pub calls: bool,
 }
 
 /// One file a target checks, with what scarp found in it.
@@ -39,6 +41,9 @@ pub struct Checked {
     /// Relative to the Steepfile's directory, as Steep prints it.
     pub path: String,
     pub diagnostics: Vec<Diagnostic>,
+    /// For a Ruby file under `--format=json` or `scarp stats`: its status, its unchecked code,
+    /// and its calls.
+    pub facts: Option<crate::json_facts::RubyFacts>,
 }
 
 /// Every file of every target, in Steep's order (`each_path_in_target`).
@@ -152,6 +157,7 @@ struct TargetWork<'x> {
 struct Found {
     ruby: HashMap<String, Vec<Diagnostic>>,
     signatures: HashMap<String, Vec<Diagnostic>>,
+    facts: HashMap<String, crate::json_facts::RubyFacts>,
 }
 
 /// Every file with its diagnostics, before the severity level filter, as `steep check` with
@@ -225,6 +231,7 @@ pub fn check(
         let f = result?;
         found.ruby.extend(f.ruby);
         found.signatures.extend(f.signatures);
+        found.facts.extend(f.facts);
     }
     timing("workers joined", started);
     let owners: HashMap<String, usize> = crate::signature::service::signature_paths(project)
@@ -244,7 +251,22 @@ pub fn check(
             } else {
                 Vec::new()
             };
-            Checked { path, diagnostics }
+            // Every target that lists a Ruby file reads the one typing of it, as Steep keeps
+            // one `SourceFile` per path; a file never checked is one whose target did not load.
+            let facts =
+                (!signature && ruby_owners.contains_key(&path) && crate::json_facts::recording())
+                    .then(|| {
+                        found
+                            .facts
+                            .get(&path)
+                            .cloned()
+                            .unwrap_or_else(crate::json_facts::RubyFacts::signature_error)
+                    });
+            Checked {
+                path,
+                diagnostics,
+                facts,
+            }
         })
         .collect())
 }
@@ -364,6 +386,9 @@ fn run_workers(
                         .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
                     let ds = (w.check_ruby)(&code, &job.path, cache);
                     found.ruby.insert(job.path.clone(), ds);
+                    if let Some(facts) = crate::json_facts::take_file() {
+                        found.facts.insert(job.path.clone(), facts);
+                    }
                 }
             }
             if leave_to_exit() {
@@ -487,6 +512,8 @@ pub fn run(options: &Options) -> Result<i32, String> {
     let sources = library_sources()?;
     timing("library sources found", started);
     crate::json_output::set_recording(options.json);
+    crate::json_facts::set_recording(options.json);
+    crate::json_facts::set_call_sites(options.json && options.calls);
     let mut checked = check(
         &project,
         &sources,
@@ -524,7 +551,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
         }
     }
     if options.json {
-        return write_json(&project, &checked, options.output.as_deref());
+        return write_json(&project, &sources, &checked, options.output.as_deref());
     }
     let total: usize = checked.iter().map(|c| c.diagnostics.len()).sum();
     if total == 0 {
@@ -552,6 +579,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
 /// and the exit status of the console report (1 when anything is reported).
 fn write_json(
     project: &Steepfile,
+    sources: &LibrarySources,
     checked: &[Checked],
     output: Option<&Path>,
 ) -> Result<i32, String> {
@@ -570,9 +598,11 @@ fn write_json(
             path: &c.path,
             signature: signatures.contains(&c.path),
             diagnostics: &c.diagnostics,
+            ruby: c.facts.as_ref(),
         })
         .collect();
-    let text = crate::json_output::document(&files);
+    let targets = crate::json_targets::targets(project, sources);
+    let text = crate::json_output::document(&files, &targets);
     match output {
         Some(path) => std::fs::write(path, text)
             .map_err(|e| format!("cannot write {}: {e}", display(path)))?,

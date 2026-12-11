@@ -181,6 +181,25 @@ pub fn type_check_with_cache<'a>(
     cursor: Option<usize>,
     cache: &mut Cache,
 ) -> Typing<'a> {
+    type_check_with_cursors(
+        source,
+        sub,
+        constant_resolver,
+        cursor.into_iter().collect(),
+        cache,
+    )
+}
+
+/// `type_check_with_cache` with several cursors, whose contexts the typing's
+/// `cursor_context().context_of(n)` answers: one check where Steep needs one per
+/// cursor.
+pub fn type_check_with_cursors<'a>(
+    source: &'a Source,
+    sub: &'a Subtyping<'a>,
+    constant_resolver: &'a ConstantResolver<'a>,
+    cursors: Vec<usize>,
+    cache: &mut Cache,
+) -> Typing<'a> {
     let mut check = Check::new(sub.hierarchy);
     check.cache = std::mem::take(cache);
     let shared = Shared {
@@ -261,7 +280,7 @@ pub fn type_check_with_cache<'a>(
         Rc::new(TypeVariableContext::empty()),
     ));
     let size = String::from_utf8_lossy(&source.text).chars().count();
-    let typing = Typing::new(size, Some(context.clone()), cursor);
+    let typing = Typing::with_cursors(size, Some(context.clone()), cursors);
     if let Some(node) = source.node.as_deref() {
         let construction = TypeConstruction {
             shared: &shared,

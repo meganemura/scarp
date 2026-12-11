@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH]]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -32,6 +32,7 @@ fn main() -> ExitCode {
                 jobs: scarp::jobs_option::JobsOption::default(),
                 json: false,
                 output: None,
+                calls: false,
             };
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
@@ -52,6 +53,8 @@ fn main() -> ExitCode {
                 }
                 if arg == "--format=json" {
                     options.json = true;
+                } else if arg == "--calls" {
+                    options.calls = true;
                 } else if let Some(v) = arg.strip_prefix("--output=") {
                     options.output = Some(PathBuf::from(v));
                 } else if arg == "--output" {
@@ -92,6 +95,50 @@ fn main() -> ExitCode {
                 .expect("spawn")
                 .join()
                 .unwrap_or_else(|_| Err("scarp check panicked".to_string()));
+            match result {
+                Ok(code) => ExitCode::from(code as u8),
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some("stats") => {
+            let mut options = scarp::stats::Options {
+                steepfile: PathBuf::from("Steepfile"),
+                jobs: scarp::jobs_option::JobsOption::default(),
+            };
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                let jobs = if arg == "-j" || arg == "--jobs" {
+                    Some(rest.next().map(String::as_str).unwrap_or(""))
+                } else if let Some(v) = arg.strip_prefix("--jobs=") {
+                    Some(v)
+                } else {
+                    arg.strip_prefix("-j")
+                };
+                if let Some(v) = jobs {
+                    if let Err(e) = options.jobs.set_from_option(v) {
+                        eprintln!("{e}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                } else if let Some(v) = arg.strip_prefix("--steepfile=") {
+                    options.steepfile = PathBuf::from(v);
+                } else if arg == "--format=csv" {
+                    // The table format is for a terminal; scarp prints the CSV, which is what
+                    // `steep stats` prints when its output is not a terminal.
+                } else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+            options.jobs.setup_for_ci(std::env::var_os("CI").is_some());
+            let result = std::thread::Builder::new()
+                .stack_size(512 * 1024 * 1024)
+                .spawn(move || scarp::stats::run(&options))
+                .expect("spawn")
+                .join()
+                .unwrap_or_else(|_| Err("scarp stats panicked".to_string()));
             match result {
                 Ok(code) => ExitCode::from(code as u8),
                 Err(message) => {

@@ -32,6 +32,8 @@ scarp check                       # like `steep check`
 scarp check --save-expectations   # like `steep check --save-expectations`
 scarp check --jobs=2              # number fresh type variables as Steep does with 2 workers
 scarp check --format=json         # the diagnostics, with the call each sits on, as JSON
+scarp check --format=json --calls # and every call of every Ruby file with its types
+scarp stats                       # like `steep stats --format=csv`
 ```
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).

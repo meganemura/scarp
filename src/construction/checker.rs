@@ -10,7 +10,7 @@ use crate::rbs::resolver::ConstantResolver;
 use crate::ruby::source::Source;
 use crate::services::type_check::{RubyChecker, TypeCheck};
 
-use super::{Subtyping, type_check_with_cache};
+use super::{Subtyping, type_check_with_cache, type_check_with_cursors};
 use crate::types::subtyping::cache::Cache;
 
 pub struct Checker;
@@ -32,33 +32,45 @@ impl RubyChecker for Checker {
                 let typing = type_check_with_cache(source, &sub, constant_resolver, None, cache);
                 let mut errors = typing.errors().clone();
                 if crate::json_output::recording() {
-                    // The self type under a cursor comes from a second check with that cursor,
-                    // as it does from Steep's. It starts from the counter this check started
-                    // from and a cache of its own, and puts the counter back, so the files
-                    // after it name their fresh variables as `steep check` does.
-                    let mut self_type_at = |cursor: usize| {
+                    // The context under a cursor comes from a second check with the cursors,
+                    // as it does from Steep, where each cursor is a check of its own. It starts
+                    // from the counter this check started from and a cache of its own, and puts
+                    // the counter back, so the files after it name their fresh variables as
+                    // `steep check` does.
+                    let mut contexts_at = |cursors: &[usize]| {
                         let after = crate::types::Ty::swap_fresh_counter(counter);
                         let mut own = Cache::default();
-                        let t = type_check_with_cache(
+                        let t = type_check_with_cursors(
                             source,
                             &sub,
                             constant_resolver,
-                            Some(cursor),
+                            cursors.to_vec(),
                             &mut own,
                         );
-                        let self_type = t
-                            .cursor_context()
-                            .context()
-                            .map(|c| c.self_type.to_string());
+                        let cursor = t.cursor_context();
+                        let contexts = (0..cursors.len())
+                            .map(|i| {
+                                cursor
+                                    .context_of(i)
+                                    .map(|c| crate::json_output::ContextInfo::of(&c))
+                            })
+                            .collect();
                         crate::types::Ty::swap_fresh_counter(after);
-                        self_type
+                        contexts
                     };
-                    crate::json_output::attach_calls(
+                    crate::json_output::attach_facts(
                         &mut errors,
                         source.node.as_deref(),
                         &typing,
-                        &mut self_type_at,
+                        &mut contexts_at,
                     );
+                }
+                if crate::json_facts::recording() {
+                    crate::json_facts::hand_over_typing(crate::json_facts::typing_facts(
+                        source.node.as_deref(),
+                        &typing,
+                        crate::json_facts::call_sites(),
+                    ));
                 }
                 errors
             }))

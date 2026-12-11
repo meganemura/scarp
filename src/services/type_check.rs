@@ -386,7 +386,7 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
         severity,
         message: d.full_message(),
         code: d.diagnostic_code(),
-        call: d.call.clone(),
+        facts: d.facts.clone(),
     })
 }
 
@@ -412,7 +412,7 @@ pub fn library_rbs_errors(code: &[u8], errors: &[Kind], config: &RubyConfig) -> 
                 node_type: None,
                 location: None,
                 node_id: None,
-                call: None,
+                facts: None,
             };
             Some(Diagnostic {
                 start,
@@ -420,7 +420,7 @@ pub fn library_rbs_errors(code: &[u8], errors: &[Kind], config: &RubyConfig) -> 
                 severity: severity_for(config, &d)?,
                 message: d.full_message(),
                 code: d.diagnostic_code(),
-                call: None,
+                facts: None,
             })
         })
         .collect()
@@ -442,11 +442,21 @@ pub fn check_file(
     config: &RubyConfig,
 ) -> Vec<Diagnostic> {
     let Some(buffer) = reencode(code, path) else {
+        if crate::json_facts::recording() {
+            let text = SourceText::new(&Buffer {
+                text: code.to_vec(),
+                binary: true,
+            });
+            crate::json_facts::finish_file(&SourceFile::NoData, code, &text, rbs_located);
+        }
         return Vec::new();
     };
     let text = SourceText::new(&buffer);
-    type_check_buffer(&buffer, path, factory, check)
-        .diagnostics(&text)
+    let file = type_check_buffer(&buffer, path, factory, check);
+    if crate::json_facts::recording() {
+        crate::json_facts::finish_file(&file, &buffer.text, &text, rbs_located);
+    }
+    file.diagnostics(&text)
         .iter()
         .filter_map(|d| format(d, config, &text))
         .collect()

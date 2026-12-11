@@ -35,6 +35,8 @@ scarp check                       # `steep check` と同じ
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
 scarp check --jobs=2              # Steep を 2 ワーカーで動かしたときと同じ番号で型変数を付ける
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
+scarp check --format=json --calls # すべての Ruby ファイルのすべてのメソッド呼び出しと型も出す
+scarp stats                       # `steep stats --format=csv` と同じ
 ```
 
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。

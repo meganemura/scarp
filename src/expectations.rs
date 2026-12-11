@@ -144,7 +144,7 @@ fn read(text: &str) -> Result<Vec<(String, Vec<Diagnostic>)>, String> {
                 severity,
                 message: string(d.get("message")),
                 code: string(d.get("code")),
-                call: None,
+                facts: None,
             });
         }
         // A later entry of the same file replaces an earlier one, as in Steep's hash.
