@@ -395,21 +395,33 @@ fn timing(what: &str, since: std::time::Instant) {
 /// and the gems Ruby has installed, seen through the bundle when there is one.
 /// `SCARP_GEM_PATH` (directories joined with `:`) stands for `Gem.path`.
 pub fn library_sources() -> Result<LibrarySources, String> {
-    let rbs_dir = rbs_dir()?;
-    let paths: Vec<PathBuf> = match std::env::var_os("SCARP_GEM_PATH") {
-        Some(p) => std::env::split_paths(&p).collect(),
-        None => {
-            let out = std::process::Command::new("ruby")
+    let cannot = |e: std::io::Error| {
+        format!("cannot run ruby to find the gem paths (set SCARP_GEM_PATH): {e}")
+    };
+    let given = std::env::var_os("SCARP_GEM_PATH");
+    // A Ruby takes about 60 ms to start, so the one that prints the gem paths runs while
+    // `rbs_dir` runs the other.
+    let gem_path_ruby = match given {
+        Some(_) => None,
+        None => Some(
+            std::process::Command::new("ruby")
                 .args(["-e", "print Gem.path.join(%q(\n))"])
-                .output()
-                .map_err(|e| {
-                    format!("cannot run ruby to find the gem paths (set SCARP_GEM_PATH): {e}")
-                })?;
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .map_err(cannot)?,
+        ),
+    };
+    let rbs_dir = rbs_dir()?;
+    let paths: Vec<PathBuf> = match (given, gem_path_ruby) {
+        (Some(p), _) => std::env::split_paths(&p).collect(),
+        (None, Some(ruby)) => {
+            let out = ruby.wait_with_output().map_err(cannot)?;
             String::from_utf8_lossy(&out.stdout)
                 .lines()
                 .map(PathBuf::from)
                 .collect()
         }
+        (None, None) => unreachable!("started above"),
     };
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     Ok(LibrarySources {
