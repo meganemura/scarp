@@ -6,7 +6,8 @@
 //! every call with its types; and what the Steepfile says of each target. This runs both on each
 //! of Steep's smoke projects (`tmp/steep/smoke/*/`) and on `test/fixtures/json_output`, a model
 //! with receiverless calls inside lambdas, keyword arguments, an untyped call chain, a syntax
-//! error, an annotation syntax error, and a signature error, and `app/room.rb`, with the calls
+//! error, an annotation syntax error, a signature error, braced hashes as arguments, a `super`
+//! outside a method (`app/hooks.rb`, where Steep raises), and `app/room.rb`, with the calls
 //! Steep records on nodes it builds (`when`, `super`, operator assignments), the roots of untyped
 //! chains, typed calls, diagnostics on arguments, and a multibyte string; and compares them line
 //! by line.
@@ -65,13 +66,36 @@ fn items(document: &str) -> BTreeMap<(String, &'static str), Vec<String>> {
         } else if line.starts_with("  {") {
             ("call", object())
         } else if line.starts_with(" {") {
-            ("diagnostic", object())
+            ("diagnostic", without_backtrace(&object()))
         } else {
             continue;
         };
         out.entry((current.clone(), kind)).or_default().push(text);
     }
     out
+}
+
+/// A `Ruby::UnexpectedError` diagnostic's message without its detail lines. Steep's
+/// `full_message` lists the backtrace of the Ruby exception, frames of Steep's own source
+/// files, which a port has no counterpart of; the header line before it is compared.
+fn without_backtrace(line: &str) -> String {
+    const MESSAGE: &str = ",\"message\":\"";
+    if !line.contains("\"code\":\"Ruby::UnexpectedError\"") {
+        return line.to_string();
+    }
+    let Some(at) = line.find(MESSAGE) else {
+        return line.to_string();
+    };
+    let start = at + MESSAGE.len();
+    // The end of the JSON string: the first quote no backslash escapes.
+    let bytes = line.as_bytes();
+    let mut end = start;
+    while end < bytes.len() && bytes[end] != b'"' {
+        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    let message = &line[start..end.min(line.len())];
+    let header = message.split("\\n").next().unwrap_or(message);
+    format!("{}{header}{}", &line[..start], &line[end.min(line.len())..])
 }
 
 #[derive(Default)]
@@ -216,10 +240,22 @@ fn json_output_reads_as_steeps_typing() {
         ),
         ("\"keywords\":{\"at\":", "a call with keyword arguments"),
         (
+            "\"entries\":{\"state\":\"::String\",\"count\":\"::Integer\"}",
+            "a braced hash argument with symbol and string keys",
+        ),
+        (
+            "\"call\":{\"method_name\":\"lookup\",\"receiver_type\":\"self\",\"return_type\":\"untyped\",\"start\":{\"line\":11,\"column\":4},\"end\":{\"line\":11,\"column\":39}",
+            "the range of a call a diagnostic is on",
+        ),
+        (
             "\"receiver_chain\":[{\"node\":\"send\"",
             "an untyped call chain",
         ),
         ("\"reason\":\"syntax_error\"", "a syntax error"),
+        (
+            "\"reason\":\"unexpected_error\",\"start\":{\"line\":2,\"column\":24}",
+            "a `super` outside a method, where Steep raises",
+        ),
         (
             "\"reason\":\"annotation_syntax_error\"",
             "an annotation syntax error",

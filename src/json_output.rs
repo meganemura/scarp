@@ -136,10 +136,15 @@ impl ContextInfo {
 
 /// The call a diagnostic's node makes, as `typing.call_of(node:)` and `typing.type_of(node:)`
 /// print them with Steep's `to_s`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CallInfo {
     /// The call record, when the typing holds one for the node.
     pub method: Option<CallRecord>,
+    /// The send's range in bytes of the parser text, without a block on it, as `enclosing_call`
+    /// and `--calls` give a send's range.
+    pub bytes: Range,
+    /// The same range in lines and characters, filled in when the diagnostic is formatted.
+    pub range: (Position, Position),
     pub arguments: Arguments,
     /// For a call without a receiver: the self type of the innermost context at the start of
     /// the call, which is what `self` there means.
@@ -170,22 +175,10 @@ impl Arguments {
         for arg in nodes {
             match arg.ty {
                 "kwargs" => {
+                    out.keywords = Self::symbol_pairs(arg, type_of);
                     for item in arg.children.iter().filter_map(Value::node) {
-                        match item.ty {
-                            "pair" => {
-                                let key = item.child_node(0);
-                                if let (Some(Value::Sym(name)), Some(value)) = (
-                                    key.filter(|k| k.ty == "sym")
-                                        .and_then(|k| k.children.first()),
-                                    item.child_node(1),
-                                ) {
-                                    out.keywords.push((name.clone(), type_of(value)));
-                                }
-                            }
-                            "kwsplat" => out
-                                .keyword_splats
-                                .push(item.child_node(0).and_then(type_of)),
-                            _ => {}
+                        if item.ty == "kwsplat" {
+                            out.keyword_splats.push(item.child_node(0).and_then(type_of));
                         }
                     }
                 }
@@ -193,7 +186,31 @@ impl Arguments {
                 _ => out.arguments.push(Argument {
                     node: arg.ty.to_string(),
                     ty: type_of(arg),
+                    entries: (arg.ty == "hash").then(|| Self::symbol_pairs(arg, type_of)),
                 }),
+            }
+        }
+        out
+    }
+
+    /// The `key: value` pairs of a `kwargs` or `hash` node whose key is a symbol literal, each
+    /// with the type of its value.
+    fn symbol_pairs(
+        hash: &Node,
+        type_of: &dyn Fn(&Node) -> Option<String>,
+    ) -> Vec<(String, Option<String>)> {
+        let mut out = Vec::new();
+        for item in hash.children.iter().filter_map(Value::node) {
+            if item.ty != "pair" {
+                continue;
+            }
+            let key = item.child_node(0);
+            if let (Some(Value::Sym(name)), Some(value)) = (
+                key.filter(|k| k.ty == "sym")
+                    .and_then(|k| k.children.first()),
+                item.child_node(1),
+            ) {
+                out.push((name.clone(), type_of(value)));
             }
         }
         out
@@ -212,6 +229,11 @@ pub struct CallRecord {
 pub struct Argument {
     pub node: String,
     pub ty: Option<String>,
+    /// For a braced hash (`where({a: 1})`): each `key: value` pair whose key is a symbol
+    /// literal, with the type of the value, as `keywords` gives the keyword arguments. A tool
+    /// that reads the conditions of a query needs the values' types, and the hash's own type
+    /// (`::Hash[::Symbol, ::Integer]`) has joined them. `None` for any other node.
+    pub entries: Option<Vec<(String, Option<String>)>>,
 }
 
 /// The send node of a call node: itself, or a block's call. `None` for any other node, and for
@@ -381,6 +403,8 @@ pub fn attach_facts<'a>(
                     receiver_type: c.receiver_type.to_string(),
                     return_type: c.return_type.to_string(),
                 }),
+                bytes: send.expression().unwrap_or(Range::new(0, 0)),
+                range: (ORIGIN, ORIGIN),
                 arguments: Arguments::of(
                     send.children.iter().skip(2).filter_map(Value::node),
                     &type_of,
@@ -580,6 +604,8 @@ fn call_info(out: &mut String, c: &CallInfo) {
         None => out.push_str("\"method_name\":null,\"receiver_type\":null,\"return_type\":null"),
     }
     out.push(',');
+    crate::json_facts::position(out, c.range);
+    out.push(',');
     write_arguments(out, &c.arguments);
     if let Some(s) = &c.self_type {
         out.push_str(",\"self_type\":");
@@ -600,18 +626,15 @@ pub fn write_arguments(out: &mut String, c: &Arguments) {
         string(out, &a.node);
         out.push_str(",\"type\":");
         optional(out, &a.ty);
+        if let Some(entries) = &a.entries {
+            out.push_str(",\"entries\":");
+            write_pairs(out, entries);
+        }
         out.push('}');
     }
-    out.push_str("],\"keywords\":{");
-    for (i, (name, ty)) in c.keywords.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        string(out, name);
-        out.push(':');
-        optional(out, ty);
-    }
-    out.push_str("},\"keyword_splats\":[");
+    out.push_str("],\"keywords\":");
+    write_pairs(out, &c.keywords);
+    out.push_str(",\"keyword_splats\":[");
     for (i, ty) in c.keyword_splats.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -623,6 +646,20 @@ pub fn write_arguments(out: &mut String, c: &Arguments) {
         out.push_str(",\"block_pass\":");
         optional(out, b);
     }
+}
+
+/// `{"name":type,...}`: symbol keys to the types of their values.
+fn write_pairs(out: &mut String, pairs: &[(String, Option<String>)]) {
+    out.push('{');
+    for (i, (name, ty)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        string(out, name);
+        out.push(':');
+        optional(out, ty);
+    }
+    out.push('}');
 }
 
 /// A JSON string (RFC 8259): the two characters that must be escaped, and every control

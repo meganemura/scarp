@@ -187,27 +187,42 @@ def arguments_of(typing, arguments)
     next unless arg.is_a?(Parser::AST::Node)
     case arg.type
     when :kwargs
+      info[:keywords] = symbol_pairs(typing, arg)
       arg.children.each do |item|
-        case item.type
-        when :pair
-          key, value = item.children
-          info[:keywords] << [key.children[0].to_s, type_of(typing, value)] if key.type == :sym
-        when :kwsplat
-          info[:splats] << type_of(typing, item.children[0])
-        end
+        info[:splats] << type_of(typing, item.children[0]) if item.type == :kwsplat
       end
     when :block_pass
       info[:block_pass] = [arg.children[0] && type_of(typing, arg.children[0])]
     else
-      info[:arguments] << [arg.type.to_s, type_of(typing, arg)]
+      info[:arguments] << [arg.type.to_s, type_of(typing, arg), (symbol_pairs(typing, arg) if arg.type == :hash)]
     end
   end
   info
 end
 
+# The `key: value` pairs of a `kwargs` or `hash` node whose key is a symbol literal, each with
+# `type_of` its value node.
+def symbol_pairs(typing, hash)
+  hash.children.filter_map do |item|
+    next unless item.type == :pair
+    key, value = item.children
+    [key.children[0].to_s, type_of(typing, value)] if key.type == :sym
+  end
+end
+
+def argument_list_json(arguments)
+  "[" + arguments.map do |node, type, entries|
+    out = +"{\"node\":#{json(node)},\"type\":#{opt(type)}"
+    out << ",\"entries\":#{pairs_json(entries)}" if entries
+    out << "}"
+  end.join(",") + "]"
+end
+
+def pairs_json(pairs) = "{" + pairs.map { "#{json(_1)}:#{opt(_2)}" }.join(",") + "}"
+
 def arguments_json(info)
-  out = +"\"arguments\":[" << info[:arguments].map { "{\"node\":#{json(_1)},\"type\":#{opt(_2)}}" }.join(",") << "]"
-  out << ",\"keywords\":{" << info[:keywords].map { "#{json(_1)}:#{opt(_2)}" }.join(",") << "}"
+  out = +"\"arguments\":" << argument_list_json(info[:arguments])
+  out << ",\"keywords\":" << pairs_json(info[:keywords])
   out << ",\"keyword_splats\":[" << info[:splats].map { opt(_1) }.join(",") << "]"
   out << ",\"block_pass\":#{opt(info[:block_pass][0])}" if info[:block_pass]
   out
@@ -334,26 +349,7 @@ ruby_paths.each do |path, target|
     end
     if send && typing
       call = call_of(typing, node)
-      info = { call: call, arguments: [], keywords: [], splats: [], block_pass: nil }
-      send.children.drop(2).each do |arg|
-        next unless arg.is_a?(Parser::AST::Node)
-        case arg.type
-        when :kwargs
-          arg.children.each do |item|
-            case item.type
-            when :pair
-              key, value = item.children
-              info[:keywords] << [key.children[0].to_s, type_of(typing, value)] if key.type == :sym
-            when :kwsplat
-              info[:splats] << type_of(typing, item.children[0])
-            end
-          end
-        when :block_pass
-          info[:block_pass] = [arg.children[0] && type_of(typing, arg.children[0])]
-        else
-          info[:arguments] << [arg.type.to_s, type_of(typing, arg)]
-        end
-      end
+      info = arguments_of(typing, send.children.drop(2)).merge(call: call, range: send.loc.expression)
       if send.children[0].nil?
         reruns << [info, :self_type, path, target, node.loc.expression.begin_pos, counter, file.content]
       end
@@ -472,10 +468,7 @@ def call_json(info)
   else
     out << "\"method_name\":null,\"receiver_type\":null,\"return_type\":null"
   end
-  out << ",\"arguments\":[" << info[:arguments].map { "{\"node\":#{json(_1)},\"type\":#{opt(_2)}}" }.join(",") << "]"
-  out << ",\"keywords\":{" << info[:keywords].map { "#{json(_1)}:#{opt(_2)}" }.join(",") << "}"
-  out << ",\"keyword_splats\":[" << info[:splats].map { opt(_1) }.join(",") << "]"
-  out << ",\"block_pass\":#{opt(info[:block_pass][0])}" if info[:block_pass]
+  out << "," << range_json(info[:range]) << "," << arguments_json(info)
   out << ",\"self_type\":#{json(info[:self_type])}" if info[:self_type]
   out << "}"
 end

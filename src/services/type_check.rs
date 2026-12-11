@@ -390,6 +390,9 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
             if let Some(e) = &mut f.enclosing_call {
                 e.range = text.lsp_range(e.bytes, false);
             }
+            if let Some(c) = &mut f.call {
+                c.range = text.lsp_range(c.bytes, false);
+            }
             f
         }),
     })
