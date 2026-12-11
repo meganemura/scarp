@@ -99,6 +99,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             None,
             self_hint.clone(),
         );
+        block_constr.set_cursor_body_context(node);
 
         for param in params.each_single_param() {
             block_constr = block_constr
@@ -265,6 +266,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             None,
             None,
         );
+        block_constr.set_cursor_body_context(node);
 
         for param in block_params.params() {
             for p in param.each_param() {

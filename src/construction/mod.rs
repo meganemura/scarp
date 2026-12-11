@@ -333,6 +333,24 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
+    /// `typing.cursor_context.set_node_context(node, context)` and then `set_body_context`, as
+    /// Steep calls them on entering a definition. Only a check with a cursor reads them: the
+    /// self type `--format=json` reports at a receiverless call.
+    pub fn set_cursor_contexts(&self, node: &Node) {
+        let mut cursor = self.typing.cursor_context();
+        cursor.set_node_context(node, self.context.clone());
+        // `None` is a node Steep raises on; a cursor check of such a file is not asked for.
+        let _ = cursor.set_body_context(node, self.context.clone());
+    }
+
+    /// `typing.cursor_context.set_body_context(node, context)`, as a block's construction calls it.
+    pub fn set_cursor_body_context(&self, node: &Node) {
+        let _ = self
+            .typing
+            .cursor_context()
+            .set_body_context(node, self.context.clone());
+    }
+
     /// `with_new_typing(typing)`.
     pub fn with_new_typing(&self, typing: Typing<'a>) -> TypeConstruction<'c, 'a> {
         TypeConstruction {

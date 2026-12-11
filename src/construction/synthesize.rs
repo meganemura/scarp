@@ -1058,6 +1058,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             Some(mc.instance_type.clone()),
             mc.instance_definition.clone(),
         );
+        new.set_cursor_contexts(node);
         new.with_bounds(|| {
             let new = new.synthesize_children(args_node, &[]);
             let return_type_declared = new
@@ -1126,6 +1127,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         };
         let args_node = node.child_node(2).expect("defs args");
         let new = self.for_new_method(&name, node, Some(self_type), definition);
+        new.set_cursor_contexts(node);
         let new = new.synthesize_children(args_node, &[]);
         for arg in each_child_node(args_node) {
             new.synthesize(arg, None, false);
@@ -1219,6 +1221,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         constructor.with_bounds(|| {
             let module_type = constructor.module_context().module_type.clone();
             let constructor = constructor.add_typing(name_node, module_type).constr;
+            constructor.set_cursor_contexts(node);
             if let Some(body) = node.child_node(2) {
                 constructor.synthesize(body, None, false);
             }
@@ -1261,6 +1264,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         constructor.with_bounds(|| {
             let module_type = constructor.module_context().module_type.clone();
             let constructor = constructor.add_typing(name_node, module_type).constr;
+            constructor.set_cursor_contexts(node);
             if let Some(body) = node.child_node(1) {
                 constructor.synthesize(body, None, false);
             }
@@ -1290,6 +1294,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 constr.add_typing(node, Ty::Nil)
             }
             Some(constructor) => {
+                constructor.set_cursor_contexts(node);
                 constructor.with_bounds(|| {
                     if let Some(body) = node.child_node(1) {
                         constructor.synthesize(body, None, false);
