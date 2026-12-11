@@ -130,6 +130,11 @@ pub struct Proc {
     pub self_type: Option<Ty>,
 }
 
+/// The members or arguments of a type, shared: a type is copied far more often than it is
+/// built, into cache keys, check results, shapes, and the typing of each node, and a copy
+/// of a shared list copies no type.
+pub type Tys = std::rc::Rc<[Ty]>;
+
 #[derive(Clone, Debug)]
 pub enum Ty {
     Any,
@@ -147,11 +152,11 @@ pub enum Ty {
     Name {
         kind: NameKind,
         name: TypeName,
-        args: Vec<Ty>,
+        args: Tys,
     },
-    Union(Vec<Ty>),
-    Intersection(Vec<Ty>),
-    Tuple(Vec<Ty>),
+    Union(Tys),
+    Intersection(Tys),
+    Tuple(Tys),
     /// Boxed: a record is rare, and its two lists would make every type larger.
     Record(Box<Record>),
     Proc(Box<Proc>),
@@ -181,7 +186,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Instance,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -189,7 +194,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Singleton,
             name,
-            args: vec![],
+            args: vec![].into(),
         }
     }
 
@@ -197,7 +202,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Interface,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -205,7 +210,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Alias,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -244,7 +249,7 @@ impl Ty {
         }
         let mut tys: Vec<Ty> = Vec::new();
         for ty in types.into_iter().flat_map(|t| match t {
-            Ty::Union(ts) => ts,
+            Ty::Union(ts) => ts.to_vec(),
             t => vec![t],
         }) {
             match ty {
@@ -261,7 +266,7 @@ impl Ty {
         match tys.len() {
             0 => Ty::Bot,
             1 => tys.pop().unwrap(),
-            _ => Ty::Union(tys),
+            _ => Ty::Union(tys.into()),
         }
     }
 
@@ -269,7 +274,7 @@ impl Ty {
     pub fn intersection(types: Vec<Ty>) -> Ty {
         let mut tys: Vec<Ty> = Vec::new();
         for ty in types.into_iter().flat_map(|t| match t {
-            Ty::Intersection(ts) => ts,
+            Ty::Intersection(ts) => ts.to_vec(),
             t => vec![t],
         }) {
             match ty {
@@ -286,7 +291,7 @@ impl Ty {
         match tys.len() {
             0 => Ty::Top,
             1 => tys.pop().unwrap(),
-            _ => Ty::Intersection(tys),
+            _ => Ty::Intersection(tys.into()),
         }
     }
 

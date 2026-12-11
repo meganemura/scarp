@@ -506,7 +506,7 @@ impl<'h> Factory<'h> {
             Ty::Union(ts) => {
                 let mut truthy = Vec::new();
                 let mut falsy = Vec::new();
-                for t in ts {
+                for t in ts.iter() {
                     let (a, b) = self.partition_union(t);
                     truthy.extend(a);
                     falsy.extend(b);

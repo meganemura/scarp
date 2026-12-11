@@ -180,7 +180,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             let t = self
                 .try_convert(&truthy_rhs_type, "to_ary")
                 .or_else(|| self.try_convert(&truthy_rhs_type, "to_a"))
-                .unwrap_or_else(|| Ty::Tuple(vec![truthy_rhs_type.clone()]));
+                .unwrap_or_else(|| Ty::Tuple(vec![truthy_rhs_type.clone()].into()));
             ary_type = Some(t.clone());
             lhs_constr.type_masgn_type(lhs, Some(&t), optional)
         };

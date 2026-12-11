@@ -273,7 +273,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
     /// `union_of_tuple_to_tuple_of_union(type)` of a union's members.
     pub fn union_of_tuple_to_tuple_of_union(&self, types: &[Ty]) -> Option<Ty> {
-        let tuples: Vec<&Vec<Ty>> = types
+        let tuples: Vec<&crate::types::ty::Tys> = types
             .iter()
             .map(|t| match t {
                 Ty::Tuple(ts) => Some(ts),
@@ -284,7 +284,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let padded: Vec<Vec<Ty>> = tuples
             .iter()
             .map(|t| {
-                let mut v = (*t).clone();
+                let mut v = t.to_vec();
                 v.resize(max, Ty::Nil);
                 v
             })
@@ -322,7 +322,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         self.flatten_types(ty)
             .into_iter()
             .flat_map(|t| match ARRAY.instance_type_of(&t) {
-                Some(Ty::Name { args, .. }) => args.clone(),
+                Some(Ty::Name { args, .. }) => args.to_vec(),
                 _ => vec![t],
             })
             .collect()
@@ -390,7 +390,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     None
                 }
             }
-            None => Some(Ty::Tuple(vec![ty.clone()])),
+            None => Some(Ty::Tuple(vec![ty.clone()].into())),
         }
     }
 

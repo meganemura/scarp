@@ -461,7 +461,7 @@ impl Hierarchy for Declared {
             Substitution::empty()
         } else {
             let vars: Vec<String> = info.params.iter().map(|p| p.name.clone()).collect();
-            Substitution::build(&vars, Some(args.clone()), None, None, None)
+            Substitution::build(&vars, Some(args.to_vec()), None, None, None)
         };
         let class_subst = |ty: &Ty| {
             let (module, instance) = match ty {

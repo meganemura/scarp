@@ -461,7 +461,7 @@ impl<'h> Check<'h> {
         }
         if let Ty::Intersection(sups) = sup {
             let mut all = AllBuilder::new(any_rel);
-            for s in sups {
+            for s in sups.iter() {
                 let r = rel(sub.clone(), s.clone());
                 all.add(r.any(), |_| Some(self.check_type(r.clone())));
             }
@@ -469,7 +469,7 @@ impl<'h> Check<'h> {
         }
         if let Ty::Union(subs) = sub {
             let mut all = AllBuilder::new(any_rel);
-            for s in subs {
+            for s in subs.iter() {
                 let r = rel(s.clone(), sup.clone());
                 all.add(r.any(), |_| Some(self.check_type(r.clone())));
             }
@@ -576,7 +576,7 @@ impl<'h> Check<'h> {
         if let (Ty::Tuple(t1), Ty::Tuple(t2)) = (sub, sup) {
             if t1.len() == t2.len() {
                 let mut all = AllBuilder::new(any_rel);
-                for (a, b) in t1.iter().zip(t2) {
+                for (a, b) in t1.iter().zip(t2.iter()) {
                     let r = rel(a.clone(), b.clone());
                     all.add(r.any(), |_| Some(self.check_type(r.clone())));
                 }
@@ -586,12 +586,12 @@ impl<'h> Check<'h> {
         }
         if let Ty::Tuple(ts) = sub {
             if let Some(Ty::Name { args, .. }) = builtin::ARRAY.instance_type_of(sup) {
-                let element = Ty::union(ts.clone());
+                let element = Ty::union(ts.to_vec());
                 let child = self.check_type(rel(element, args[0].clone()));
                 return CheckResult::expand(any_rel, child);
             }
             let mut any = AnyBuilder::new(any_rel);
-            let array = builtin::ARRAY.instance_type(vec![Ty::union(ts.clone())]);
+            let array = builtin::ARRAY.instance_type(vec![Ty::union(ts.to_vec())]);
             let r = rel(array, sup.clone());
             any.add(r.any(), |_| self.check_type(r.clone()));
             if let Some(shapes) = self.shape_relation(relation) {
@@ -685,7 +685,7 @@ impl<'h> Check<'h> {
         // arguments; scarp checks the extra arguments as invariant.
         let params = self.hierarchy().type_params(sup_name).unwrap_or_default();
         let mut all = AllBuilder::new(relation.any());
-        for (i, (sub_arg, sup_arg)) in sub_args.iter().zip(sup_args).enumerate() {
+        for (i, (sub_arg, sup_arg)) in sub_args.iter().zip(sup_args.iter()).enumerate() {
             match params.get(i).map_or(Variance::Invariant, |p| p.variance) {
                 Variance::Covariant => {
                     let r = rel(sub_arg.clone(), sup_arg.clone());

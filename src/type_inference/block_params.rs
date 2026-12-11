@@ -101,7 +101,7 @@ impl<'a> MultipleParam<'a> {
 
     pub fn ty(&self) -> Option<Ty> {
         let types: Option<Vec<Ty>> = self.params.iter().map(AnyParam::ty).collect();
-        types.map(Ty::Tuple)
+        types.map(|ts| Ty::Tuple(ts.into()))
     }
 }
 

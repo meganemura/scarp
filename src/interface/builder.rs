@@ -288,7 +288,7 @@ impl Builder {
                 // `group_by`: literals by their class, in the order each
                 // group first appears; every other type in the `nil` group.
                 let mut groups: Vec<(Option<Ty>, Vec<Ty>)> = Vec::new();
-                for t in types {
+                for t in types.iter() {
                     let key = match t {
                         Ty::Literal(l) => Some(Ty::literal_back_type(l)),
                         _ => None,
@@ -369,7 +369,7 @@ impl Builder {
                 Some(proc_shape(h, ty, p, &shape))
             }
             Ty::Tuple(types) => {
-                let array = builtin::ARRAY.instance_type(vec![Ty::union(types.clone())]);
+                let array = builtin::ARRAY.instance_type(vec![Ty::union(types.to_vec())]);
                 let s = self.class_subst(h, &array);
                 let s = s
                     .update(
@@ -540,7 +540,7 @@ impl Builder {
         }
         Some(Substitution::build(
             &vars,
-            Some(args.clone()),
+            Some(args.to_vec()),
             None,
             None,
             None,
@@ -643,7 +643,7 @@ impl Builder {
                 self.shape_error_at(h, &bound, &new_config, depth + 1)
             }
             Ty::Union(types) | Ty::Intersection(types) => {
-                for t in types {
+                for t in types.iter() {
                     if let Some(e) = self.shape_error_at(h, t, config, depth + 1) {
                         return Some(e);
                     }

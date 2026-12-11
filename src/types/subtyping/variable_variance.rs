@@ -128,12 +128,12 @@ fn add_type(t: &Ty, variance: V, co: &mut BTreeSet<String>, contra: &mut BTreeSe
             }
         }
         Ty::Union(ts) | Ty::Intersection(ts) | Ty::Tuple(ts) => {
-            for t in ts {
+            for t in ts.iter() {
                 add_type(t, variance, co, contra);
             }
         }
         Ty::Name { kind, args, .. } if *kind != crate::types::NameKind::Singleton => {
-            for a in args {
+            for a in args.iter() {
                 add_type(a, V::Invariant, co, contra);
             }
         }
