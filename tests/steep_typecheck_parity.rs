@@ -280,3 +280,29 @@ fn steep_lib_reports_what_steep_reports() {
     let count = compare(&dirs[0], &args, &files);
     check("steep lib", &count, STEEP_LIB_FLOOR);
 }
+
+/// `super` in a block of a class body has no method context: Steep's
+/// `method_context!` raises for `super(...)`, with or without a block or a
+/// block pass, and the `synthesize` around it reports an `UnexpectedError`
+/// of an empty `RuntimeError`, while a bare `super` falls back to `untyped`.
+/// The port raises at the same places, so every line matches.
+#[test]
+fn super_outside_a_method_raises_where_steep_raises() {
+    let Some(dirs) = gem_dirs(&["rbs"]) else {
+        eprintln!("skipped: Steep is not installed (run `bundle install`)");
+        return;
+    };
+    let dir = Path::new("test/fixtures/super_outside_method");
+    let args = sig_args(&[dir.join("hooks.rbs")]);
+    let count = compare(&dirs[0], &args, &[dir.join("hooks.rb")]);
+    eprintln!(
+        "super outside a method: {}/{} extra {}",
+        count.matched, count.total, count.extra
+    );
+    assert!(count.total >= 7, "Steep reported {} lines", count.total);
+    assert_eq!(
+        (count.matched, count.extra),
+        (count.total, 0),
+        "scarp and Steep differ"
+    );
+}

@@ -318,6 +318,34 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         self.context.method_context.as_ref()
     }
 
+    /// `method_context!`: `method_context or raise`. A `super` outside a
+    /// method (in a `define_method` block of a class body) reaches it with
+    /// none, and Steep's bare `raise` becomes an `UnexpectedError` of an
+    /// empty `RuntimeError` on the node `synthesize` was typing, so this
+    /// raises the same way instead of reporting the `super` as untyped.
+    pub fn method_context_or_raise(&self) -> &Rc<MethodContext> {
+        self.method_context()
+            .unwrap_or_else(|| Self::raise_runtime_error(""))
+    }
+
+    /// `block_context!`: `block_context or raise`.
+    pub fn block_context_or_raise(&self) -> &crate::type_inference::context::BlockContext {
+        self.context
+            .block_context
+            .as_ref()
+            .unwrap_or_else(|| Self::raise_runtime_error(""))
+    }
+
+    /// Ruby's `raise "message"` (a `RuntimeError`) inside the type checker,
+    /// which the nearest `synthesize` reports as an `UnexpectedError`.
+    pub fn raise_runtime_error(message: &str) -> ! {
+        Unexpected {
+            message: message.to_string(),
+            class: "RuntimeError".to_string(),
+        }
+        .raise()
+    }
+
     pub fn self_type(&self) -> &Ty {
         &self.context.self_type
     }

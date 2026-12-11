@@ -168,10 +168,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     Some(block_constr.self_type().clone()),
                 ));
                 if let Some(expected) = block_constr
-                    .context
-                    .block_context
-                    .as_ref()
-                    .and_then(|b| b.body_type.clone())
+                    .block_context_or_raise()
+                    .body_type
+                    .clone()
                 {
                     let type_vars: Vec<String> = expected
                         .free_variables()
@@ -277,10 +276,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let block_type = block_constr.synthesize_block(node, None, block_body);
 
         if let Some(expected) = block_constr
-            .context
-            .block_context
-            .as_ref()
-            .and_then(|b| b.body_type.clone())
+            .block_context_or_raise()
+            .body_type
+            .clone()
         {
             let result = block_constr.check_relation0(&block_type, &expected);
             if result.failure() {

@@ -248,11 +248,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             TypeConstruction<'c, 'a>,
         ) = match send_node.ty {
             "super" | "zsuper" => {
-                let mc = self.method_context();
-                let name = mc
-                    .and_then(|m| m.name.as_ref())
-                    .map(|n| n.method_name().to_string());
-                match (name, mc.and_then(|m| m.super_method.as_ref())) {
+                // `method_context!.name`: a `super` outside any method
+                // raises, as in `synthesize`.
+                let mc = self.method_context_or_raise();
+                let name = mc.name.as_ref().map(|n| n.method_name().to_string());
+                match (name, mc.super_method.as_ref()) {
                     (Some(name), Some(_)) => {
                         let args = send_node.children.iter().filter_map(Value::node).collect();
                         (None, name, args, Ty::SelfType, self.clone())
@@ -400,15 +400,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             if node.ty == "block" {
                 let send_node = node.child_node(0).expect("block call");
                 if matches!(send_node.ty, "super" | "zsuper") {
+                    // `method_context!.name or raise`.
                     let method = self
-                        .method_context()
-                        .and_then(|m| m.name.as_ref())
-                        .map(|n| n.method_name().to_string());
+                        .method_context_or_raise()
+                        .name
+                        .as_ref()
+                        .map(|n| n.method_name().to_string())
+                        .unwrap_or_else(|| Self::raise_runtime_error(""));
                     return self.fallback_to_any(
                         send_node,
                         Some(RubyDiagnostic::new(
                             send_node,
-                            Kind::UnexpectedSuper { method },
+                            Kind::UnexpectedSuper {
+                                method: Some(method),
+                            },
                         )),
                     );
                 }
@@ -885,7 +890,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
         if let Some(forwarded) = forwarded_args {
             let method_name = method_name.expect("`...` is not passed to a block");
-            let mc = self.method_context().expect("`...` is in a method");
+            let mc = self.method_context_or_raise();
             match &mc.forward_arg_type {
                 // Steep raises when the method has a type but no forward
                 // type; the method params always give one.
@@ -1300,10 +1305,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 );
                 let send = node.child_node(0).expect("block call");
                 if matches!(send.ty, "super" | "zsuper") {
-                    if self
-                        .method_context()
-                        .is_none_or(|m| m.super_method.is_none())
-                    {
+                    if self.method_context_or_raise().super_method.is_none() {
                         errors.push(RubyDiagnostic::new(
                             send,
                             Kind::UnexpectedSuper {
@@ -1334,7 +1336,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         } else if let Some(args) = &args {
             let arg = args.block_pass_arg();
             if let Some(forwarded_args_node) = args.forwarded_args_node() {
-                let mc = self.method_context().expect("`...` is in a method");
+                let mc = self.method_context_or_raise();
                 if let Some(ForwardArgType::Typed(_, block)) = &mc.forward_arg_type {
                     let method_block_type = method_type
                         .block

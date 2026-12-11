@@ -947,15 +947,19 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
     fn synthesize_super(&self, node: &'a Node, hint: Option<&Ty>) -> Pair<'c, 'a> {
         let args: Vec<&'a Node> = node.children.iter().filter_map(Value::node).collect();
-        let mc = self.method_context().cloned();
-        match mc.filter(|m| m.method.is_some()) {
+        // Steep asks `self_type && method_context!.method`, so a `super`
+        // outside any method raises rather than falling back to `untyped`.
+        let mc = self.method_context_or_raise().clone();
+        match Some(mc).filter(|m| m.method.is_some()) {
             Some(mc) => match &mc.super_method {
                 Some(super_def) => {
                     let method_name = mc
                         .name
                         .as_ref()
                         .map(|n| n.method_name().to_string())
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| {
+                            Self::raise_runtime_error("method context must have a name")
+                        });
                     let super_method = Entry {
                         method_name: method_name.clone(),
                         private_method: true,
@@ -1924,7 +1928,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 if let Some(t) = self.type_env().var(super::ANONYMOUS_BLOCK_PASSABLE_LVAR) {
                     t
                 } else if let Some(block_type) =
-                    self.method_context().and_then(|m| m.block_type().cloned())
+                    self.method_context_or_raise().block_type().cloned()
                 {
                     let t = Ty::Proc(Box::new(Proc {
                         ty: block_type.ty.clone(),
