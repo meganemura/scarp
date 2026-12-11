@@ -1,0 +1,67 @@
+# Stand-ins for the gem_rbs_collection signatures Steep's own sig/ names, which are not
+# installed: enough of each namespace for the environment to load and resolve. Only the
+# steep_typecheck parity test loads them.
+module Parser
+  module Source
+    class Buffer
+      def initialize: (String name, ?Integer line) -> void
+      def source: () -> String
+      def source=: (String) -> String
+    end
+    class Comment
+      def location: () -> Map
+      def loc: () -> Map
+      def text: () -> String
+    end
+    class Map
+      def expression: () -> Range
+      class Collection < Map
+        def begin: () -> Range?
+        def end: () -> Range?
+      end
+    end
+  end
+  module AST
+    class Node
+      def type: () -> Symbol
+      def children: () -> Array[untyped]
+      def location: () -> untyped
+      def loc: () -> untyped
+      def updated: (?Symbol? type, ?Array[untyped]? children, ?Hash[Symbol, untyped]? properties) -> Node
+      def initialize: (Symbol type, ?Array[untyped] children, ?Hash[Symbol, untyped] properties) -> void
+    end
+    interface _BlockNode
+    end
+  end
+  class Diagnostic
+    type t = untyped
+  end
+  module Builders
+    class Default
+    end
+  end
+  class Base
+    def self.default_parser: () -> instance
+  end
+  class CurrentRuby < Base
+  end
+  class Builder
+  end
+end
+
+module Parser
+  module AST
+    interface _CaseNode end
+    interface _Collection end
+    interface _Condition end
+    interface _DefNode end
+    interface _Heredoc end
+    interface _Keyword end
+    interface _NamedLocation end
+    interface _RescueBody end
+    interface _SelectorLocation end
+    interface _Send end
+    interface _Ternary end
+    interface _Variable end
+  end
+end

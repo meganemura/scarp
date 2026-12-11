@@ -1,35 +1,48 @@
 //! Steep's `TypeConstruction`, ported, must report the Ruby diagnostics
-//! Steep 2.1.0 reports on each of Steep's own smoke projects
-//! (`tmp/steep/smoke/*/`): the same ranges, codes, and header lines. Each
-//! project loads core, its `library` lines, and its `*.rbs` files, and
-//! checks its `*.rb` files, through `scarp steep-typecheck` and through
-//! test/support/steep_typecheck.rb.
+//! Steep 2.1.0 reports, with the same ranges, codes, and header lines.
+//! Each corpus runs through `scarp steep-typecheck` and through
+//! test/support/steep_typecheck.rb, on the same environment:
 //!
-//! The port is not complete, so the test prints matched / Steep's total
-//! and the extra lines of each project, fails on any panic, and fails when
-//! the matched count falls below the floor the port has reached.
+//! - each of Steep's smoke projects (`tmp/steep/smoke/*/`): core, its
+//!   `library` lines, and its `*.rbs` files, checking its `*.rb` files;
+//! - Steep's own `lib/`, on its `sig/steep`, the signatures of the gems it
+//!   names (rbs, prism, language_server-protocol), the standard libraries
+//!   it uses, and test/fixtures/steep-lib, which stands in for the
+//!   signatures of its collection that are not installed. Steep raises on
+//!   some of what remains unknown, so this corpus also holds Steep's
+//!   `UnexpectedError`s.
+//!
+//! Each prints matched / Steep's total and the extra lines, fails on a
+//! port's own panic (reported as an `UnexpectedError` of `RuntimeError`
+//! that Steep does not report), and fails when the matched count falls
+//! below the floor the port has reached.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The matched diagnostics the port has reached; raise it as it grows.
-const MATCHED_FLOOR: usize = 271;
+/// The matched diagnostics of the smoke projects; raise it as it grows.
+const SMOKE_FLOOR: usize = 271;
+/// The matched diagnostics of Steep's lib/; raise it as it grows.
+const STEEP_LIB_FLOOR: usize = 1490;
 
-fn rbs_gem_dir() -> Option<String> {
+fn gem_dirs(names: &[&str]) -> Option<Vec<String>> {
+    let script = format!(
+        "require 'steep'; puts %w[{}].map {{ Gem.loaded_specs.fetch(_1).full_gem_path }}",
+        names.join(" ")
+    );
     let out = Command::new("bundle")
-        .args([
-            "exec",
-            "ruby",
-            "-e",
-            "require 'steep'; print Gem.loaded_specs.fetch('rbs').full_gem_path",
-        ])
+        .args(["exec", "ruby", "-e", &script])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8(out.stdout).unwrap())
+    out.status.success().then(|| {
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    })
 }
 
 fn files_with(dir: &Path, ext: &str) -> Vec<PathBuf> {
@@ -58,13 +71,8 @@ fn libraries(dir: &Path) -> Vec<String> {
         .filter_map(|l| l.trim().strip_prefix("library"))
         .flat_map(|rest| {
             rest.split(',')
-                .filter_map(|s| {
-                    s.trim()
-                        .trim_matches(|c| c == '"' || c == '\'')
-                        .to_string()
-                        .into()
-                })
-                .filter(|s: &String| !s.is_empty())
+                .map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -84,9 +92,104 @@ fn lines(out: &str) -> BTreeMap<String, usize> {
     map
 }
 
+/// What one comparison found.
+#[derive(Default)]
+struct Count {
+    matched: usize,
+    total: usize,
+    extra: usize,
+    panics: Vec<String>,
+}
+
+/// Runs both on `files` with the environment `args` and counts.
+fn compare(rbs_dir: &str, args: &[String], files: &[PathBuf]) -> Count {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
+        .arg("steep-typecheck")
+        .args(["--rbs-dir", rbs_dir])
+        .args(args)
+        .args(files)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        ours.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ours.stderr)
+    );
+    let steep = Command::new("bundle")
+        .args(["exec", "ruby", "test/support/steep_typecheck.rb"])
+        .args(args)
+        .args(files)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        steep.status.success(),
+        "{}",
+        String::from_utf8_lossy(&steep.stderr)
+    );
+
+    let mut count = Count::default();
+    let ours = lines(&String::from_utf8_lossy(&ours.stdout));
+    let steep = lines(&String::from_utf8_lossy(&steep.stdout));
+    for (line, n) in &steep {
+        let o = ours.get(line).copied().unwrap_or(0);
+        count.matched += o.min(*n);
+        count.total += n;
+        if o < *n {
+            eprintln!("  missing: {line}");
+        }
+    }
+    for (line, n) in &ours {
+        let s = steep.get(line).copied().unwrap_or(0);
+        if *n > s {
+            count.extra += n - s;
+            eprintln!("  extra:   {line}");
+            if line.contains("(RuntimeError)") || line.contains(" panic ") {
+                count.panics.push(line.clone());
+            }
+        }
+    }
+    count
+}
+
+fn check(name: &str, count: &Count, floor: usize) {
+    eprintln!(
+        "{name} TOTAL {}/{} extra {}",
+        count.matched, count.total, count.extra
+    );
+    assert!(
+        count.panics.is_empty(),
+        "the checker panicked:\n{}",
+        count.panics.join("\n")
+    );
+    assert!(
+        count.matched >= floor,
+        "matched {}/{}, below the floor {floor}",
+        count.matched,
+        count.total
+    );
+}
+
+fn relative(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    paths
+        .into_iter()
+        .map(|p| p.strip_prefix(root).unwrap().to_path_buf())
+        .collect()
+}
+
+fn sig_args(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .flat_map(|s| ["--sig".to_string(), s.display().to_string()])
+        .collect()
+}
+
 #[test]
 fn smoke_projects_report_what_steep_reports() {
-    let Some(rbs_dir) = rbs_gem_dir() else {
+    let Some(dirs) = gem_dirs(&["rbs"]) else {
         eprintln!("skipped: Steep is not installed (run `bundle install`)");
         return;
     };
@@ -104,89 +207,76 @@ fn smoke_projects_report_what_steep_reports() {
         .collect();
     projects.sort();
 
-    let (mut matched, mut total, mut extra) = (0, 0, 0);
-    let mut panics = Vec::new();
+    let mut total = Count::default();
     for project in &projects {
-        let rbs: Vec<PathBuf> = files_with(project, "rbs");
-        let rb: Vec<PathBuf> = files_with(project, "rb")
-            .into_iter()
-            .map(|p| p.strip_prefix(root).unwrap().to_path_buf())
-            .collect();
+        let rb = relative(files_with(project, "rb"));
         if rb.is_empty() {
             continue;
         }
-        let mut args: Vec<String> = Vec::new();
-        for s in &rbs {
-            args.push("--sig".into());
-            args.push(s.display().to_string());
-        }
+        let mut args = sig_args(&files_with(project, "rbs"));
         for l in libraries(project) {
             args.push("--lib".into());
             args.push(l);
         }
-        let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
-            .arg("steep-typecheck")
-            .args(["--rbs-dir", &rbs_dir])
-            .args(&args)
-            .args(&rb)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(
-            ours.status.success(),
-            "{}",
-            String::from_utf8_lossy(&ours.stderr)
-        );
-        let steep = Command::new("bundle")
-            .args(["exec", "ruby", "test/support/steep_typecheck.rb"])
-            .args(&args)
-            .args(&rb)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(
-            steep.status.success(),
-            "{}",
-            String::from_utf8_lossy(&steep.stderr)
-        );
-        let ours_text = String::from_utf8_lossy(&ours.stdout).into_owned();
-        for l in ours_text.lines().filter(|l| l.starts_with("panic ")) {
-            panics.push(format!("{}: {l}", project.display()));
-        }
-        let ours = lines(&ours_text);
-        let steep = lines(&String::from_utf8_lossy(&steep.stdout));
-        let (mut m, mut t, mut e) = (0, 0, 0);
-        for (line, n) in &steep {
-            let o = ours.get(line).copied().unwrap_or(0);
-            m += o.min(*n);
-            t += n;
-            if o < *n {
-                eprintln!("  missing: {line}");
-            }
-        }
-        for (line, n) in &ours {
-            let s = steep.get(line).copied().unwrap_or(0);
-            if *n > s {
-                e += n - s;
-                eprintln!("  extra:   {line}");
-            }
-        }
+        let c = compare(&dirs[0], &args, &rb);
         eprintln!(
-            "{}: {m}/{t} extra {e}",
-            project.file_name().unwrap().to_string_lossy()
+            "{}: {}/{} extra {}",
+            project.file_name().unwrap().to_string_lossy(),
+            c.matched,
+            c.total,
+            c.extra
         );
-        matched += m;
-        total += t;
-        extra += e;
+        total.matched += c.matched;
+        total.total += c.total;
+        total.extra += c.extra;
+        total.panics.extend(c.panics);
     }
-    eprintln!("TOTAL {matched}/{total} extra {extra}");
-    assert!(
-        panics.is_empty(),
-        "the checker panicked:\n{}",
-        panics.join("\n")
-    );
-    assert!(
-        matched >= MATCHED_FLOOR,
-        "matched {matched}/{total}, below the floor {MATCHED_FLOOR}"
-    );
+    check("smoke", &total, SMOKE_FLOOR);
+}
+
+#[test]
+fn steep_lib_reports_what_steep_reports() {
+    let Some(dirs) = gem_dirs(&["rbs", "prism", "language_server-protocol"]) else {
+        eprintln!("skipped: Steep is not installed (run `bundle install`)");
+        return;
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = root.join("tmp/steep/lib");
+    if !lib.is_dir() {
+        eprintln!("skipped: no Steep checkout at tmp/steep (run test/support/fetch-corpora)");
+        return;
+    }
+    let files: Vec<PathBuf> = relative(files_with(&lib, "rb"))
+        .into_iter()
+        .filter(|p| !p.starts_with("tmp/steep/lib/steep/shims"))
+        .collect();
+    let mut sigs = vec![
+        PathBuf::from("tmp/steep/sig/steep"),
+        PathBuf::from("test/fixtures/steep-lib"),
+    ];
+    sigs.extend(dirs.iter().map(|d| Path::new(d).join("sig")));
+    let mut args = sig_args(&sigs);
+    for l in [
+        "json",
+        "logger",
+        "fileutils",
+        "securerandom",
+        "optparse",
+        "tsort",
+        "open3",
+        "monitor",
+        "digest",
+        "tempfile",
+        "strscan",
+        "etc",
+        "uri",
+        "psych",
+        "socket",
+        "yaml",
+    ] {
+        args.push("--lib".into());
+        args.push(l.into());
+    }
+    let count = compare(&dirs[0], &args, &files);
+    check("steep lib", &count, STEEP_LIB_FLOOR);
 }
