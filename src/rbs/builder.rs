@@ -506,7 +506,7 @@ impl<'e> DefinitionBuilder<'e> {
                     let s = self.tapp_subst(name, args)?;
                     defn = Arc::new(defn.sub(&s));
                 }
-                merge(&mut definition.methods, &defn.methods);
+                Arc::make_mut(&mut definition.methods).merge(&defn.methods);
                 merge(&mut definition.instance_variables, &defn.instance_variables);
                 merge(&mut definition.class_variables, &defn.class_variables);
             }
@@ -570,7 +570,7 @@ impl<'e> DefinitionBuilder<'e> {
                 Ancestor::Instance { name, .. } => self.build_instance(name)?,
                 Ancestor::Singleton { name } => self.build_singleton0(name)?,
             };
-            merge(&mut definition.methods, &defn.methods);
+            Arc::make_mut(&mut definition.methods).merge(&defn.methods);
             merge(&mut definition.instance_variables, &defn.instance_variables);
         }
 
@@ -731,12 +731,13 @@ impl<'e> DefinitionBuilder<'e> {
                         alias_of: None,
                         alias_member: None,
                     });
-                    definition
-                        .methods
-                        .insert(Arc::from("new"), typed_new.clone());
+                    // On a table of its own: the class object without the typed `new` keeps
+                    // its table.
+                    let mut methods = MethodTable::on(definition.methods.clone());
+                    methods.insert(Arc::from("new"), typed_new.clone());
                     for alias_name in alias_methods {
-                        let m = definition.methods.get(&alias_name).unwrap().clone();
-                        definition.methods.insert(
+                        let m = methods.get(&alias_name).unwrap().clone();
+                        methods.insert(
                             alias_name,
                             Arc::new(Method {
                                 alias_of: Some(typed_new.clone()),
@@ -745,6 +746,7 @@ impl<'e> DefinitionBuilder<'e> {
                             }),
                         );
                     }
+                    definition.methods = Arc::new(methods);
                 }
             }
         }
@@ -903,7 +905,10 @@ impl<'e> DefinitionBuilder<'e> {
                 implemented_in,
             )?;
         }
-        merge(&mut definition.methods, &new_methods);
+        let methods = Arc::make_mut(&mut definition.methods);
+        for (k, v) in new_methods.iter() {
+            methods.insert(k.clone(), v.clone());
+        }
         Ok(())
     }
 

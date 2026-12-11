@@ -3,6 +3,7 @@
 //! `ancestors`, `methods`, and `builder` make them; this module holds data
 //! and the substitution over it, nothing that reads an environment.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 
@@ -320,6 +321,144 @@ pub enum DefinitionKind {
 pub type Methods = OrderedMap<Arc<str>, Arc<Method>>;
 pub type Variables = OrderedMap<String, Arc<Variable>>;
 
+/// The most tables a lookup reads through before a new table copies its base instead.
+const MAX_LAYERS: usize = 8;
+
+/// A definition's methods, in the order of the gem's Hash: a definition starts from the
+/// methods of its superclass (or its class's, for a singleton) and adds its own. Copying the
+/// superclass's table into each definition took most of what definitions cost, since every
+/// class object answers the methods of `Class`, `Module`, `Object`, and `Kernel`. A table
+/// built on another keeps that one as its base, shared: a name the base holds keeps the
+/// base's position with the value this table gives it, and a new name follows the base's.
+#[derive(Clone, Default)]
+pub struct MethodTable {
+    base: Option<Arc<MethodTable>>,
+    base_len: usize,
+    /// The tables a lookup reads through, this one included.
+    layers: usize,
+    /// Values for names the base holds.
+    replaced: HashMap<Arc<str>, Arc<Method>>,
+    /// Names the base lacks, in insertion order.
+    added: Methods,
+}
+
+impl MethodTable {
+    /// A table that starts as `base`, sharing it, unless reading through it would read too
+    /// many tables.
+    pub fn on(base: Arc<MethodTable>) -> MethodTable {
+        if base.is_empty() {
+            return MethodTable::default();
+        }
+        if base.layers >= MAX_LAYERS {
+            let mut flat = MethodTable::default();
+            for (k, v) in base.iter() {
+                flat.added.insert(k.clone(), v.clone());
+            }
+            flat.layers = 1;
+            return flat;
+        }
+        MethodTable {
+            base_len: base.len(),
+            layers: base.layers + 1,
+            base: Some(base),
+            replaced: HashMap::new(),
+            added: Methods::default(),
+        }
+    }
+
+    /// `Hash#merge!` of `other`, which an empty table takes as its base.
+    pub fn merge(&mut self, other: &Arc<MethodTable>) {
+        if self.is_empty() {
+            *self = MethodTable::on(other.clone());
+        } else {
+            for (k, v) in other.iter() {
+                self.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    pub fn get(&self, k: &str) -> Option<&Arc<Method>> {
+        if let Some(v) = self.added.get_by(k) {
+            return Some(v);
+        }
+        let base = self.base.as_ref()?;
+        self.replaced.get(k).or_else(|| base.get(k))
+    }
+
+    pub fn get_by(&self, k: &str) -> Option<&Arc<Method>> {
+        self.get(k)
+    }
+
+    pub fn contains_key(&self, k: &str) -> bool {
+        self.get(k).is_some()
+    }
+
+    /// The position of a name in the table's order.
+    pub fn position(&self, k: &str) -> Option<usize> {
+        if let Some(p) = self.base.as_ref().and_then(|b| b.position(k)) {
+            return Some(p);
+        }
+        self.added.position(k).map(|p| p + self.base_len)
+    }
+
+    /// The entry at a position in the table's order.
+    pub fn get_index(&self, i: usize) -> Option<(&Arc<str>, &Arc<Method>)> {
+        if i < self.base_len {
+            let (k, v) = self.base.as_ref()?.get_index(i)?;
+            return Some((k, self.replaced.get(k).unwrap_or(v)));
+        }
+        self.added.get_index(i - self.base_len)
+    }
+
+    pub fn insert(&mut self, k: Arc<str>, v: Arc<Method>) {
+        if !self.added.contains_key(&k)
+            && self.base.as_ref().is_some_and(|b| b.contains_key(&k))
+        {
+            self.replaced.insert(k, v);
+        } else {
+            self.added.insert(k, v);
+        }
+    }
+
+    pub fn iter(&self) -> Box<dyn Iterator<Item = (&Arc<str>, &Arc<Method>)> + '_> {
+        let base = self
+            .base
+            .iter()
+            .flat_map(|b| b.iter())
+            .map(|(k, v)| (k, self.replaced.get(k).unwrap_or(v)));
+        Box::new(base.chain(self.added.iter()))
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.iter().map(|(k, _)| k)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Arc<Method>> {
+        self.iter().map(|(_, v)| v)
+    }
+
+    pub fn len(&self) -> usize {
+        self.base_len + self.added.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl FromIterator<(Arc<str>, Arc<Method>)> for MethodTable {
+    fn from_iter<I: IntoIterator<Item = (Arc<str>, Arc<Method>)>>(iter: I) -> MethodTable {
+        let mut t = MethodTable {
+            layers: 1,
+            ..MethodTable::default()
+        };
+        for (k, v) in iter {
+            t.added.insert(k, v);
+        }
+        t
+    }
+}
+
 /// `RBS::Definition`: the methods and variables of one class, module, or
 /// interface type.
 #[derive(Clone)]
@@ -329,7 +468,7 @@ pub struct Definition {
     pub self_type: Type,
     pub ancestors: Ancestors,
     pub type_params: Vec<TypeParam>,
-    pub methods: Methods,
+    pub methods: Arc<MethodTable>,
     pub instance_variables: Variables,
     pub class_variables: Variables,
 }
@@ -376,7 +515,7 @@ impl Definition {
         }
         let mut d = self.clone();
         d.self_type = types::sub(&self.self_type, s);
-        d.methods = map_values(&self.methods, |m| m.sub(s));
+        d.methods = Arc::new(self.methods.iter().map(|(k, m)| (k.clone(), m.sub(s))).collect());
         d.instance_variables = map_values(&self.instance_variables, |v| v.sub(s));
         d.class_variables = map_values(&self.class_variables, |v| v.sub(s));
         d
