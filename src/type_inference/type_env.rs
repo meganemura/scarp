@@ -21,31 +21,38 @@ use crate::types::{Substitution, Ty};
 /// `TypeConstruction::SPECIAL_LVAR_NAMES`.
 pub const SPECIAL_LVAR_NAMES: [&str; 3] = ["_", "__any__", "__skip__"];
 
-/// An insertion-ordered table by name, as a Ruby hash of symbols is.
+/// An insertion-ordered table by name, as a Ruby hash of symbols is. The entries are shared
+/// between copies, because a type environment is copied at every step and changed at few of
+/// them; a write copies first.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Table<V>(pub Vec<(String, V)>);
+pub struct Table<V>(Rc<Vec<(String, V)>>);
 
 impl<V> Default for Table<V> {
     fn default() -> Self {
-        Table(Vec::new())
+        Table(Rc::new(Vec::new()))
     }
 }
 
 impl<V: Clone> Table<V> {
+    pub fn new(entries: Vec<(String, V)>) -> Table<V> {
+        Table(Rc::new(entries))
+    }
+
     pub fn get(&self, k: &str) -> Option<&V> {
         self.0.iter().find(|(n, _)| n == k).map(|(_, v)| v)
     }
 
     pub fn insert(&mut self, k: &str, v: V) {
-        match self.0.iter_mut().find(|(n, _)| n == k) {
+        let entries = Rc::make_mut(&mut self.0);
+        match entries.iter_mut().find(|(n, _)| n == k) {
             Some(e) => e.1 = v,
-            None => self.0.push((k.to_string(), v)),
+            None => entries.push((k.to_string(), v)),
         }
     }
 
     pub fn merge(&self, other: &Table<V>) -> Table<V> {
         let mut out = self.clone();
-        for (k, v) in &other.0 {
+        for (k, v) in other.0.iter() {
             out.insert(k, v.clone());
         }
         out
@@ -368,7 +375,7 @@ impl<'a> TypeEnv<'a> {
 
     /// `subst(s)`: only local variables are substituted, as in Steep.
     pub fn subst(&self, s: &Substitution) -> TypeEnv<'a> {
-        let locals = Table(
+        let locals = Table::new(
             self.local_variable_types
                 .iter()
                 .map(|(n, (t, e))| (n.to_string(), (t.subst(s), e.as_ref().map(|e| e.subst(s)))))

@@ -235,7 +235,11 @@ impl<'a> MethodCall<'a> {
     pub fn with_return_type(&self, ty: Ty) -> MethodCall<'a> {
         MethodCall {
             return_type: ty,
-            ..self.clone()
+            node: self.node,
+            context: self.context.clone(),
+            method_name: self.method_name.clone(),
+            receiver_type: self.receiver_type.clone(),
+            kind: self.kind.clone(),
         }
     }
 
@@ -244,7 +248,10 @@ impl<'a> MethodCall<'a> {
         MethodCall {
             node,
             return_type,
-            ..self.clone()
+            context: self.context.clone(),
+            method_name: self.method_name.clone(),
+            receiver_type: self.receiver_type.clone(),
+            kind: self.kind.clone(),
         }
     }
 

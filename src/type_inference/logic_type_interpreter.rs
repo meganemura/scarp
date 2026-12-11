@@ -41,13 +41,18 @@ impl<'a> LogicResult<'a> {
     pub fn update_env(&self, env: TypeEnv<'a>) -> LogicResult<'a> {
         LogicResult {
             env,
-            ..self.clone()
+            ty: self.ty.clone(),
+            unreachable: self.unreachable,
         }
     }
 
     /// `update_type { ... }`.
     pub fn update_type(&self, ty: Ty) -> LogicResult<'a> {
-        LogicResult { ty, ..self.clone() }
+        LogicResult {
+            ty,
+            env: self.env.clone(),
+            unreachable: self.unreachable,
+        }
     }
 
     /// `unreachable!`.

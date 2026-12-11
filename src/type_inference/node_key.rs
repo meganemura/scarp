@@ -120,16 +120,17 @@ impl<'a, V> IdMap<'a, V> {
 
 /// An insertion-ordered table keyed by node structure (`same`). Ruby's
 /// `Hash#merge` keeps the first position of a key and takes the new value;
-/// `insert` does the same.
+/// `insert` does the same. The entries are shared between copies, because a type
+/// environment is copied at every step and changed at few of them; a write copies first.
 #[derive(Clone, Debug)]
 pub struct StructMap<'a, V> {
-    entries: Vec<(&'a Node, u64, V)>,
+    entries: std::rc::Rc<Vec<(&'a Node, u64, V)>>,
 }
 
 impl<V> Default for StructMap<'_, V> {
     fn default() -> Self {
         StructMap {
-            entries: Vec::new(),
+            entries: std::rc::Rc::new(Vec::new()),
         }
     }
 }
@@ -144,16 +145,6 @@ impl<'a, V> StructMap<'a, V> {
         self.entries
             .iter()
             .position(|(n, nh, _)| *nh == h && same(n, node))
-    }
-
-    pub fn insert(&mut self, node: &'a Node, value: V) {
-        match self.position(node) {
-            Some(i) => self.entries[i].2 = value,
-            None => {
-                let h = structural_hash(node);
-                self.entries.push((node, h, value));
-            }
-        }
     }
 
     pub fn get(&self, node: &Node) -> Option<&V> {
@@ -182,6 +173,16 @@ impl<'a, V> StructMap<'a, V> {
 }
 
 impl<'a, V: Clone> StructMap<'a, V> {
+    pub fn insert(&mut self, node: &'a Node, value: V) {
+        match self.position(node) {
+            Some(i) => std::rc::Rc::make_mut(&mut self.entries)[i].2 = value,
+            None => {
+                let h = structural_hash(node);
+                std::rc::Rc::make_mut(&mut self.entries).push((node, h, value));
+            }
+        }
+    }
+
     /// `Hash#merge`.
     pub fn merge(&self, other: &StructMap<'a, V>) -> StructMap<'a, V> {
         let mut out = self.clone();

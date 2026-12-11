@@ -68,7 +68,7 @@ impl<'a> Command<'_, 'a> {
                 }
             }
             Command::ImportInstanceVariableAnnotations { annotations, merge } => {
-                let ivars = Table(annotations.ivar_types());
+                let ivars = Table::new(annotations.ivar_types());
                 if *merge {
                     env.merge_ivars(&ivars)
                 } else {
@@ -79,7 +79,7 @@ impl<'a> Command<'_, 'a> {
                 factory,
                 environment,
             } => {
-                let globals = Table(
+                let globals = Table::new(
                     environment
                         .global_decls
                         .iter()
@@ -97,7 +97,7 @@ impl<'a> Command<'_, 'a> {
             } => match definition {
                 None => env,
                 Some(d) => {
-                    let ivars = Table(
+                    let ivars = Table::new(
                         d.instance_variables
                             .iter()
                             .map(|(name, v)| (name.clone(), factory.ty(&v.ty)))

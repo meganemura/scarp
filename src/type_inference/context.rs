@@ -293,8 +293,14 @@ impl<'a> Context<'a> {
 
     pub fn with_type_env(&self, type_env: TypeEnv<'a>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
+            method_context: self.method_context.clone(),
+            block_context: self.block_context.clone(),
+            break_context: self.break_context.clone(),
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
             type_env,
-            ..self.clone()
+            variable_context: self.variable_context.clone(),
         }
     }
 
@@ -313,43 +319,79 @@ impl<'a> Context<'a> {
 
     pub fn with_block_context(&self, block_context: Option<BlockContext>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
+            method_context: self.method_context.clone(),
             block_context,
-            ..self.clone()
+            break_context: self.break_context.clone(),
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
+            variable_context: self.variable_context.clone(),
         }
     }
 
     pub fn with_break_context(&self, break_context: Option<BreakContext>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
+            method_context: self.method_context.clone(),
+            block_context: self.block_context.clone(),
             break_context,
-            ..self.clone()
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
+            variable_context: self.variable_context.clone(),
         }
     }
 
     pub fn with_method_context(&self, method_context: Option<Rc<MethodContext>>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
             method_context,
-            ..self.clone()
+            block_context: self.block_context.clone(),
+            break_context: self.break_context.clone(),
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
+            variable_context: self.variable_context.clone(),
         }
     }
 
     pub fn with_module_context(&self, module_context: Rc<ModuleContext>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
+            method_context: self.method_context.clone(),
+            block_context: self.block_context.clone(),
+            break_context: self.break_context.clone(),
             module_context,
-            ..self.clone()
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
+            variable_context: self.variable_context.clone(),
         }
     }
 
     pub fn with_variable_context(&self, variable_context: Rc<TypeVariableContext>) -> Context<'a> {
         Context {
+            call_context: self.call_context.clone(),
+            method_context: self.method_context.clone(),
+            block_context: self.block_context.clone(),
+            break_context: self.break_context.clone(),
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
             variable_context,
-            ..self.clone()
         }
     }
 
     pub fn with_call_context(&self, call_context: CallContext) -> Context<'a> {
         Context {
             call_context,
-            ..self.clone()
+            method_context: self.method_context.clone(),
+            block_context: self.block_context.clone(),
+            break_context: self.break_context.clone(),
+            module_context: self.module_context.clone(),
+            self_type: self.self_type.clone(),
+            type_env: self.type_env.clone(),
+            variable_context: self.variable_context.clone(),
         }
     }
 
