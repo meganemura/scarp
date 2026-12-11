@@ -72,7 +72,7 @@ impl<'s> Conv<'s> {
 
     fn comment(&self, c: Option<n::CommentNode>) -> Option<Comment> {
         c.map(|c| Comment {
-            string: c.string().as_str().to_string(),
+            string: c.string().as_str().into(),
             loc: loc(c.location()),
         })
     }

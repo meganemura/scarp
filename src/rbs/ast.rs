@@ -271,7 +271,7 @@ pub struct Annotation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
-    pub string: String,
+    pub string: std::sync::Arc<str>,
     pub loc: Loc,
 }
 
