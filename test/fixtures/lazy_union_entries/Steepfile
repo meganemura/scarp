@@ -1,0 +1,5 @@
+target :lib do
+  check "lib"
+
+  configure_code_diagnostics(Steep::Diagnostic::Ruby.all_error)
+end

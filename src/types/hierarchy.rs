@@ -8,7 +8,7 @@
 //! bodies, ancestor arguments, type parameters), and in Steep types only
 //! for `shape`, which is Steep's own builder.
 
-use super::shape::{BuilderConfig, Shape};
+use super::shape::{BuilderConfig, MethodOverload, Shape};
 use super::ty::Ty;
 use crate::rbs::ast::{Type as RbsType, TypeName, TypeParam as RbsTypeParam};
 
@@ -83,4 +83,11 @@ pub trait Hierarchy {
     /// with `config.self_type` set to `ty` and the bounds of the type
     /// variables in scope.
     fn shape(&self, ty: &Ty, config: &BuilderConfig) -> Option<Shape>;
+
+    /// The block of a lazy entry of `Interface::Builder#union_shape`: the overloads of each
+    /// member's entry joined in turn, or `None` where two have nothing in common. Only the
+    /// builder makes lazy entries, so a hierarchy without one is never asked.
+    fn join_overloads(&self, _overloadss: Vec<Vec<MethodOverload>>) -> Option<Vec<MethodOverload>> {
+        unreachable!("a lazy entry comes only from Interface::Builder#union_shape")
+    }
 }

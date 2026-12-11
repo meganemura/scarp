@@ -572,7 +572,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             if let Some(shape) = self.hierarchy.shape(t, &self.config) {
                 let method = shape
                     .methods
-                    .get(&call.method_name)
+                    .get(&call.method_name, self.hierarchy)
                     .unwrap_or_else(|| panic!("no method {} in the shape", call.method_name));
                 let found = method.method_types().into_iter().find(|mt| {
                     call.method_decls()
@@ -784,7 +784,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     /// of `method` callable without arguments.
     pub fn try_convert(&self, ty: &Ty, method: &str) -> Option<Ty> {
         let shape = self.hierarchy.shape(ty, &self.config)?;
-        let entry = shape.methods.get(method)?;
+        let entry = shape.methods.get(method, self.hierarchy)?;
         entry
             .method_types()
             .into_iter()

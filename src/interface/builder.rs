@@ -18,6 +18,7 @@ use std::rc::Rc;
 use super::hierarchy::EnvHierarchy;
 use crate::rbs::ast::{Member, MethodKind, TypeName};
 use crate::rbs::definition::{Definition, TypeDef};
+use crate::types::Hierarchy;
 use crate::types::builtin::{self, Builtin};
 use crate::types::factory::name_kind;
 use crate::types::function::{Function, Params};
@@ -259,7 +260,7 @@ impl Builder {
                     .iter()
                     .map(|t| self.raw_shape(h, t, config))
                     .collect::<Option<Vec<_>>>()?;
-                Some(intersection_shape(ty, shapes))
+                Some(intersection_shape(h, ty, shapes))
             }
             Ty::Name {
                 kind: NameKind::Alias,
@@ -292,7 +293,7 @@ impl Builder {
                 let shape = self
                     .object_shape(h, &builtin::PROC.module_name())?
                     .subst(&s, None);
-                Some(proc_shape(ty, p, &shape))
+                Some(proc_shape(h, ty, p, &shape))
             }
             Ty::Tuple(types) => {
                 let array = builtin::ARRAY.instance_type(vec![Ty::union(types.clone())]);
@@ -307,7 +308,7 @@ impl Builder {
                 let array_shape = self
                     .object_shape(h, &builtin::ARRAY.module_name())?
                     .subst(&s, None);
-                tuple_shape(ty, types, &array_shape)
+                tuple_shape(h, ty, types, &array_shape)
             }
             Ty::Record(r) => {
                 let all_key_type = Ty::union(
@@ -329,7 +330,7 @@ impl Builder {
                 let hash_shape = self
                     .object_shape(h, &builtin::HASH.module_name())?
                     .subst(&s, None);
-                record_shape(ty, r, &all_key_type, &hash_shape)
+                record_shape(h, ty, r, &all_key_type, &hash_shape)
             }
             Ty::Var(name) => {
                 let bound = config.upper_bound(name)?.clone();
@@ -406,7 +407,7 @@ impl Builder {
                 let shape = self
                     .object_shape(h, &builtin::PROC.module_name())?
                     .subst(&s, None);
-                Some(proc_shape(ty, p, &shape))
+                Some(proc_shape(h, ty, p, &shape))
             }
             Ty::Var(name) => {
                 let bound = config.upper_bound(name)?.clone();
@@ -696,63 +697,57 @@ impl Builder {
     ) -> Option<Shape> {
         let (s0, sx) = shapes.split_first()?;
         // `Set#&` with an enumerator keeps the argument's order.
-        let mut common: Vec<String> = s0.methods.each_name();
+        let mut common: Vec<String> = s0.methods.each_name(h);
         for s in sx {
             let set: HashSet<String> = common.into_iter().collect();
             common = s
                 .methods
-                .each_name()
+                .each_name(h)
                 .into_iter()
                 .filter(|n| set.contains(n))
                 .collect();
         }
-        let mut check = Check::new(h);
-        // A join can build another union's shape, which takes the cache too; what that
-        // inner join settled is merged back here rather than lost.
-        check.cache = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
-        let shape = self.join_common(h, &mut check, shape_type, &shapes, common);
-        let inner = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
-        check.cache.subtypes.extend(inner.subtypes);
-        *self.subtyping_cache.borrow_mut() = check.cache;
-        shape
-    }
-
-    /// The loop of `union_shape` over the methods every shape answers.
-    fn join_common(
-        &self,
-        h: &EnvHierarchy<'_>,
-        check: &mut Check<'_>,
-        shape_type: &Ty,
-        shapes: &[Shape],
-        common: Vec<String>,
-    ) -> Option<Shape> {
         let mut shape = Shape::new(shape_type.clone(), true);
         for method_name in common {
             let mut overloadss: Vec<Vec<MethodOverload>> = Vec::new();
             let mut private_method = false;
-            for s in shapes {
-                let entry = s.methods.get(&method_name)?;
+            // Each member's entry is read now, as Steep reads `entry.overloads` before it
+            // makes the lazy entry; only the join waits for the entry to be read.
+            for s in &shapes {
+                let entry = s.methods.get(&method_name, h)?;
                 private_method = private_method || entry.private_method;
                 overloadss.push(entry.overloads.unwrap_or_default());
             }
-            let mut iter = overloadss.into_iter();
-            let mut acc = iter.next();
-            for next in iter {
-                acc = acc.and_then(|o1| self.join_overloads(h, check, o1, next));
-                if acc.is_none() {
-                    break;
-                }
-            }
-            shape.methods.insert(
-                &method_name,
-                Entry {
-                    method_name: method_name.clone(),
-                    overloads: acc,
-                    private_method,
-                },
-            );
+            shape
+                .methods
+                .insert_lazy(&method_name, private_method, overloadss);
         }
         Some(shape)
+    }
+
+    /// The block of a lazy entry of `union_shape`: `overloadss.inject`, with the builder's
+    /// `subtyping`, which keeps what it settled for the next join.
+    pub fn join_lazily(
+        &self,
+        h: &EnvHierarchy<'_>,
+        overloadss: Vec<Vec<MethodOverload>>,
+    ) -> Option<Vec<MethodOverload>> {
+        let mut check = Check::new(h);
+        // A join can build another union's shape and force its entries, which take the cache
+        // too; what that inner join settled is merged back here rather than lost.
+        check.cache = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
+        let mut iter = overloadss.into_iter();
+        let mut acc = iter.next();
+        for next in iter {
+            acc = acc.and_then(|o1| self.join_overloads(h, &mut check, o1, next));
+            if acc.is_none() {
+                break;
+            }
+        }
+        let inner = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
+        check.cache.subtypes.extend(inner.subtypes);
+        *self.subtyping_cache.borrow_mut() = check.cache;
+        acc
     }
 
     /// One step of the `inject` in `union_shape`.
@@ -845,7 +840,7 @@ fn interface_subst(ty: &Ty) -> Substitution {
 
 /// `intersection_shape`: every method of every shape; a public method is
 /// kept over a private one of the same name.
-fn intersection_shape(ty: &Ty, shapes: Vec<Shape>) -> Shape {
+fn intersection_shape(h: &dyn Hierarchy, ty: &Ty, shapes: Vec<Shape>) -> Shape {
     let mut shape = Shape::new(ty.clone(), true);
     let choose = |old: &Entry, new: &Entry| {
         if old.public_method() && new.private_method {
@@ -855,19 +850,19 @@ fn intersection_shape(ty: &Ty, shapes: Vec<Shape>) -> Shape {
         }
     };
     for s in &shapes {
-        shape.methods.merge(&s.methods, Some(&choose));
+        shape.methods.merge(&s.methods, Some(&choose), h);
     }
     shape
 }
 
 /// `tuple_shape`: the array's methods, with `[]`, `[]=`, and `fetch` typed
 /// per index, and `first`, `last`, and `to_ary` by the tuple.
-fn tuple_shape(tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
+fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
     let mut shape = Shape::new(tuple.clone(), true);
-    shape.methods.merge(&array_shape.methods, None);
+    shape.methods.merge(&array_shape.methods, None, h);
     let index = |i: usize| Ty::Literal(Lit::Integer(i.to_string()));
 
-    let aref = array_shape.methods.get("[]")?;
+    let aref = array_shape.methods.get("[]", h)?;
     let mut os = overloads_of(
         types
             .iter()
@@ -878,7 +873,7 @@ fn tuple_shape(tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
     os.extend(aref.overloads.unwrap_or_default());
     let aref_entry = entry("[]", os);
 
-    let update = array_shape.methods.get("[]=")?;
+    let update = array_shape.methods.get("[]=", h)?;
     let mut os = overloads_of(
         types
             .iter()
@@ -889,7 +884,7 @@ fn tuple_shape(tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
     os.extend(update.overloads.unwrap_or_default());
     let update_entry = entry("[]=", os);
 
-    let fetch = array_shape.methods.get("fetch")?;
+    let fetch = array_shape.methods.get("fetch", h)?;
     let mut os = overloads_of(
         types
             .iter()
@@ -930,15 +925,16 @@ fn tuple_shape(tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
 /// `record_shape`: the hash's methods, with `[]`, `[]=`, and `fetch` typed
 /// per key.
 fn record_shape(
+    h: &dyn Hierarchy,
     record: &Ty,
     r: &crate::types::Record,
     all_key_type: &Ty,
     hash_shape: &Shape,
 ) -> Option<Shape> {
     let mut shape = Shape::new(record.clone(), true);
-    shape.methods.merge(&hash_shape.methods, None);
+    shape.methods.merge(&hash_shape.methods, None, h);
 
-    let aref = hash_shape.methods.get("[]")?;
+    let aref = hash_shape.methods.get("[]", h)?;
     let mut os = overloads_of(
         r.elements
             .iter()
@@ -955,7 +951,7 @@ fn record_shape(
     os.extend(aref.overloads.unwrap_or_default());
     shape.methods.insert("[]", entry("[]", os));
 
-    let update = hash_shape.methods.get("[]=")?;
+    let update = hash_shape.methods.get("[]=", h)?;
     let mut os = overloads_of(
         r.elements
             .iter()
@@ -965,7 +961,7 @@ fn record_shape(
     os.extend(update.overloads.unwrap_or_default());
     shape.methods.insert("[]=", entry("[]=", os));
 
-    let fetch = hash_shape.methods.get("fetch")?;
+    let fetch = hash_shape.methods.get("fetch", h)?;
     let mut os = overloads_of(
         r.elements
             .iter()
@@ -981,9 +977,9 @@ fn record_shape(
 
 /// `proc_shape`: the methods of `Proc`, with `[]` and `call` typed by the
 /// proc.
-fn proc_shape(ty: &Ty, p: &crate::types::Proc, proc_shape: &Shape) -> Shape {
+fn proc_shape(h: &dyn Hierarchy, ty: &Ty, p: &crate::types::Proc, proc_shape: &Shape) -> Shape {
     let mut shape = Shape::new(ty.clone(), true);
-    shape.methods.merge(&proc_shape.methods, None);
+    shape.methods.merge(&proc_shape.methods, None, h);
     let overload = MethodType {
         type_params: vec![],
         ty: p.ty.clone(),

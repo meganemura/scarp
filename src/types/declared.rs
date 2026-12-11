@@ -268,7 +268,7 @@ impl Declared {
             None
         };
         for (mname, mts, private) in self.declared_methods(info, singleton) {
-            if methods.key(&mname) {
+            if methods.key(&mname, self) {
                 continue;
             }
             let overloads = mts

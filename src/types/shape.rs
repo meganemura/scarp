@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+use super::hierarchy::Hierarchy;
 use super::method_type::MethodType;
 use super::substitution::Substitution;
 use super::ty::{FreeVar, Ty};
@@ -148,6 +149,31 @@ struct Resolved {
     entries: RefCell<HashMap<String, Option<Entry>>>,
 }
 
+/// The overloads of a union's entry, which `Interface::Builder#union_shape` joins in the
+/// entry's block: only when the entry is first read, and once for every shape that shares it.
+/// Joining draws fresh type variables, so joining every common method of a union up front,
+/// as an eager entry would, numbers the variables of later diagnostics differently.
+#[derive(Default)]
+struct LazyOverloads {
+    value: OnceCell<Option<Vec<MethodOverload>>>,
+    /// The overloads of each member's entry, still to be joined.
+    pending: RefCell<Option<Vec<Vec<MethodOverload>>>>,
+}
+
+impl LazyOverloads {
+    /// `Entry#force`.
+    fn force(&self, h: &dyn Hierarchy) -> &Option<Vec<MethodOverload>> {
+        if self.value.get().is_none() {
+            let overloadss = self.pending.borrow_mut().take().unwrap_or_default();
+            let joined = h.join_overloads(overloadss);
+            // A join that reads this entry again has set it already; the first value stays,
+            // as Steep's `@overloads` does once set.
+            let _ = self.value.set(joined);
+        }
+        self.value.get().expect("set above")
+    }
+}
+
 /// `Shape::Methods`: the entries as built, and the substitutions pushed on
 /// them since, applied when an entry is read.
 ///
@@ -160,6 +186,9 @@ pub struct Methods {
     pub substs: Vec<Substitution>,
     /// In the order the builder inserted them.
     methods: Rc<OrderedMap<String, Entry>>,
+    /// The entries of `methods` that are a union's lazy entries; each holds `overloads: None`
+    /// in `methods` until it is forced.
+    lazy: Rc<HashMap<String, Rc<LazyOverloads>>>,
     resolved: Rc<Resolved>,
 }
 
@@ -173,11 +202,16 @@ impl fmt::Debug for Methods {
 }
 
 impl Methods {
-    pub fn key(&self, name: &str) -> bool {
-        self.raw(name).is_some_and(|e| e.has_method_type())
+    /// `key?`: forces a lazy entry, as `has_method_type?` does.
+    pub fn key(&self, name: &str, h: &dyn Hierarchy) -> bool {
+        match self.lazy.get(name) {
+            Some(lazy) => lazy.force(h).is_some(),
+            None => self.raw(name).is_some_and(|e| e.has_method_type()),
+        }
     }
 
-    /// The entry as inserted, without the substitutions.
+    /// The entry as inserted, without the substitutions. A lazy entry is
+    /// read with no overloads.
     pub fn raw(&self, name: &str) -> Option<&Entry> {
         self.methods.get(&name.to_string())
     }
@@ -185,26 +219,53 @@ impl Methods {
     /// `[]=`.
     pub fn insert(&mut self, name: &str, entry: Entry) {
         Rc::make_mut(&mut self.methods).insert(name.to_string(), entry);
+        if self.lazy.contains_key(name) {
+            Rc::make_mut(&mut self.lazy).remove(name);
+        }
         // The clones that share the old cache keep their entries.
         self.resolved = Rc::default();
     }
 
+    /// `[]=` with an entry whose overloads are `overloadss` joined, which
+    /// `Hierarchy::join_overloads` does when the entry is first read.
+    pub fn insert_lazy(
+        &mut self,
+        name: &str,
+        private_method: bool,
+        overloadss: Vec<Vec<MethodOverload>>,
+    ) {
+        self.insert(
+            name,
+            Entry {
+                method_name: name.to_string(),
+                overloads: None,
+                private_method,
+            },
+        );
+        let lazy = LazyOverloads {
+            value: OnceCell::new(),
+            pending: RefCell::new(Some(overloadss)),
+        };
+        Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
+    }
+
     /// `[]`: the entry with the substitutions applied.
-    pub fn get(&self, name: &str) -> Option<Entry> {
-        if !self.key(name) {
+    pub fn get(&self, name: &str, h: &dyn Hierarchy) -> Option<Entry> {
+        if !self.key(name, h) {
             return None;
         }
         if let Some(e) = self.resolved.entries.borrow().get(name) {
             return e.clone();
         }
         let entry = self.raw(name)?;
+        let overloads = match self.lazy.get(name) {
+            Some(lazy) => lazy.force(h).as_ref(),
+            None => entry.overloads.as_ref(),
+        };
         let s = self.subst();
         let resolved = Entry {
             method_name: name.to_string(),
-            overloads: entry
-                .overloads
-                .as_ref()
-                .map(|os| os.iter().map(|o| o.subst(s)).collect()),
+            overloads: overloads.map(|os| os.iter().map(|o| o.subst(s)).collect()),
             private_method: entry.private_method,
         };
         self.resolved
@@ -215,19 +276,19 @@ impl Methods {
     }
 
     /// `each`: every entry that has a method type, in insertion order.
-    pub fn each(&self) -> Vec<(String, Entry)> {
+    pub fn each(&self, h: &dyn Hierarchy) -> Vec<(String, Entry)> {
         self.methods
             .keys()
-            .filter_map(|n| self.get(n).map(|e| (n.clone(), e)))
+            .filter_map(|n| self.get(n, h).map(|e| (n.clone(), e)))
             .collect()
     }
 
-    /// `each_name`.
-    pub fn each_name(&self) -> Vec<String> {
+    /// `each_name`: forces every lazy entry, as `each` does.
+    pub fn each_name(&self, h: &dyn Hierarchy) -> Vec<String> {
         self.methods
-            .iter()
-            .filter(|(_, e)| e.has_method_type())
-            .map(|(n, _)| n.clone())
+            .keys()
+            .filter(|n| self.key(n, h))
+            .cloned()
             .collect()
     }
 
@@ -247,14 +308,15 @@ impl Methods {
         Methods {
             substs,
             methods: self.methods.clone(),
+            lazy: self.lazy.clone(),
             resolved: Rc::default(),
         }
     }
 
     /// `merge!`: every entry of `other`, substituted, put in this one;
     /// `choose` picks between an entry already here and the new one.
-    pub fn merge(&mut self, other: &Methods, choose: Option<&ChooseEntry>) {
-        for (name, entry) in other.each() {
+    pub fn merge(&mut self, other: &Methods, choose: Option<&ChooseEntry>, h: &dyn Hierarchy) {
+        for (name, entry) in other.each(h) {
             let entry = match (choose, self.raw(&name)) {
                 (Some(choose), Some(old)) => choose(old, &entry),
                 _ => entry,
@@ -265,14 +327,19 @@ impl Methods {
 
     pub fn public_methods(&self) -> Methods {
         let mut methods = OrderedMap::default();
+        let mut lazy = HashMap::new();
         for (n, e) in self.methods.iter() {
             if !e.private_method {
                 methods.insert(n.clone(), e.clone());
+                if let Some(l) = self.lazy.get(n) {
+                    lazy.insert(n.clone(), l.clone());
+                }
             }
         }
         Methods {
             substs: self.substs.clone(),
             methods: Rc::new(methods),
+            lazy: Rc::new(lazy),
             resolved: Rc::default(),
         }
     }
@@ -323,7 +390,18 @@ impl Shape {
 
 impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut names = self.methods.each_name();
+        // `to_s` forces every entry; with no hierarchy to join with, a lazy entry not yet
+        // forced is listed as a method, which it is unless its join turns out empty.
+        let mut names: Vec<String> = self
+            .methods
+            .methods
+            .iter()
+            .filter(|(n, e)| match self.methods.lazy.get(*n) {
+                Some(l) => l.value.get().is_none_or(|v| v.is_some()),
+                None => e.has_method_type(),
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
         names.sort();
         // Steep's `to_s` has no closing `>`.
         write!(

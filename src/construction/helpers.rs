@@ -215,7 +215,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     pub fn calculate_method(&self, ty: &Ty, method_name: &str, private: bool) -> Option<Entry> {
         self.calculate_interface(ty, private)?
             .methods
-            .get(method_name)
+            .get(method_name, self.hierarchy())
     }
 
     /// `expand_self(type)`.
@@ -357,7 +357,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// `try_convert(type, method)`.
     pub fn try_convert(&self, ty: &Ty, method: &str) -> Option<Ty> {
         let shape = self.calculate_interface(ty, false)?;
-        let entry = shape.methods.get(method)?;
+        let entry = shape.methods.get(method, self.hierarchy())?;
         entry
             .method_types()
             .into_iter()

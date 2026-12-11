@@ -716,8 +716,8 @@ impl<'h> Check<'h> {
 
     pub fn check_interface(&mut self, relation: &Relation<Shape>) -> Res {
         let mut pairs: Vec<(String, Relation<Entry>)> = Vec::new();
-        for (name, sup_method) in relation.super_type.methods.each() {
-            match relation.sub_type.methods.get(&name) {
+        for (name, sup_method) in relation.super_type.methods.each(self.hierarchy()) {
+            match relation.sub_type.methods.get(&name, self.hierarchy()) {
                 Some(sub_method) => pairs.push((name, rel(sub_method, sup_method))),
                 None => return failure(relation.any(), FailureError::MethodMissing { name }),
             }

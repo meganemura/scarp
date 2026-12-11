@@ -15,7 +15,7 @@ use crate::rbs::definition::Ancestor as RbsAncestor;
 use crate::rbs::env::{Environment, decl_type_params};
 use crate::types::factory::name_kind;
 use crate::types::{
-    Ancestor, BuilderConfig, Factory, Hierarchy, NameKind, OneAncestors, Shape, Ty,
+    Ancestor, BuilderConfig, Factory, Hierarchy, MethodOverload, NameKind, OneAncestors, Shape, Ty,
 };
 
 pub struct EnvHierarchy<'e> {
@@ -123,11 +123,15 @@ impl Hierarchy for EnvHierarchy<'_> {
     /// subtyping check or the logic interpreter for the `synthesize` that asked; so does this.
     fn shape(&self, ty: &Ty, config: &BuilderConfig) -> Option<Shape> {
         let shape = self.builder.shape(self, ty, config);
-        if shape.is_none() {
-            if let Some(e) = self.builder.shape_error(self, ty, config) {
-                super::Unexpected::of_rbs(&e, self.env).raise();
-            }
+        if shape.is_none()
+            && let Some(e) = self.builder.shape_error(self, ty, config)
+        {
+            super::Unexpected::of_rbs(&e, self.env).raise();
         }
         shape
+    }
+
+    fn join_overloads(&self, overloadss: Vec<Vec<MethodOverload>>) -> Option<Vec<MethodOverload>> {
+        self.builder.join_lazily(self, overloadss)
     }
 }

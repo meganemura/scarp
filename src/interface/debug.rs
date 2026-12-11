@@ -46,7 +46,7 @@ pub fn shape_lines(hierarchy: &EnvHierarchy<'_>, ty: &Ty, config: &BuilderConfig
         return "none\n".to_string();
     };
     let mut out = format!("type={} private={}\n", shape.ty, shape.private);
-    for (name, entry) in shape.methods.each() {
+    for (name, entry) in shape.methods.each(hierarchy) {
         out.push_str(&format!("{name} private={}\n", entry.private_method));
         for mt in entry.method_types() {
             out.push_str(&format!("  {mt}\n"));

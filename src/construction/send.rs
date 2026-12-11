@@ -379,7 +379,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         tapp: Option<(&'a TypeComment, &'a Node)>,
         hint: Option<&Ty>,
     ) -> Pair<'c, 'a> {
-        let Some(method) = interface.methods.get(method_name) else {
+        let Some(method) = interface.methods.get(method_name, self.hierarchy()) else {
             let mut skips = vec![receiver];
             if node.ty == "block" {
                 skips.push(node.child_node(0));
