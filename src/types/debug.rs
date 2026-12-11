@@ -53,7 +53,7 @@ pub fn parse_method_type(src: &str, vars: &[String]) -> Option<RbsMethodType> {
     match sig.decls.first()? {
         Decl::Class { members, .. } => match members.first()? {
             Member::MethodDefinition { overloads, .. } if overloads.len() == 1 => {
-                Some(overloads[0].method_type.clone())
+                Some(crate::rbs::ast::MethodType::clone(&overloads[0].method_type))
             }
             _ => None,
         },

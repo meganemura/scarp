@@ -354,7 +354,7 @@ impl<'s> Conv<'s> {
                     .map(|o| match o {
                         Node::MethodDefinitionOverload(o) => Overload {
                             annotations: self.annotations(o.annotations()),
-                            method_type: self.method_type(o.method_type()),
+                            method_type: std::rc::Rc::new(self.method_type(o.method_type())),
                         },
                         _ => unreachable!(),
                     })

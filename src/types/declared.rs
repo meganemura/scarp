@@ -227,7 +227,7 @@ impl Declared {
                         };
                         out.push((
                             name.clone(),
-                            overloads.iter().map(|o| o.method_type.clone()).collect(),
+                            overloads.iter().map(|o| (*o.method_type).clone()).collect(),
                             p,
                         ));
                     }
@@ -556,7 +556,7 @@ fn absolutize_member(m: &mut Member) {
     match m {
         Member::MethodDefinition { overloads, .. } => {
             for o in overloads {
-                absolutize_method_type(&mut o.method_type);
+                absolutize_method_type(std::rc::Rc::make_mut(&mut o.method_type));
             }
         }
         Member::InstanceVariable { ty, .. }

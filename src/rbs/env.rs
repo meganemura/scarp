@@ -905,7 +905,7 @@ impl Resolution<'_> {
         match &mut m {
             Member::MethodDefinition { overloads, .. } => {
                 for o in overloads.iter_mut() {
-                    o.method_type = self.method_type(&o.method_type, context);
+                    o.method_type = Rc::new(self.method_type(&o.method_type, context));
                 }
             }
             Member::Attribute { ty, .. }

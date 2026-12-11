@@ -262,7 +262,8 @@ pub enum Visibility {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Overload {
     pub annotations: Vec<Annotation>,
-    pub method_type: MethodType,
+    /// Shared with the definitions that take the overload as it is.
+    pub method_type: std::rc::Rc<MethodType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

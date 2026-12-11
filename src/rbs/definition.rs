@@ -149,7 +149,8 @@ impl Accessibility {
 /// `Definition::Method::TypeDef`: one overload and where it comes from.
 #[derive(Clone, Debug)]
 pub struct TypeDef {
-    pub ty: MethodType,
+    /// Shared with the declaration when no substitution changes it.
+    pub ty: Rc<MethodType>,
     pub member: MemberRef,
     pub defined_in: TypeName,
     pub implemented_in: Option<TypeName>,
@@ -213,7 +214,7 @@ impl Method {
     }
 
     pub fn method_types(&self) -> impl Iterator<Item = &MethodType> {
-        self.defs.iter().map(|d| &d.ty)
+        self.defs.iter().map(|d| &*d.ty)
     }
 
     pub fn is_public(&self) -> bool {
@@ -247,7 +248,7 @@ impl Method {
                 .iter()
                 .map(|d| {
                     Rc::new(TypeDef {
-                        ty: types::method_type_sub(&d.ty, s),
+                        ty: Rc::new(types::method_type_sub(&d.ty, s)),
                         ..(**d).clone()
                     })
                 })

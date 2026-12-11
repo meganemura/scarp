@@ -452,7 +452,7 @@ fn build_method(
             .iter()
             .map(|o| Overload {
                 annotations: o.annotations.clone(),
-                method_type: types::method_type_sub(&o.method_type, s),
+                method_type: Rc::new(types::method_type_sub(&o.method_type, s)),
             })
             .collect(),
         None => overloads.clone(),

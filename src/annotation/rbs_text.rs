@@ -145,7 +145,7 @@ fn wrapped_method_type(text: &str) -> Option<RbsMethodType> {
     match sig.decls.first()? {
         Decl::Class { members, .. } => match members.first()? {
             Member::MethodDefinition { overloads, .. } if overloads.len() == 1 => {
-                Some(overloads[0].method_type.clone())
+                Some(RbsMethodType::clone(&overloads[0].method_type))
             }
             _ => None,
         },

@@ -670,7 +670,7 @@ impl<'e> DefinitionBuilder<'e> {
                         .iter()
                         .map(|init| {
                             Rc::new(TypeDef {
-                                ty: self.typed_new_type(&init.ty, &class_params, &instance_type),
+                                ty: Rc::new(self.typed_new_type(&init.ty, &class_params, &instance_type)),
                                 member: init.member.clone(),
                                 defined_in: init.defined_in.clone(),
                                 implemented_in: init.implemented_in.clone(),
@@ -882,11 +882,11 @@ impl<'e> DefinitionBuilder<'e> {
             .get(&key)
             .or_else(|| definition.methods.get(&key))
             .cloned();
-        let sub_mt = |mt: &MethodType| {
+        let sub_mt = |mt: &Rc<MethodType>| {
             if subst.is_empty() {
                 mt.clone()
             } else {
-                types::method_type_sub(mt, subst)
+                Rc::new(types::method_type_sub(mt, subst))
             }
         };
         let mut md = match method.original() {
@@ -1022,7 +1022,7 @@ impl<'e> DefinitionBuilder<'e> {
                         None
                     },
                     defs: vec![Rc::new(TypeDef {
-                        ty: method_type,
+                        ty: Rc::new(method_type),
                         member: member.clone(),
                         defined_in: defined_in.clone(),
                         implemented_in: implemented_in.cloned(),
@@ -1166,7 +1166,7 @@ impl<'e> DefinitionBuilder<'e> {
             }
             let method_types: Vec<MethodType> = match defn.original() {
                 Some(Original::Method { overloads, .. }) => {
-                    overloads.iter().map(|o| o.method_type.clone()).collect()
+                    overloads.iter().map(|o| MethodType::clone(&o.method_type)).collect()
                 }
                 Some(Original::Attribute { member, ty }) => {
                     vec![attribute_method_type(&defn.name, member.member(), ty)]
