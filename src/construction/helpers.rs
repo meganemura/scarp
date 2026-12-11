@@ -141,7 +141,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     ) -> TypeConstruction<'c, 'a> {
         let mut constr = self.clone();
         for child in each_child_node(node) {
-            if !skips.iter().flatten().any(|s| std::ptr::eq(*s, child)) {
+            if !skips
+                .iter()
+                .flatten()
+                .any(|s| crate::type_inference::node_key::same(s, child))
+            {
                 constr = constr.synthesize(child, None, false).constr;
             }
         }
@@ -687,6 +691,35 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     }
 
     /// The `Rc` of the module context, for the sets a body adds to.
+    /// The RBS type of a type comment, with names resolved in the current
+    /// nesting, `None` when it does not validate: Steep's
+    /// `Signature::Validator#validate_type` under `rescue_validation_errors`.
+    /// The validator's errors would be `RBSError`s at locations inside the
+    /// comment; this port does not report them yet.
+    pub fn validated_type(&self, ty: &crate::rbs::ast::Type) -> Option<Ty> {
+        let valid = {
+            let mut check = self.shared.check.borrow_mut();
+            let mut validator = crate::signature::validator::Validator::new(
+                &mut check,
+                &self.hierarchy().definitions,
+            );
+            validator.validate_type(ty).is_ok() && validator.errors().is_empty()
+        };
+        valid.then(|| self.factory().ty(ty))
+    }
+
+    /// `map_type_name` with the type name resolver of the current nesting,
+    /// as a type comment's names are resolved.
+    pub fn resolve_comment_type(&self, ty: &crate::rbs::ast::Type) -> crate::rbs::ast::Type {
+        let nesting = self.nesting();
+        let names = &self.shared.sub.names;
+        crate::rbs::types::map_type_name(ty, &mut |name| {
+            names
+                .resolve(name, &nesting)
+                .unwrap_or_else(|| name.absolute())
+        })
+    }
+
     pub fn module_context_rc(&self) -> Rc<crate::type_inference::context::ModuleContext> {
         self.context.module_context.clone()
     }

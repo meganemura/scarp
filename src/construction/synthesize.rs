@@ -831,14 +831,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// `None` when it does not parse.
     pub fn assertion_type(&self, comment: &TypeComment) -> Option<Ty> {
         let parsed = crate::annotation::rbs_text::parse_type(comment.type_str(), true).ok()??;
-        let nesting = self.nesting();
-        let names = &self.shared.sub.names;
-        let ty = crate::rbs::types::map_type_name(&parsed.value, &mut |name| {
-            names
-                .resolve(name, &nesting)
-                .unwrap_or_else(|| name.absolute())
-        });
-        Some(self.factory().ty(&ty))
+        self.validated_type(&self.resolve_comment_type(&parsed.value))
     }
 
     fn synthesize_op_asgn(&self, node: &'a Node, hint: Option<&Ty>) -> Pair<'c, 'a> {

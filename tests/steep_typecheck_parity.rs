@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The matched diagnostics the port has reached; raise it as it grows.
-const MATCHED_FLOOR: usize = 119;
+const MATCHED_FLOOR: usize = 271;
 
 fn rbs_gem_dir() -> Option<String> {
     let out = Command::new("bundle")
@@ -58,7 +58,12 @@ fn libraries(dir: &Path) -> Vec<String> {
         .filter_map(|l| l.trim().strip_prefix("library"))
         .flat_map(|rest| {
             rest.split(',')
-                .filter_map(|s| s.trim().trim_matches(|c| c == '"' || c == '\'').to_string().into())
+                .filter_map(|s| {
+                    s.trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_string()
+                        .into()
+                })
                 .filter(|s: &String| !s.is_empty())
                 .collect::<Vec<_>>()
         })
@@ -127,7 +132,11 @@ fn smoke_projects_report_what_steep_reports() {
             .current_dir(root)
             .output()
             .unwrap();
-        assert!(ours.status.success(), "{}", String::from_utf8_lossy(&ours.stderr));
+        assert!(
+            ours.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ours.stderr)
+        );
         let steep = Command::new("bundle")
             .args(["exec", "ruby", "test/support/steep_typecheck.rb"])
             .args(&args)
@@ -135,7 +144,11 @@ fn smoke_projects_report_what_steep_reports() {
             .current_dir(root)
             .output()
             .unwrap();
-        assert!(steep.status.success(), "{}", String::from_utf8_lossy(&steep.stderr));
+        assert!(
+            steep.status.success(),
+            "{}",
+            String::from_utf8_lossy(&steep.stderr)
+        );
         let ours_text = String::from_utf8_lossy(&ours.stdout).into_owned();
         for l in ours_text.lines().filter(|l| l.starts_with("panic ")) {
             panics.push(format!("{}: {l}", project.display()));
@@ -167,7 +180,11 @@ fn smoke_projects_report_what_steep_reports() {
         extra += e;
     }
     eprintln!("TOTAL {matched}/{total} extra {extra}");
-    assert!(panics.is_empty(), "the checker panicked:\n{}", panics.join("\n"));
+    assert!(
+        panics.is_empty(),
+        "the checker panicked:\n{}",
+        panics.join("\n")
+    );
     assert!(
         matched >= MATCHED_FLOOR,
         "matched {matched}/{total}, below the floor {MATCHED_FLOOR}"
