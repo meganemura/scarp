@@ -353,12 +353,23 @@ fn run_workers(
                     found.ruby.insert(job.path.clone(), ds);
                 }
             }
+            if leave_to_exit() {
+                std::mem::forget(caches);
+            }
         }
         Ok(())
     })();
     Ty::swap_fresh_counter(saved);
     timing("jobs checked", started);
+    if leave_to_exit() {
+        // The type checkers' caches, like the loaded targets, are left to the process exit.
+        std::mem::forget(work);
+    }
     result
+}
+
+fn leave_to_exit() -> bool {
+    crate::signature::service::LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 thread_local! {

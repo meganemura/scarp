@@ -220,8 +220,8 @@ pub fn check_target(
         .collect();
 
     let mut loader = target_loader(project, target, sources)?;
-    let mut env = Environment::new();
-    match loader.load(&mut env) {
+    let mut library_env = Environment::new();
+    match loader.load(&mut library_env) {
         Ok(()) => {}
         // A library that does not parse leaves Steep with only the core and
         // a diagnostic on the library's own file, which is no project file.
@@ -238,7 +238,7 @@ pub fn check_target(
         }
     }
     // Steep resolves the libraries before the project's files are added.
-    let mut env = env
+    let mut env = library_env
         .resolve_type_names()
         .map_err(|e| format!("cannot resolve the library signatures: {}", e.class_name()))?;
 
@@ -305,7 +305,8 @@ pub fn check_target(
         failed(&mut ruby);
         return Ok(out);
     }
-    let env = env
+    let unresolved_env = env;
+    let env = unresolved_env
         .resolve_type_names()
         .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
     let builder = DefinitionBuilder::new(&env);
@@ -360,6 +361,8 @@ pub fn check_target(
                 std::mem::forget(builder);
                 std::mem::forget(env);
                 std::mem::forget(files);
+                std::mem::forget(unresolved_env);
+                std::mem::forget(library_env);
             }
         }
         None => {
