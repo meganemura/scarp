@@ -322,7 +322,7 @@ impl<'h> Factory<'h> {
                     .collect(),
             ),
             Ty::Proc(p) => TypeKind::Proc {
-                func: self.function_1(&p.ty),
+                func: Box::new(self.function_1(&p.ty)),
                 block: p.block.as_ref().map(|b| {
                     Box::new(RbsBlock {
                         func: self.function_1(&b.ty),

@@ -912,7 +912,7 @@ pub fn map_type(t: &Type, g: &mut dyn FnMut(&Type) -> Type) -> Type {
             block,
             self_type,
         } => Proc {
-            func: func_map_type(func, g),
+            func: Box::new(func_map_type(func, g)),
             block: block.as_ref().map(|b| Box::new(block_map_type(b, g))),
             self_type: self_type.as_ref().map(|s| Box::new(g(s))),
         },

@@ -173,8 +173,10 @@ pub enum TypeKind {
     },
     Tuple(Vec<Type>),
     Record(Vec<(Literal, RecordField)>),
+    /// The function boxed: a proc type is rare, and its function inline made every type
+    /// larger by a third.
     Proc {
-        func: Function,
+        func: Box<Function>,
         block: Option<Box<Block>>,
         self_type: Option<Box<Type>>,
     },

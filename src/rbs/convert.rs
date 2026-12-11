@@ -228,7 +228,7 @@ impl<'s> Conv<'s> {
             }
             Node::ProcType(t) => (
                 TypeKind::Proc {
-                    func: self.function(t.type_()),
+                    func: Box::new(self.function(t.type_())),
                     block: t.block().map(|b| Box::new(self.block(b))),
                     self_type: t.self_type().map(|s| Box::new(self.ty(s))),
                 },
