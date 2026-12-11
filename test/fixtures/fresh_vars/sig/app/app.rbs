@@ -1,0 +1,3 @@
+class Shelf[T]
+  def put: [U] (U) -> Shelf[T | U]
+end

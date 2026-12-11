@@ -23,6 +23,7 @@ use crate::types::factory::name_kind;
 use crate::types::function::{Function, Params};
 use crate::types::shape::{BuilderConfig, Entry, MethodOverload, Shape, same_defs};
 use crate::types::subtyping::Check;
+use crate::types::subtyping::cache::Cache;
 use crate::types::{Block, FreeVar, Lit, Logic, MethodType, NameKind, Substitution, Ty, TypeParam};
 
 /// The caches of one builder. Every lookup copies its answer out, because
@@ -33,6 +34,10 @@ pub struct Builder {
     object_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     singleton_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     union_shape_cache: RefCell<HashMap<Ty, Option<Shape>>>,
+    /// The cache of `subtyping`, the check Steep memoizes on the builder for joining
+    /// overloads, so a relation settled once is not checked again (and draws no fresh
+    /// variables again).
+    subtyping_cache: RefCell<Cache>,
 }
 
 fn named(name: &TypeName, wanted: &str) -> bool {
@@ -131,7 +136,17 @@ impl Builder {
             object_shape_cache: RefCell::default(),
             singleton_shape_cache: RefCell::default(),
             union_shape_cache: RefCell::default(),
+            subtyping_cache: RefCell::default(),
         }
+    }
+
+    /// Forgets every shape and every settled relation, as a new builder would: each of
+    /// `steep check`'s worker processes builds its own.
+    pub fn clear(&self) {
+        self.object_shape_cache.borrow_mut().clear();
+        self.singleton_shape_cache.borrow_mut().clear();
+        self.union_shape_cache.borrow_mut().clear();
+        *self.subtyping_cache.borrow_mut() = Cache::default();
     }
 
     /// `shape(type, config)`.
@@ -615,11 +630,30 @@ impl Builder {
                 .collect();
         }
         let mut check = Check::new(h);
+        // A join can build another union's shape, which takes the cache too; what that
+        // inner join settled is merged back here rather than lost.
+        check.cache = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
+        let shape = self.join_common(h, &mut check, shape_type, &shapes, common);
+        let inner = std::mem::take(&mut *self.subtyping_cache.borrow_mut());
+        check.cache.subtypes.extend(inner.subtypes);
+        *self.subtyping_cache.borrow_mut() = check.cache;
+        shape
+    }
+
+    /// The loop of `union_shape` over the methods every shape answers.
+    fn join_common(
+        &self,
+        h: &EnvHierarchy<'_>,
+        check: &mut Check<'_>,
+        shape_type: &Ty,
+        shapes: &[Shape],
+        common: Vec<String>,
+    ) -> Option<Shape> {
         let mut shape = Shape::new(shape_type.clone(), true);
         for method_name in common {
             let mut overloadss: Vec<Vec<MethodOverload>> = Vec::new();
             let mut private_method = false;
-            for s in &shapes {
+            for s in shapes {
                 let entry = s.methods.get(&method_name)?;
                 private_method = private_method || entry.private_method;
                 overloadss.push(entry.overloads.unwrap_or_default());
@@ -627,7 +661,7 @@ impl Builder {
             let mut iter = overloadss.into_iter();
             let mut acc = iter.next();
             for next in iter {
-                acc = acc.and_then(|o1| self.join_overloads(h, &mut check, o1, next));
+                acc = acc.and_then(|o1| self.join_overloads(h, check, o1, next));
                 if acc.is_none() {
                     break;
                 }

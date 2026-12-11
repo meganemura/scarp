@@ -27,11 +27,13 @@ use crate::interface::EnvHierarchy;
 use crate::ruby::ast::Range;
 use crate::ruby::source::{Source, SourceError};
 use crate::types::Factory;
+use crate::types::subtyping::cache::Cache;
 
 /// `TypeCheckService.type_check(...).errors` for one parsed file: the typing's errors in the
 /// order the type checker added them, or `None` where Steep's `type_check_file` rescues a
-/// `RuntimeError` and keeps no data for the file.
-pub type TypeCheck<'a> = Box<dyn FnMut(&Source) -> Option<Vec<RubyDiagnostic>> + 'a>;
+/// `RuntimeError` and keeps no data for the file. The cache is the subtyping cache of the
+/// worker and target the file is checked in, which the caller keeps between files.
+pub type TypeCheck<'a> = Box<dyn FnMut(&Source, &mut Cache) -> Option<Vec<RubyDiagnostic>> + 'a>;
 
 /// The type checker `scarp check` runs on each Ruby file: Steep's
 /// `TypeCheckService.type_check(source:, subtyping:, constant_resolver:, cursor: nil)`.
@@ -48,7 +50,7 @@ pub struct Unchecked;
 
 impl RubyChecker for Unchecked {
     fn for_target<'a, 'e: 'a>(&'a self, _hierarchy: &'a EnvHierarchy<'e>) -> TypeCheck<'a> {
-        Box::new(|_| None)
+        Box::new(|_, _| None)
     }
 }
 

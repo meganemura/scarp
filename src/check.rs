@@ -9,9 +9,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::diagnostic::{Diagnostic, Level};
+use crate::jobs_option::JobsOption;
 use crate::project::{Steepfile, steepfile};
+use crate::services::path_assignment;
 use crate::services::type_check::{self, RubyChecker};
 use crate::signature::service::Signatures;
+use crate::types::Ty;
+use crate::types::subtyping::cache::Cache;
 
 pub struct Options {
     pub steepfile: PathBuf,
@@ -19,6 +23,9 @@ pub struct Options {
     /// `--severity-level`; `None` is `hint`, which keeps every diagnostic. Steep's default is
     /// `warning`.
     pub severity_level: Option<Level>,
+    /// `--jobs`, and the `CI` environment variable's cap: how many type check workers Steep
+    /// would start, which decides how fresh type variables are numbered.
+    pub jobs: JobsOption,
 }
 
 /// One file a target checks, with what scarp found in it.
@@ -70,77 +77,96 @@ pub fn ruby_paths(project: &Steepfile) -> Vec<(String, usize)> {
     out
 }
 
-/// Every file with its diagnostics, before the severity level filter. A signature file gets
-/// the diagnostics of the target that owns it, and a Ruby file those of the target that
-/// checks it.
+/// One file a type check worker handles: `TypeCheckCodeJob` or `ValidateAppSignatureJob`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    pub target: usize,
+    /// Relative to the Steepfile's directory.
+    pub path: String,
+    pub signature: bool,
+}
+
+/// The jobs of each of `steep check`'s `workers` type check workers, in the order the worker
+/// runs them. `Drivers::Check#build_typecheck_params` lists each target's Ruby files, then
+/// each target's signature files; the master sends each worker the ones `PathAssignment`
+/// gives it, keyed by target name and absolute path; and `enqueue_typecheck_jobs` queues all
+/// of a worker's code jobs before its signature jobs.
+pub fn worker_jobs(project: &Steepfile, workers: usize) -> Vec<Vec<Job>> {
+    let workers = workers.max(1);
+    let ruby = ruby_paths(project);
+    let signatures = crate::signature::service::signature_paths(project);
+    let mut ordered: Vec<Job> = Vec::new();
+    for (owners, signature) in [(&ruby, false), (&signatures, true)] {
+        for t in 0..project.targets.len() {
+            for (path, owner) in owners.iter() {
+                if *owner == t {
+                    ordered.push(Job {
+                        target: t,
+                        path: path.clone(),
+                        signature,
+                    });
+                }
+            }
+        }
+    }
+    let mut out: Vec<Vec<Job>> = vec![Vec::new(); workers];
+    for job in ordered {
+        let absolute = path_assignment::absolute_path(&project.base_dir, &job.path);
+        let key = path_assignment::stringify(&project.targets[job.target].name, &absolute);
+        out[path_assignment::index_for(&key, workers)].push(job);
+    }
+    out
+}
+
+/// A target's Ruby file (its text and path) checked with a worker's subtyping cache.
+type CheckRuby<'x> = Box<dyn FnMut(&[u8], &str, &mut Cache) -> Vec<Diagnostic> + 'x>;
+/// A target's signature file validated with a worker's subtyping cache.
+type Validate<'x> = Box<dyn Fn(&str, &mut Cache) -> Vec<Diagnostic> + 'x>;
+
+/// What one target offers the workers: its Ruby files checked against its signatures, its
+/// signature files validated, and its shapes forgotten when a new worker starts. `None` in its
+/// place is a target whose signatures failed to load, or that has no file at all.
+struct TargetWork<'x> {
+    check_ruby: CheckRuby<'x>,
+    validate: Validate<'x>,
+    forget_shapes: Box<dyn Fn() + 'x>,
+}
+
+/// What the workers found, and the diagnostics of signature statuses that did not load.
+#[derive(Default)]
+struct Found {
+    ruby: HashMap<String, Vec<Diagnostic>>,
+    signatures: HashMap<String, Vec<Diagnostic>>,
+}
+
+/// Every file with its diagnostics, before the severity level filter, as `steep check` with
+/// `workers` type check workers reports them. A signature file gets the diagnostics of the
+/// target that owns it, and a Ruby file those of the target that checks it.
+///
+/// Every target's environment stays loaded until all workers ran, because a worker takes the
+/// files of every target in turn. Each emulated worker starts with its own counter of fresh
+/// type variables, its own interface shapes, and its own subtyping cache per target, as each
+/// of Steep's worker processes does; that is what makes the printed names `U(3)` agree.
 pub fn check(
     project: &Steepfile,
     rbs_dir: &Path,
     ruby: &dyn RubyChecker,
+    workers: usize,
 ) -> Result<Vec<Checked>, String> {
-    let ruby_owners = ruby_paths(project);
-    let mut signature_diagnostics: HashMap<String, Vec<Diagnostic>> = HashMap::new();
-    let mut ruby_diagnostics: HashMap<String, Vec<Diagnostic>> = HashMap::new();
-    for i in 0..project.targets.len() {
-        let target = &project.targets[i];
-        let own: Vec<&String> = ruby_owners
-            .iter()
-            .filter(|(_, owner)| *owner == i)
-            .map(|(p, _)| p)
-            .collect();
-        let mut read_error: Option<String> = None;
-        let mut on_signatures = |signatures: Signatures<'_, '_>| {
-            // `typecheck_source` with no subtyping reports nothing on a Ruby file (but
-            // `LibraryRBSError`, which is not ported).
-            let Signatures::Loaded(hierarchy) = signatures else {
-                return;
-            };
-            let factory = hierarchy.factory();
-            let mut type_check = ruby.for_target(hierarchy);
-            for path in &own {
-                let full = project.base_dir.join(path);
-                let code = match std::fs::read(&full) {
-                    Ok(code) => code,
-                    Err(e) => {
-                        read_error = Some(format!("cannot read {}: {e}", full.display()));
-                        return;
-                    }
-                };
-                let ds = type_check::check_file(
-                    &code,
-                    path,
-                    &factory,
-                    &mut *type_check,
-                    &target.ruby_config,
-                );
-                ruby_diagnostics.insert((*path).clone(), ds);
-            }
-        };
-        signature_diagnostics.extend(crate::signature::service::check_target(
-            project,
-            i,
-            rbs_dir,
-            if own.is_empty() {
-                None
-            } else {
-                Some(&mut on_signatures)
-            },
-        )?);
-        if let Some(e) = read_error {
-            return Err(e);
-        }
-    }
+    let jobs = worker_jobs(project, workers);
+    let mut found = Found::default();
+    load_targets(project, rbs_dir, ruby, &jobs, 0, Vec::new(), &mut found)?;
     let owners: HashMap<String, usize> = crate::signature::service::signature_paths(project)
         .into_iter()
         .collect();
-    let ruby_owners: HashMap<String, usize> = ruby_owners.into_iter().collect();
+    let ruby_owners: HashMap<String, usize> = ruby_paths(project).into_iter().collect();
     Ok(files(project)
         .into_iter()
         .map(|(target, path, signature)| {
             let (owner, table) = if signature {
-                (owners.get(&path), &signature_diagnostics)
+                (owners.get(&path), &found.signatures)
             } else {
-                (ruby_owners.get(&path), &ruby_diagnostics)
+                (ruby_owners.get(&path), &found.ruby)
             };
             let diagnostics = if owner == Some(&target) {
                 table.get(&path).cloned().unwrap_or_default()
@@ -150,6 +176,135 @@ pub fn check(
             Checked { path, diagnostics }
         })
         .collect())
+}
+
+/// Loads target `index` and, inside its environment, the targets after it; with every target
+/// loaded, runs the workers. Nesting keeps each environment alive without one owning another.
+fn load_targets(
+    project: &Steepfile,
+    rbs_dir: &Path,
+    ruby: &dyn RubyChecker,
+    jobs: &[Vec<Job>],
+    index: usize,
+    work: Vec<Option<TargetWork<'_>>>,
+    found: &mut Found,
+) -> Result<(), String> {
+    if index == project.targets.len() {
+        return run_workers(project, jobs, work, found);
+    }
+    let used = jobs.iter().flatten().any(|j| j.target == index);
+    if !used {
+        let mut work = work;
+        work.push(None);
+        return load_targets(project, rbs_dir, ruby, jobs, index + 1, work, found);
+    }
+    let target = &project.targets[index];
+    let mut work = Some(work);
+    let mut inner: Option<Result<(), String>> = None;
+    let mut found_inner = Found::default();
+    let mut on_signatures = |signatures: Signatures<'_, '_>| {
+        let mut list: Vec<Option<TargetWork<'_>>> = work.take().expect("called once");
+        match signatures {
+            Signatures::Loaded(loaded) => {
+                let hierarchy = loaded.hierarchy;
+                let factory = hierarchy.factory();
+                let mut type_check = ruby.for_target(hierarchy);
+                let config = &target.ruby_config;
+                let loaded = &loaded;
+                list.push(Some(TargetWork {
+                    check_ruby: Box::new(move |code, path, cache| {
+                        type_check::check_file(
+                            code,
+                            path,
+                            &factory,
+                            &mut |source| type_check(source, cache),
+                            config,
+                        )
+                    }),
+                    validate: Box::new(move |path, cache| loaded.validate_signature(path, cache)),
+                    forget_shapes: Box::new(move || hierarchy.builder().clear()),
+                }));
+                inner = Some(load_targets(
+                    project,
+                    rbs_dir,
+                    ruby,
+                    jobs,
+                    index + 1,
+                    list,
+                    &mut found_inner,
+                ));
+            }
+            Signatures::Failed => {
+                list.push(None);
+                inner = Some(load_targets(
+                    project,
+                    rbs_dir,
+                    ruby,
+                    jobs,
+                    index + 1,
+                    list,
+                    &mut found_inner,
+                ));
+            }
+        }
+    };
+    let failures =
+        crate::signature::service::check_target(project, index, rbs_dir, Some(&mut on_signatures))?;
+    found.signatures.extend(failures);
+    found.ruby.extend(found_inner.ruby);
+    found.signatures.extend(found_inner.signatures);
+    match inner {
+        Some(result) => result,
+        // `check_target` returned before the environment loaded (no file of the target
+        // needed it); the targets after it still run.
+        None => {
+            let mut rest = Found::default();
+            let mut list = work.take().unwrap_or_default();
+            list.push(None);
+            let result = load_targets(project, rbs_dir, ruby, jobs, index + 1, list, &mut rest);
+            found.ruby.extend(rest.ruby);
+            found.signatures.extend(rest.signatures);
+            result
+        }
+    }
+}
+
+/// Each worker in turn, from a counter of 0 and with nothing cached, through its jobs.
+fn run_workers(
+    project: &Steepfile,
+    jobs: &[Vec<Job>],
+    mut work: Vec<Option<TargetWork<'_>>>,
+    found: &mut Found,
+) -> Result<(), String> {
+    let saved = Ty::swap_fresh_counter(0);
+    let result = (|| {
+        for worker in jobs {
+            Ty::swap_fresh_counter(0);
+            for w in work.iter().flatten() {
+                (w.forget_shapes)();
+            }
+            let mut caches: Vec<Cache> = (0..work.len()).map(|_| Cache::default()).collect();
+            for job in worker {
+                let cache = &mut caches[job.target];
+                let Some(w) = work[job.target].as_mut() else {
+                    continue;
+                };
+                if job.signature {
+                    let ds = (w.validate)(&job.path, cache);
+                    found.signatures.insert(job.path.clone(), ds);
+                } else {
+                    let full = project.base_dir.join(&job.path);
+                    let code = std::fs::read(&full)
+                        .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
+                    let ds = (w.check_ruby)(&code, &job.path, cache);
+                    found.ruby.insert(job.path.clone(), ds);
+                }
+            }
+        }
+        Ok(())
+    })();
+    Ty::swap_fresh_counter(saved);
+    result
 }
 
 /// The rbs gem 4.2.0 whose `core/` and `stdlib/` Steep loads: `SCARP_RBS_DIR`,
@@ -177,7 +332,12 @@ pub fn rbs_dir() -> Result<PathBuf, String> {
 
 pub fn run(options: &Options) -> Result<i32, String> {
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
-    let mut checked = check(&project, &rbs_dir()?, &crate::construction::checker::Checker)?;
+    let mut checked = check(
+        &project,
+        &rbs_dir()?,
+        &crate::construction::checker::Checker,
+        options.jobs.jobs_count_value(),
+    )?;
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {

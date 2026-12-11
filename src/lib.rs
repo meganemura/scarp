@@ -6,6 +6,7 @@ pub mod construction;
 pub mod diagnostic;
 pub mod expectations;
 pub mod interface;
+pub mod jobs_option;
 pub mod method_name;
 pub mod project;
 pub mod rbs;
