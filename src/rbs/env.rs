@@ -411,20 +411,6 @@ pub fn member_loc(m: &Member) -> Loc {
     }
 }
 
-/// The declaration without its nested declarations: the declaration itself when it has
-/// none, which most have, so the entry shares it with the source.
-fn without_nested(d: &Arc<Decl>) -> Arc<Decl> {
-    if nested_decls(d).next().is_none() {
-        return d.clone();
-    }
-    // A nested declaration is shared, so the copy costs the members of this one only.
-    let mut d = Decl::clone(d);
-    if let Decl::Class { members, .. } | Decl::Module { members, .. } = &mut d {
-        members.retain(|m| !matches!(m, Member::Decl(_)));
-    }
-    Arc::new(d)
-}
-
 fn nested_decls(d: &Decl) -> impl Iterator<Item = &Arc<Decl>> {
     decl_members(d).iter().filter_map(|m| match m {
         Member::Decl(d) => Some(d),
@@ -661,7 +647,9 @@ impl Environment {
                 let entry = self.class_decls.get_mut(&name).unwrap();
                 entry.decls.push(ContextDecl {
                     context: context.clone(),
-                    decl: without_nested(decl),
+                    // The nested declarations stay among the members, as the gem keeps them;
+                    // every reader of an entry's members passes over them.
+                    decl: decl.clone(),
                     file,
                 });
                 let inner_context = context_push(context, Some(name.clone()));

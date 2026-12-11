@@ -579,7 +579,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let member_decl_count = entry
             .decls
             .iter()
-            .filter(|d| !crate::rbs::env::decl_members(&d.decl).is_empty())
+            // `each_member`, which passes over nested declarations.
+            .filter(|d| {
+                crate::rbs::env::decl_members(&d.decl)
+                    .iter()
+                    .any(|m| !matches!(m, crate::rbs::ast::Member::Decl(_)))
+            })
             .count();
         if member_decl_count != 1 {
             return;
