@@ -1,0 +1,16 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Runs the scarp binary of this gem with the given arguments. RubyGems wraps a gem's
+# executables in Ruby binstubs, so this script stands between the binstub and the binary.
+
+require "scarp/executable"
+
+begin
+  command = [Scarp.command_env, Scarp.executable, *ARGV]
+rescue Scarp::ExecutableNotFound => e
+  warn("ERROR: #{e.message}")
+  exit 127
+end
+
+exec(*command)

@@ -1,0 +1,25 @@
+# Methods of RubyGems and the standard library that lib/ calls and the rbs gem's signatures
+# leave out. The gem does not ship these: they describe Ruby itself, not scarp.
+
+class Gem::Platform
+  def self.local: () -> Gem::Platform
+
+  def self.new: (String | Array[String?] | Gem::Platform arch) -> Gem::Platform
+
+  def self.match_gem?: (Gem::Platform | String platform, String gem_name) -> bool
+end
+
+class Gem::Specification
+  def self.find_by_name: (String name, *String requirements) -> Gem::Specification
+
+  def full_gem_path: () -> String
+end
+
+class Gem::MissingSpecError < Gem::LoadError
+end
+
+module Open3
+  # capture3 hands its other options to Process.spawn, as popen3 does.
+  def self.capture3: (env, *String, chdir: String) -> [String, String, Process::Status]
+                   | ...
+end

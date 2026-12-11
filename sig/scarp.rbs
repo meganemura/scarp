@@ -1,0 +1,284 @@
+# The Ruby API of the scarp gem. Each value mirrors one table of docs/json-output.md.
+module Scarp
+  VERSION: String
+
+  EXE_DIR: String
+
+  NATIVE_PLATFORMS: Array[String]
+
+  DOCUMENT_VERSION: Integer
+
+  SEVERITY_LEVELS: Array[String]
+
+  class Error < StandardError
+  end
+
+  class ExecutableNotFound < Error
+  end
+
+  class CheckFailed < Error
+    attr_reader status: Integer?
+
+    def initialize: (String message, Integer? status) -> void
+  end
+
+  def self.executable: () -> String
+
+  def self.command_env: () -> Hash[String, String]
+
+  def self.check: (?dir: String | _ToS, ?steepfile: String?, ?severity_level: String | Symbol | nil, ?calls: bool, ?jobs: Integer?) -> Result
+
+  private def self.rbs_dir: () -> String?
+
+  private def self.local_platform: () -> String
+
+  private def self.not_found_message: () -> String
+
+  # A parsed JSON object.
+  type json = Hash[String, untyped]
+
+  class Position < Data
+    attr_reader line: Integer
+    attr_reader column: Integer
+
+    def self.new: (line: Integer, column: Integer) -> instance
+
+    def self.from_json: (json) -> Position
+
+    def self.optional: (json?) -> Position?
+  end
+
+  class Argument < Data
+    attr_reader node: String
+    attr_reader type: String?
+    attr_reader entries: Hash[String, String?]?
+
+    def self.new: (node: String, type: String?, entries: Hash[String, String?]?) -> instance
+
+    def self.from_json: (json) -> Argument
+
+    def self.list: (Array[json]?) -> Array[Argument]?
+  end
+
+  class BlockPass < Data
+    attr_reader type: String?
+
+    def self.new: (type: String?) -> instance
+
+    def self.from_json: (json) -> BlockPass?
+  end
+
+  class Context < Data
+    attr_reader self_type: String
+    attr_reader class_name: String
+    attr_reader method_name: String?
+
+    def self.new: (self_type: String, class_name: String, method_name: String?) -> instance
+
+    def self.from_json: (json?) -> Context?
+  end
+
+  class DiagnosticCall < Data
+    attr_reader method_name: String?
+    attr_reader receiver_type: String?
+    attr_reader return_type: String?
+    attr_reader start: Position
+    attr_reader end: Position
+    attr_reader arguments: Array[Argument]
+    attr_reader keywords: Hash[String, String?]
+    attr_reader keyword_splats: Array[String?]
+    attr_reader block_pass: BlockPass?
+    attr_reader self_type: String?
+
+    def self.new: (method_name: String?, receiver_type: String?, return_type: String?, start: Position, end: Position, arguments: Array[Argument]?, keywords: Hash[String, String?], keyword_splats: Array[String?], block_pass: BlockPass?, self_type: String?) -> instance
+
+    def self.from_json: (json?) -> DiagnosticCall?
+  end
+
+  class EnclosingCall < Data
+    attr_reader method_name: String
+    attr_reader start: Position
+    attr_reader end: Position
+    attr_reader arguments: Array[Argument]
+    attr_reader keywords: Hash[String, String?]
+    attr_reader keyword_splats: Array[String?]
+    attr_reader block_pass: BlockPass?
+
+    def self.new: (method_name: String, start: Position, end: Position, arguments: Array[Argument]?, keywords: Hash[String, String?], keyword_splats: Array[String?], block_pass: BlockPass?) -> instance
+
+    def self.from_json: (json?) -> EnclosingCall?
+  end
+
+  class Diagnostic < Data
+    attr_reader code: String
+    attr_reader severity: String
+    attr_reader start: Position
+    attr_reader end: Position
+    attr_reader header: String
+    attr_reader message: String
+    attr_reader call: DiagnosticCall?
+    attr_reader context: Context?
+    attr_reader enclosing_call: EnclosingCall?
+
+    def self.new: (code: String, severity: String, start: Position, end: Position, header: String, message: String, call: DiagnosticCall?, context: Context?, enclosing_call: EnclosingCall?) -> instance
+
+    def self.from_json: (json) -> Diagnostic
+  end
+
+  class Unchecked < Data
+    attr_reader reason: String
+    attr_reader start: Position?
+    attr_reader end: Position?
+    attr_reader message: String?
+
+    def self.new: (reason: String, start: Position?, end: Position?, message: String?) -> instance
+
+    def self.from_json: (json) -> Unchecked
+  end
+
+  class Stats < Data
+    attr_reader typed_calls: Integer
+    attr_reader untyped_calls: Integer
+    attr_reader error_calls: Integer
+
+    def self.new: (typed_calls: Integer, untyped_calls: Integer, error_calls: Integer) -> instance
+
+    def self.from_json: (json?) -> Stats?
+  end
+
+  class MethodSignature < Data
+    attr_reader files: Array[String]?
+    attr_reader method_type: bool
+
+    def self.new: (files: Array[String]?, method_type: bool) -> instance
+
+    def self.from_json: (json?) -> MethodSignature?
+  end
+
+  class RootContext < Data
+    attr_reader self_type: String
+    attr_reader class_name: String
+    attr_reader method_name: String?
+    attr_reader method_signature: MethodSignature?
+
+    def self.new: (self_type: String, class_name: String, method_name: String?, method_signature: MethodSignature?) -> instance
+
+    def self.from_json: (json?) -> RootContext?
+  end
+
+  class ChainLink < Data
+    attr_reader node: String
+    attr_reader start: Position
+    attr_reader end: Position
+    attr_reader type: String?
+    attr_reader root: bool
+    attr_reader context: RootContext?
+    attr_reader in_type_env: bool?
+
+    def self.new: (node: String, start: Position, end: Position, type: String?, root: bool, context: RootContext?, in_type_env: bool?) -> instance
+
+    def self.from_json: (json) -> ChainLink
+  end
+
+  class Receiver < Data
+    attr_reader node: String
+    attr_reader type: String?
+
+    def self.new: (node: String, type: String?) -> instance
+
+    def self.from_json: (json?) -> Receiver?
+  end
+
+  class Call < Data
+    attr_reader method_name: String?
+    attr_reader node: String
+    attr_reader start: Position
+    attr_reader end: Position
+    attr_reader kind: String?
+    attr_reader receiver_type: String?
+    attr_reader return_type: String?
+    attr_reader receiver: Receiver?
+    attr_reader built: bool
+    attr_reader receiver_chain: Array[ChainLink]?
+    attr_reader arguments: Array[Argument]?
+    attr_reader keywords: Hash[String, String?]?
+    attr_reader keyword_splats: Array[String?]?
+    attr_reader block_pass: BlockPass?
+    attr_reader method_decls: Array[String]?
+    attr_reader self_type: String?
+
+    def self.new: (method_name: String?, node: String, start: Position, end: Position, kind: String?, receiver_type: String?, return_type: String?, receiver: Receiver?, built: bool, receiver_chain: Array[ChainLink]?, arguments: Array[Argument]?, keywords: Hash[String, String?]?, keyword_splats: Array[String?]?, block_pass: BlockPass?, method_decls: Array[String]?, self_type: String?) -> instance
+
+    def self.from_json: (json) -> Call
+
+    def untyped?: () -> bool
+  end
+
+  class FileResult < Data
+    attr_reader path: String
+    attr_reader kind: String
+    attr_reader status: String?
+    attr_reader unchecked: Array[Unchecked]?
+    attr_reader stats: Stats?
+    attr_reader diagnostics: Array[Diagnostic]
+    attr_reader calls: Array[Call]?
+
+    def self.new: (path: String, kind: String, status: String?, unchecked: Array[Unchecked]?, stats: Stats?, diagnostics: Array[Diagnostic], calls: Array[Call]?) -> instance
+
+    def self.from_json: (json) -> FileResult
+
+    def ruby?: () -> bool
+
+    def signature?: () -> bool
+  end
+
+  class Library < Data
+    attr_reader name: String
+    attr_reader version: String?
+    attr_reader path: String?
+
+    def self.new: (name: String, version: String?, path: String?) -> instance
+
+    def self.from_json: (json) -> Library
+  end
+
+  class Collection < Data
+    attr_reader config: String
+    attr_reader lockfile: String
+    attr_reader status: String
+    attr_reader message: String?
+    attr_reader directory: String?
+
+    def self.new: (config: String, lockfile: String, status: String, message: String?, directory: String?) -> instance
+
+    def self.from_json: (json?) -> Collection?
+  end
+
+  class Target < Data
+    attr_reader name: String
+    attr_reader source_files: Array[String]
+    attr_reader signature_files: Array[String]
+    attr_reader libraries: Array[Library]
+    attr_reader library_error: String?
+    attr_reader collection: Collection?
+
+    def self.new: (name: String, source_files: Array[String], signature_files: Array[String], libraries: Array[Library], library_error: String?, collection: Collection?) -> instance
+
+    def self.from_json: (json) -> Target
+  end
+
+  class Result < Data
+    attr_reader version: Integer
+    attr_reader files: Array[FileResult]
+    attr_reader targets: Array[Target]
+    attr_reader status: Integer?
+
+    def self.new: (version: Integer, files: Array[FileResult], targets: Array[Target], status: Integer?) -> instance
+
+    def self.from_json: (json, ?status: Integer?) -> Result
+
+    def diagnostics: () -> Array[Diagnostic]
+
+    def success?: () -> bool
+  end
+end

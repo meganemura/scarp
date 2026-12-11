@@ -1,0 +1,46 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Builds the gem of one native platform: scarp.gemspec with that platform and the given scarp
+# binary as exe/<platform>/scarp. With no binary, builds the gem of the "ruby" platform.
+#
+#   script/build-platform-gem x86_64-linux-gnu target/release/scarp
+#   script/build-platform-gem ruby
+#
+# The gem is written to pkg/. It does not build the binary: CI builds it on a runner of the
+# platform, and so can a person with cargo.
+
+require "fileutils"
+require "rubygems/package"
+
+root = File.expand_path("..", __dir__)
+platform, binary = ARGV
+abort "usage: script/build-platform-gem PLATFORM [BINARY]" unless platform && ARGV.size <= 2
+
+Dir.chdir(root)
+spec = Gem::Specification.load("scarp.gemspec") or abort "cannot load scarp.gemspec"
+
+if platform == "ruby"
+  abort "the ruby platform gem ships no binary" if binary
+else
+  require_relative "../lib/scarp/executable"
+  unless Scarp::NATIVE_PLATFORMS.include?(platform)
+    abort "#{platform} is not one of Scarp::NATIVE_PLATFORMS: #{Scarp::NATIVE_PLATFORMS.join(", ")}"
+  end
+  abort "usage: script/build-platform-gem PLATFORM BINARY" unless binary
+  abort "#{binary} is not an executable file" unless File.file?(binary) && File.executable?(binary)
+
+  # exe/ holds the binary of one platform at a time, so a gem never carries another's.
+  Dir.glob("exe/*/").each { FileUtils.rm_r(File.expand_path(_1, root)) }
+  target = File.join("exe", platform, "scarp")
+  FileUtils.mkdir_p(File.dirname(target))
+  FileUtils.cp(binary, target)
+  File.chmod(0o755, target)
+  spec.platform = Gem::Platform.new(platform)
+  spec.files += [target]
+end
+
+FileUtils.mkdir_p("pkg")
+file = Gem::Package.build(spec)
+FileUtils.mv(file, File.join("pkg", file))
+puts File.join("pkg", file)

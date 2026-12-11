@@ -1,3 +1,6 @@
 /target
 /tmp
 .steep*
+/exe/*/
+/pkg/
+*.gem
