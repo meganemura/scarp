@@ -494,7 +494,7 @@ impl<'a> SendArgs<'a> {
             node,
             arguments,
             params: ty.ty.params.clone()?,
-            block: ty.block.clone(),
+            block: ty.block.as_deref().cloned(),
         })
     }
 

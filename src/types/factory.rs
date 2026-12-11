@@ -271,7 +271,7 @@ impl<'h> Factory<'h> {
         MethodType {
             type_params: m.type_params.iter().map(|p| self.type_param(p)).collect(),
             ty: self.function(&m.func, Some(m.loc)),
-            block: m.block.as_ref().map(|b| self.block(b)),
+            block: m.block.as_ref().map(|b| Box::new(self.block(b))),
         }
     }
 

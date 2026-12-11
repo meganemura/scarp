@@ -42,7 +42,7 @@ pub struct MethodContext {
 impl MethodContext {
     /// `block_type`.
     pub fn block_type(&self) -> Option<&Block> {
-        self.method_type.as_ref().and_then(|m| m.block.as_ref())
+        self.method_type.as_ref().and_then(|m| m.block.as_deref())
     }
 
     /// `attribute_setter?`: the method name ends with `=`.

@@ -149,7 +149,7 @@ fn fetch_overloads(key: Ty, value: Ty, block_param: Ty) -> Vec<MethodType> {
         },
         MethodType {
             type_params: vec![param_t()],
-            block: Some(Block {
+            block: Some(Box::new(Block {
                 ty: Function::new(
                     Some(Params::build(
                         vec![block_param],
@@ -163,7 +163,7 @@ fn fetch_overloads(key: Ty, value: Ty, block_param: Ty) -> Vec<MethodType> {
                 ),
                 optional: false,
                 self_type: None,
-            }),
+            })),
             ..simple(vec![key], Ty::union(vec![value, t]))
         },
     ]
@@ -1016,7 +1016,7 @@ fn proc_shape(h: &dyn Hierarchy, ty: &Ty, p: &crate::types::Proc, proc_shape: &S
     let overload = MethodType {
         type_params: vec![],
         ty: p.ty.clone(),
-        block: p.block.clone(),
+        block: p.block.clone().map(Box::new),
     };
     shape
         .methods
