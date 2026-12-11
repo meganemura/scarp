@@ -176,6 +176,54 @@ pub fn target_diagnostics(
     check_target(project, index, sources, None)
 }
 
+thread_local! {
+    /// The resolved library environments this thread loaded, by the files they read, when the
+    /// thread keeps them: `steep check`'s targets usually load the same libraries, and loading
+    /// and resolving them again cost more than copying the entries, which share their
+    /// declarations.
+    static LIBRARIES: std::cell::RefCell<Option<Vec<(Vec<PathBuf>, Environment)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes `check_target` on this thread keep the library environments it loads and reuse
+/// them for a target that reads the same files. Each emulated worker turns it on for its
+/// own thread, whose files do not change while it runs.
+pub fn keep_libraries() {
+    LIBRARIES.with(|c| *c.borrow_mut() = Some(Vec::new()));
+}
+
+/// The loader's files, read and resolved, as Steep resolves them before the project's files
+/// are added. `Ok(None)` where they do not resolve.
+fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadError> {
+    let paths = loader.signature_files()?;
+    let kept = LIBRARIES.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|kept| kept.iter().find(|(p, _)| *p == paths).map(|(_, e)| e.clone()))
+    });
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let mut library_env = Environment::new();
+    Loader::load_files(&paths, &mut library_env)?;
+    let Ok(env) = library_env.resolve_type_names() else {
+        return Ok(None);
+    };
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        std::mem::forget(library_env);
+    }
+    LIBRARIES.with(|c| {
+        if let Some(kept) = c.borrow_mut().as_mut() {
+            kept.push((paths, env.clone()));
+        }
+    });
+    Ok(Some(env))
+}
+
+/// Set by a command that exits once the check is done: `check_target` then leaves a loaded
+/// target allocated instead of freeing it.
+pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The signature diagnostics a target's status gives its own files, and `ruby` with that
 /// status while the environment is alive. The environment is built once per target, as
 /// Steep's `SignatureService` is.
@@ -183,10 +231,6 @@ pub fn target_diagnostics(
 /// Without `ruby`, each own file of a loaded target is validated here, in order, with one
 /// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
 /// in the order and with the caches of Steep's workers, and their entries stay empty.
-/// Set by a command that exits once the check is done: `check_target` then leaves a loaded
-/// target allocated instead of freeing it.
-pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn check_target(
     project: &Steepfile,
     index: usize,
@@ -220,9 +264,8 @@ pub fn check_target(
         .collect();
 
     let mut loader = target_loader(project, target, sources)?;
-    let mut library_env = Environment::new();
-    match loader.load(&mut library_env) {
-        Ok(()) => {}
+    let mut env = match resolved_libraries(&mut loader) {
+        Ok(Some(env)) => env,
         // A library that does not parse leaves Steep with only the core and
         // a diagnostic on the library's own file, which is no project file.
         // Steep would also report `Ruby::LibraryRBSError` on each Ruby file then; not ported.
@@ -236,11 +279,8 @@ pub fn check_target(
                 target.name
             ));
         }
-    }
-    // Steep resolves the libraries before the project's files are added.
-    let mut env = library_env
-        .resolve_type_names()
-        .map_err(|e| format!("cannot resolve the library signatures: {}", e.class_name()))?;
+        Ok(None) => return Err("cannot resolve the library signatures".to_string()),
+    };
 
     let base = env.files.len();
     let mut files: Vec<(String, String, LineIndex)> = Vec::new();
@@ -362,7 +402,6 @@ pub fn check_target(
                 std::mem::forget(env);
                 std::mem::forget(files);
                 std::mem::forget(unresolved_env);
-                std::mem::forget(library_env);
             }
         }
         None => {

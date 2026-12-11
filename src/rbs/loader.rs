@@ -426,8 +426,14 @@ impl Loader {
 
     /// `load(env:)`: parse each file and add it to `env`.
     pub fn load(&mut self, env: &mut Environment) -> Result<(), LoadError> {
-        for path in self.signature_files()? {
-            let (file, sig) = read_signature(&path, env.files.len())?;
+        let paths = self.signature_files()?;
+        Self::load_files(&paths, env)
+    }
+
+    /// The second half of `load`: reads `paths`, which `signature_files` listed, into `env`.
+    pub fn load_files(paths: &[PathBuf], env: &mut Environment) -> Result<(), LoadError> {
+        for path in paths {
+            let (file, sig) = read_signature(path, env.files.len())?;
             env.add_source(file, sig).map_err(LoadError::Environment)?;
         }
         Ok(())

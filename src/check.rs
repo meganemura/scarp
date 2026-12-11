@@ -181,6 +181,7 @@ pub fn check(
                         Ty::swap_fresh_counter(0);
                         let started = std::time::Instant::now();
                         THREAD_START.with(|c| c.set(Some(started)));
+                        crate::signature::service::keep_libraries();
                         load_targets(
                             project,
                             sources,

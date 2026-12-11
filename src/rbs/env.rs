@@ -81,6 +81,7 @@ impl ContextDecl {
 }
 
 /// `ClassEntry` and `ModuleEntry`: every declaration of one class or module.
+#[derive(Clone)]
 pub struct ClassEntry {
     pub name: TypeName,
     pub is_class: bool,
@@ -200,6 +201,7 @@ impl ClassEntry {
 }
 
 /// `SingleEntry`: an interface, type alias, constant, global, or class alias.
+#[derive(Clone)]
 pub struct SingleEntry {
     pub name: TypeName,
     pub decl: Rc<Decl>,
@@ -284,7 +286,7 @@ pub enum ConstantLookup<'a> {
     Constant(&'a SingleEntry),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Environment {
     pub files: Vec<Rc<SourceFile>>,
     pub sources: Vec<Rc<Source>>,
