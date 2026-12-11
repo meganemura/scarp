@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - queue
+  pull_request:
+  # release.yml runs the same jobs on the commit it releases, and publishes the gems the
+  # `native` jobs build.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # One toolchain everywhere, so a gem's binary is built by the compiler the tests ran on.
+  RUST_VERSION: "1.97.0"
+  CARGO_TERM_COLOR: never
+
+# Actions are pinned to a commit. A tag can be moved to another commit.
+jobs:
+  # cargo test with the reference implementation installed, so the parity tests compare with
+  # Steep and the rbs gem instead of skipping, and the tests of the gem's Ruby layer.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The bundle goes to the Ruby's own gem directory, not to vendor/bundle: scarp, like
+      # Steep run without `bundle exec`, finds the rbs gem and library gems among the gems
+      # `ruby` sees.
+      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
+        with:
+          ruby-version: "3.3"
+      - run: bundle install --jobs 4
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      # Steep v2.1.0's smoke projects and prism v2.1.0's fixtures. Without them the tests that
+      # read them skip.
+      - run: test/support/fetch-corpora
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - run: cargo clippy --release --all-targets --locked
+      - name: Test the Ruby API
+        run: script/test-ruby
+      - name: Check the Ruby API against its signatures with Steep
+        run: bundle exec steep check
+      - name: Check it with scarp, which must agree
+        run: target/release/scarp check
+
+  # The binary of each platform gem, built on a runner of that platform rather than with a
+  # cross toolchain, and the gem around it.
+  native:
+    name: native (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: arm64-darwin
+            runner: macos-15
+            target: aarch64-apple-darwin
+          # GitHub's last Intel macOS image; macos-13 is retired.
+          - platform: x86_64-darwin
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          # Ubuntu 22.04's glibc 2.35 is the oldest the binary then needs, so it runs on
+          # Debian 12 and Ubuntu 22.04 too.
+          - platform: x86_64-linux-gnu
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: aarch64-linux-gnu
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          # A static binary, for Alpine and other musl systems.
+          - platform: x86_64-linux-musl
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            musl: true
+          - platform: aarch64-linux-musl
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            musl: true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      # The gem ships the binary without debug information, which is most of its size.
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
+        with:
+          ruby-version: "3.3"
+          bundler: none
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
+          rustup default "$RUST_VERSION"
+      - name: Install musl-gcc
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Build the binary
+        run: |
+          if [ "${{ matrix.musl }}" = true ]; then
+            target_env=$(echo "${{ matrix.target }}" | tr - _)
+            export "CC_${target_env}=musl-gcc"
+          fi
+          cargo build --release --locked --target "${{ matrix.target }}"
+      - name: Build the gem
+        run: script/build-platform-gem "${{ matrix.platform }}" "target/${{ matrix.target }}/release/scarp"
+      # The fixture loads the core signatures of the rbs gem 4.2.0, which the gem leaves to the
+      # person's Ruby.
+      - run: gem install rbs --version 4.2.0 --no-document
+      - name: Run the installed gem
+        if: ${{ !matrix.musl }}
+        run: script/smoke-gem pkg/scarp-*-${{ matrix.platform }}.gem
+      # This Ruby is built for glibc, so RubyGems will not install a musl gem; the binary is
+      # static and runs here as it is.
+      - name: Run the musl binary
+        if: matrix.musl
+        working-directory: test/fixtures/json_output
+        run: |
+          set +e
+          "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/scarp" check
+          status=$?
+          set -e
+          test "$status" = 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gem-${{ matrix.platform }}
+          path: pkg/*.gem
+          if-no-files-found: error
+
+  # The gem a platform with no binary gets: it installs, and its `scarp` says which platforms
+  # have one.
+  ruby-platform:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
+        with:
+          ruby-version: "3.3"
+          bundler: none
+      - run: script/build-platform-gem ruby
+      - name: The installed gem names the platforms that have a binary
+        run: |
+          home=$(mktemp -d)
+          GEM_HOME=$home gem install --local --no-document pkg/scarp-*.gem
+          set +e
+          GEM_HOME=$home GEM_PATH=$home "$home/bin/scarp" check 2> err.txt
+          status=$?
+          set -e
+          cat err.txt
+          test "$status" = 127
+          grep -q "Cannot find the scarp executable" err.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gem-ruby
+          path: pkg/*.gem
+          if-no-files-found: error
