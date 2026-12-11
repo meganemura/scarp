@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-
 use super::ast::{Annotation, Decl, Member, MethodType, Type, TypeName, TypeParam};
 use super::env::{OrderedMap, decl_members, member_loc};
 use super::errors::Location;
@@ -411,9 +410,7 @@ impl MethodTable {
     }
 
     pub fn insert(&mut self, k: Arc<str>, v: Arc<Method>) {
-        if !self.added.contains_key(&k)
-            && self.base.as_ref().is_some_and(|b| b.contains_key(&k))
-        {
+        if !self.added.contains_key(&k) && self.base.as_ref().is_some_and(|b| b.contains_key(&k)) {
             self.replaced.insert(k, v);
         } else {
             self.added.insert(k, v);
@@ -515,7 +512,12 @@ impl Definition {
         }
         let mut d = self.clone();
         d.self_type = types::sub(&self.self_type, s);
-        d.methods = Arc::new(self.methods.iter().map(|(k, m)| (k.clone(), m.sub(s))).collect());
+        d.methods = Arc::new(
+            self.methods
+                .iter()
+                .map(|(k, m)| (k.clone(), m.sub(s)))
+                .collect(),
+        );
         d.instance_variables = map_values(&self.instance_variables, |v| v.sub(s));
         d.class_variables = map_values(&self.class_variables, |v| v.sub(s));
         d

@@ -6,8 +6,8 @@
 //! constant resolver also reads the ancestors a `DefinitionBuilder` builds.
 
 use std::cell::RefCell;
-use std::rc::Rc;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use super::ast::{Decl, Type, TypeKind, TypeName};
 use super::definition::{Ancestor, AncestorSource, DefinitionBuilder};

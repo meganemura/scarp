@@ -53,7 +53,10 @@ impl<'a> ConstantEnv<'a> {
     /// module, so the filter leaves exactly the toplevel table's entries.
     pub fn toplevel(&self, name: &str) -> Res<Option<Decomposed>> {
         let cs = self.resolver.constants(&None)?.unwrap_or_default();
-        let c = cs.get(name).filter(|c| c.name.path.is_empty()).map(|c| Constant::clone(c));
+        let c = cs
+            .get(name)
+            .filter(|c| c.name.path.is_empty())
+            .map(|c| Constant::clone(c));
         Ok(self.decompose(c))
     }
 
@@ -65,7 +68,12 @@ impl<'a> ConstantEnv<'a> {
             .ok_or_else(|| RbsError::Runtime("Broken context is given".into()))?;
         Ok(cs
             .into_iter()
-            .map(|(k, c)| (k.to_string(), (self.factory.ty(&c.ty), c.name.clone(), c.entry.clone())))
+            .map(|(k, c)| {
+                (
+                    k.to_string(),
+                    (self.factory.ty(&c.ty), c.name.clone(), c.entry.clone()),
+                )
+            })
             .collect())
     }
 
@@ -80,7 +88,12 @@ impl<'a> ConstantEnv<'a> {
             .resolver
             .children(module_name)?
             .into_iter()
-            .map(|(k, c)| (k.to_string(), (self.factory.ty(&c.ty), c.name.clone(), c.entry.clone())))
+            .map(|(k, c)| {
+                (
+                    k.to_string(),
+                    (self.factory.ty(&c.ty), c.name.clone(), c.entry.clone()),
+                )
+            })
             .collect())
     }
 }

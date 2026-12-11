@@ -314,7 +314,11 @@ impl<'h> Check<'h> {
             .expect("assumptions are set by with_context")
             .insert(relation.clone());
         let result = self.check_type0(&relation);
-        let kept = if result.success() { settled(&result) } else { result.clone() };
+        let kept = if result.success() {
+            settled(&result)
+        } else {
+            result.clone()
+        };
         self.cache.insert(key, kept);
         if let Some(a) = self.assumptions.as_mut() {
             a.remove(&relation);
@@ -963,7 +967,10 @@ impl<'h> Check<'h> {
         let (sub, sup) = (&relation.sub_type, &relation.super_type);
         let mut all = AllBuilder::new(relation.any());
         let type_relation = rel(sub.ty.clone(), sup.ty.clone());
-        match self.expand_block_given(name, &rel(sub.block.as_deref().cloned(), sup.block.as_deref().cloned())) {
+        match self.expand_block_given(
+            name,
+            &rel(sub.block.as_deref().cloned(), sup.block.as_deref().cloned()),
+        ) {
             BlockGiven::Neither => {
                 all.add(type_relation.any(), |_| {
                     Some(self.check_function(name, &type_relation))
@@ -1061,7 +1068,10 @@ impl<'h> Check<'h> {
         {
             return Some(f);
         }
-        match self.expand_block_given(name, &rel(t1.block.as_deref().cloned(), t2.block.as_deref().cloned())) {
+        match self.expand_block_given(
+            name,
+            &rel(t1.block.as_deref().cloned(), t2.block.as_deref().cloned()),
+        ) {
             BlockGiven::Fail(f) => return Some(f),
             BlockGiven::Pair(r) => {
                 if let (Some(p1), Some(p2)) = (&r.sub_type.ty.params, &r.super_type.ty.params)

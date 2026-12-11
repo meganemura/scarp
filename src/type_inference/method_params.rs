@@ -328,7 +328,10 @@ impl<'a> MethodParams<'a> {
         {
             let mut forward = fparams.clone();
             forward.positional = positional.to_vec();
-            return instance.update(ForwardArgType::Typed(forward, method_type.block.as_deref().cloned()));
+            return instance.update(ForwardArgType::Typed(
+                forward,
+                method_type.block.as_deref().cloned(),
+            ));
         }
 
         if let Some(arg) = args.first()

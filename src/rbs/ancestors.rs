@@ -4,9 +4,8 @@
 //! `interface_ancestors`), with the errors the gem raises on the way. It
 //! reads an `Environment` and caches what it builds; it knows no methods.
 
-use std::sync::Arc;
 use std::cell::Cell;
-
+use std::sync::Arc;
 
 use super::ast::{Decl, Member, MixinKind as AstMixinKind, Type, TypeKind, TypeName, TypeParam};
 use super::definition::{
@@ -220,7 +219,10 @@ impl<'e> AncestorBuilder<'e> {
     }
 
     /// A builder that reads and adds to `shelves`, which hold what is built of `env`.
-    pub fn shared(env: &'e Environment, shelves: Option<&'e AncestorShelves>) -> AncestorBuilder<'e> {
+    pub fn shared(
+        env: &'e Environment,
+        shelves: Option<&'e AncestorShelves>,
+    ) -> AncestorBuilder<'e> {
         AncestorBuilder {
             env,
             one_instance_cache: Cache::new(shelves.map(|s| &s.one_instance)),

@@ -81,9 +81,7 @@ impl<'s, V> Cache<'s, V> {
             Some(shelf) if !own => shelf.put(name.clone(), value),
             _ => value,
         };
-        self.local
-            .borrow_mut()
-            .insert(name, (value.clone(), own));
+        self.local.borrow_mut().insert(name, (value.clone(), own));
         value
     }
 
