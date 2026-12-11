@@ -6,7 +6,6 @@
 //! The boundary: calls, blocks, assignments, constants, and collections
 //! are delegated to their own files, as Steep delegates them to methods.
 
-use std::rc::Rc;
 
 use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
@@ -966,7 +965,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 .iter()
                                 .map(|d| MethodOverload {
                                     method_type: self.factory().method_type(&d.ty),
-                                    method_defs: vec![Rc::new(d.clone())],
+                                    method_defs: vec![d.clone()],
                                 })
                                 .collect(),
                         ),

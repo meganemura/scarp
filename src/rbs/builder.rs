@@ -656,13 +656,15 @@ impl<'e> DefinitionBuilder<'e> {
                     let defs = initialize
                         .defs
                         .iter()
-                        .map(|init| TypeDef {
-                            ty: self.typed_new_type(&init.ty, &class_params, &instance_type),
-                            member: init.member.clone(),
-                            defined_in: init.defined_in.clone(),
-                            implemented_in: init.implemented_in.clone(),
-                            member_annotations: vec![],
-                            overload_annotations: init.overload_annotations.clone(),
+                        .map(|init| {
+                            Rc::new(TypeDef {
+                                ty: self.typed_new_type(&init.ty, &class_params, &instance_type),
+                                member: init.member.clone(),
+                                defined_in: init.defined_in.clone(),
+                                implemented_in: init.implemented_in.clone(),
+                                member_annotations: vec![],
+                                overload_annotations: init.overload_annotations.clone(),
+                            })
                         })
                         .collect();
                     let typed_new = Rc::new(Method {
@@ -908,10 +910,12 @@ impl<'e> DefinitionBuilder<'e> {
                     defs: original
                         .defs
                         .iter()
-                        .map(|d| TypeDef {
-                            defined_in: defined_in.clone(),
-                            implemented_in: implemented_in.cloned(),
-                            ..d.clone()
+                        .map(|d| {
+                            Rc::new(TypeDef {
+                                defined_in: defined_in.clone(),
+                                implemented_in: implemented_in.cloned(),
+                                ..(**d).clone()
+                            })
                         })
                         .collect(),
                     accessibility,
@@ -933,13 +937,15 @@ impl<'e> DefinitionBuilder<'e> {
                 }
                 let defs = overloads
                     .iter()
-                    .map(|o| TypeDef {
-                        ty: sub_mt(&o.method_type),
-                        member: member.clone(),
-                        defined_in: defined_in.clone(),
-                        implemented_in: implemented_in.cloned(),
-                        member_annotations: vec![],
-                        overload_annotations: o.annotations.clone(),
+                    .map(|o| {
+                        Rc::new(TypeDef {
+                            ty: sub_mt(&o.method_type),
+                            member: member.clone(),
+                            defined_in: defined_in.clone(),
+                            implemented_in: implemented_in.cloned(),
+                            member_annotations: vec![],
+                            overload_annotations: o.annotations.clone(),
+                        })
                     })
                     .collect();
                 let m = member.member();
@@ -1003,14 +1009,14 @@ impl<'e> DefinitionBuilder<'e> {
                     } else {
                         None
                     },
-                    defs: vec![TypeDef {
+                    defs: vec![Rc::new(TypeDef {
                         ty: method_type,
                         member: member.clone(),
                         defined_in: defined_in.clone(),
                         implemented_in: implemented_in.cloned(),
                         member_annotations: vec![],
                         overload_annotations: vec![],
-                    }],
+                    })],
                     accessibility,
                     annotations: member_annotations(m),
                     alias_of: None,
@@ -1038,9 +1044,11 @@ impl<'e> DefinitionBuilder<'e> {
                     defs: existing
                         .defs
                         .iter()
-                        .map(|d| TypeDef {
-                            implemented_in: implemented_in.cloned(),
-                            ..d.clone()
+                        .map(|d| {
+                            Rc::new(TypeDef {
+                                implemented_in: implemented_in.cloned(),
+                                ..(**d).clone()
+                            })
                         })
                         .collect(),
                     accessibility: existing.accessibility,
@@ -1052,15 +1060,17 @@ impl<'e> DefinitionBuilder<'e> {
         };
 
         for (member, overloads) in &method.overloads {
-            let mut front: Vec<TypeDef> = overloads
+            let mut front: Vec<Rc<TypeDef>> = overloads
                 .iter()
-                .map(|o| TypeDef {
-                    ty: sub_mt(&o.method_type),
-                    member: member.clone(),
-                    defined_in: defined_in.clone(),
-                    implemented_in: implemented_in.cloned(),
-                    member_annotations: vec![],
-                    overload_annotations: o.annotations.clone(),
+                .map(|o| {
+                    Rc::new(TypeDef {
+                        ty: sub_mt(&o.method_type),
+                        member: member.clone(),
+                        defined_in: defined_in.clone(),
+                        implemented_in: implemented_in.cloned(),
+                        member_annotations: vec![],
+                        overload_annotations: o.annotations.clone(),
+                    })
                 })
                 .collect();
             front.append(&mut md.defs);
@@ -1068,7 +1078,7 @@ impl<'e> DefinitionBuilder<'e> {
             md.annotations.extend(member_annotations(member.member()));
         }
         for d in md.defs.iter_mut() {
-            d.member_annotations = md.annotations.clone();
+            Rc::make_mut(d).member_annotations = md.annotations.clone();
         }
         methods.insert(key, Rc::new(md));
         Ok(())

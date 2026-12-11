@@ -672,7 +672,7 @@ impl Builder {
                     mt = self.add_implicitly_returns_nil(type_def, mt);
                     MethodOverload {
                         method_type: mt,
-                        method_defs: vec![Rc::new(type_def.clone())],
+                        method_defs: vec![type_def.clone()],
                     }
                 })
                 .collect();

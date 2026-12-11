@@ -188,7 +188,7 @@ impl TypeDef {
 #[derive(Clone, Debug)]
 pub struct Method {
     pub super_method: Option<Rc<Method>>,
-    pub defs: Vec<TypeDef>,
+    pub defs: Vec<Rc<TypeDef>>,
     pub accessibility: Accessibility,
     pub annotations: Vec<Annotation>,
     pub alias_of: Option<Rc<Method>>,
@@ -245,9 +245,11 @@ impl Method {
             defs: self
                 .defs
                 .iter()
-                .map(|d| TypeDef {
-                    ty: types::method_type_sub(&d.ty, s),
-                    ..d.clone()
+                .map(|d| {
+                    Rc::new(TypeDef {
+                        ty: types::method_type_sub(&d.ty, s),
+                        ..(**d).clone()
+                    })
                 })
                 .collect(),
             accessibility: self.accessibility,
