@@ -3,8 +3,7 @@
 //!
 //! Each target loads its signatures once; while they are loaded, the target's Ruby files go
 //! through `services::type_check` with the target's code diagnostics configuration. The type
-//! checker itself is a `RubyChecker`; `run` uses `services::type_check::Unchecked` until
-//! `TypeConstruction` is connected.
+//! checker itself is a `RubyChecker`, the type construction (`construction::checker`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -178,7 +177,7 @@ pub fn rbs_dir() -> Result<PathBuf, String> {
 
 pub fn run(options: &Options) -> Result<i32, String> {
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
-    let mut checked = check(&project, &rbs_dir()?, &type_check::Unchecked)?;
+    let mut checked = check(&project, &rbs_dir()?, &crate::construction::checker::Checker)?;
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {

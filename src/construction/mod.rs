@@ -19,6 +19,7 @@
 mod assign;
 mod block;
 mod collections;
+pub mod checker;
 pub mod debug;
 mod helpers;
 mod send;

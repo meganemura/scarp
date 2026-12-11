@@ -36,7 +36,15 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
-            match scarp::check::run(&options) {
+            // Deeply nested Ruby recurses deeply in the type construction, as it
+            // does in Steep; the main thread's stack is too small for it.
+            let result = std::thread::Builder::new()
+                .stack_size(512 * 1024 * 1024)
+                .spawn(move || scarp::check::run(&options))
+                .expect("spawn")
+                .join()
+                .unwrap_or_else(|_| Err("scarp check panicked".to_string()));
+            match result {
                 Ok(code) => ExitCode::from(code as u8),
                 Err(message) => {
                     eprintln!("{message}");
