@@ -49,6 +49,7 @@ use crate::type_inference::type_env::{SPECIAL_LVAR_NAMES, TypeEnv};
 use crate::type_inference::type_env_builder::{self, Command};
 use crate::types::builtin::{BASIC_OBJECT, MODULE, OBJECT};
 use crate::types::subtyping::Check;
+use crate::types::subtyping::cache::Cache;
 use crate::types::{Factory, MethodType, NameKind, Ty};
 use crate::typing::{NodeType, Typing};
 
@@ -160,9 +161,31 @@ pub fn type_check<'a>(
     constant_resolver: &'a ConstantResolver<'a>,
     cursor: Option<usize>,
 ) -> Typing<'a> {
+    type_check_with_cache(
+        source,
+        sub,
+        constant_resolver,
+        cursor,
+        &mut Cache::default(),
+    )
+}
+
+/// `type_check` with the subtyping cache of the check Steep keeps per target in a worker
+/// (`SignatureService::LoadedStatus#subtyping`), which every file of that worker and target
+/// shares: a relation an earlier file settled is not checked again, and draws no fresh type
+/// variables again. The cache comes back in `cache`; a panic loses what this file added.
+pub fn type_check_with_cache<'a>(
+    source: &'a Source,
+    sub: &'a Subtyping<'a>,
+    constant_resolver: &'a ConstantResolver<'a>,
+    cursor: Option<usize>,
+    cache: &mut Cache,
+) -> Typing<'a> {
+    let mut check = Check::new(sub.hierarchy);
+    check.cache = std::mem::take(cache);
     let shared = Shared {
         sub,
-        check: RefCell::new(Check::new(sub.hierarchy)),
+        check: RefCell::new(check),
         source,
         constant_resolver,
     };
@@ -248,6 +271,7 @@ pub fn type_check<'a>(
         };
         construction.synthesize(node, None, false);
     }
+    *cache = shared.check.into_inner().cache;
     typing
 }
 

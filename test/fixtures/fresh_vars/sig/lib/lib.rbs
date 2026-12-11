@@ -1,0 +1,3 @@
+class Box[T]
+  def map: [U] () { (T) -> U } -> Box[U]
+end

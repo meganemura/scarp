@@ -31,6 +31,7 @@ use crate::rbs::loader::{
 };
 use crate::source::LineIndex;
 use crate::types::subtyping::Check;
+use crate::types::subtyping::cache::Cache;
 
 /// Every signature path of the project in the order Steep loads files
 /// (target by target, each path once), with the target that owns it: the
@@ -55,10 +56,53 @@ pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
 /// What `SignatureService#current_subtyping` answers for a target, which decides whether
 /// `TypeCheckService#typecheck_source` checks the target's Ruby files at all.
 pub enum Signatures<'a, 'e> {
-    /// `LoadedStatus`: the environment the target's Ruby files are checked against.
-    Loaded(&'a EnvHierarchy<'e>),
+    /// `LoadedStatus`: the environment the target's Ruby files are checked against, and
+    /// what validating one of the target's signature files needs.
+    Loaded(LoadedTarget<'a, 'e>),
     /// A syntax or ancestor error left no subtyping: Steep checks no Ruby file of the target.
     Failed,
+}
+
+/// A target in `LoadedStatus`.
+pub struct LoadedTarget<'a, 'e> {
+    pub hierarchy: &'a EnvHierarchy<'e>,
+    /// Every signature file the environment loaded, by path, with its text and lines.
+    files: &'a [(String, String, LineIndex)],
+    /// The files the target owns, which are the ones it validates.
+    own: &'a HashSet<String>,
+    /// The file id of `files[0]`.
+    base: usize,
+}
+
+impl LoadedTarget<'_, '_> {
+    /// `TypeCheckService#validate_signature` of a loaded target for one file it owns. The
+    /// cache is the subtyping cache Steep shares with the target's Ruby files in the same
+    /// worker (`current_subtyping`).
+    pub fn validate_signature(&self, path: &str, cache: &mut Cache) -> Vec<Diagnostic> {
+        if !self.own.contains(path) {
+            return Vec::new();
+        }
+        let Some(i) = self.files.iter().position(|(p, _, _)| p == path) else {
+            return Vec::new();
+        };
+        let file = self.base + i;
+        let mut checker = Check::new(self.hierarchy);
+        checker.cache = std::mem::take(cache);
+        let mut out = Vec::new();
+        {
+            let mut validator = Validator::new(&mut checker, &self.hierarchy.definitions);
+            validate_file(&mut validator, self.hierarchy.env, file);
+            for d in validator.errors() {
+                if d.file() == Some(file)
+                    && let Some(lsp) = d.to_lsp(&self.files[i].2)
+                {
+                    out.push(lsp);
+                }
+            }
+        }
+        *cache = checker.cache;
+        out
+    }
 }
 
 /// The callback `check_target` hands the target's signature status to.
@@ -132,9 +176,13 @@ pub fn target_diagnostics(
     check_target(project, index, sources, None)
 }
 
-/// `target_diagnostics`, then `ruby` with the target's signature status while its environment
-/// is alive, so the target's Ruby files are checked inside it. The environment is built once
-/// per target, as Steep's `SignatureService` is.
+/// The signature diagnostics a target's status gives its own files, and `ruby` with that
+/// status while the environment is alive. The environment is built once per target, as
+/// Steep's `SignatureService` is.
+///
+/// Without `ruby`, each own file of a loaded target is validated here, in order, with one
+/// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
+/// in the order and with the caches of Steep's workers, and their entries stay empty.
 pub fn check_target(
     project: &Steepfile,
     index: usize,
@@ -291,23 +339,22 @@ pub fn check_target(
     }
 
     let hierarchy = EnvHierarchy::new(&env, target.implicitly_returns_nil);
-    let mut checker = Check::new(&hierarchy);
-    for (i, (path, _, index)) in files.iter().enumerate() {
-        if !out.contains_key(path) {
-            continue;
-        }
-        let file = base + i;
-        let mut validator = Validator::new(&mut checker, &hierarchy.definitions);
-        validate_file(&mut validator, &env, file);
-        for d in validator.errors() {
-            if d.file() == Some(file) {
-                report(&mut out, i, d, index);
+    let own_set: HashSet<String> = own.iter().cloned().collect();
+    let loaded = LoadedTarget {
+        hierarchy: &hierarchy,
+        files: &files,
+        own: &own_set,
+        base,
+    };
+    match ruby.as_mut() {
+        Some(f) => f(Signatures::Loaded(loaded)),
+        None => {
+            let mut cache = Cache::default();
+            for path in &own {
+                let ds = loaded.validate_signature(path, &mut cache);
+                out.insert(path.clone(), ds);
             }
         }
-    }
-    drop(checker);
-    if let Some(f) = ruby.as_mut() {
-        f(Signatures::Loaded(&hierarchy));
     }
     Ok(out)
 }

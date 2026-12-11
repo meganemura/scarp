@@ -208,11 +208,18 @@ impl Ty {
         Ty::Var(name.to_string())
     }
 
-    /// `Var.fresh_name`: one counter for the process, as Steep's is, so a
-    /// fresh name never repeats.
+    /// `Var.fresh_name`: one counter, as Steep's is in each process, so a fresh name never
+    /// repeats. `steep check` keeps one counter per type check worker; `swap_fresh_counter`
+    /// lets the caller keep them.
     pub fn fresh_name(name: &str) -> String {
         let n = FRESH.fetch_add(1, Ordering::SeqCst) + 1;
         format!("{name}({n})")
+    }
+
+    /// Sets the counter of fresh names to `value` and returns what it was, so one emulated
+    /// worker's numbering can be put aside while another worker runs.
+    pub fn swap_fresh_counter(value: u64) -> u64 {
+        FRESH.swap(value, Ordering::SeqCst)
     }
 
     pub fn fresh(name: &str) -> Ty {

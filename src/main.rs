@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,8 +13,25 @@ fn main() -> ExitCode {
                 steepfile: PathBuf::from("Steepfile"),
                 save_expectations: None,
                 severity_level: Some(scarp::diagnostic::Level::Warning),
+                jobs: scarp::jobs_option::JobsOption::default(),
             };
-            for arg in &args[1..] {
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                // `-j N`, `-jN`, `--jobs=N`, and `--jobs N`, as OptionParser reads `steep check`'s option.
+                let jobs = if arg == "-j" || arg == "--jobs" {
+                    Some(rest.next().map(String::as_str).unwrap_or(""))
+                } else if let Some(v) = arg.strip_prefix("--jobs=") {
+                    Some(v)
+                } else {
+                    arg.strip_prefix("-j")
+                };
+                if let Some(v) = jobs {
+                    if let Err(e) = options.jobs.set_from_option(v) {
+                        eprintln!("{e}\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                    continue;
+                }
                 if let Some(v) = arg.strip_prefix("--steepfile=") {
                     options.steepfile = PathBuf::from(v);
                 } else if let Some(v) = arg.strip_prefix("--save-expectations=") {
@@ -36,6 +53,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             }
+            options.jobs.setup_for_ci(std::env::var_os("CI").is_some());
             // Deeply nested Ruby recurses deeply in the type construction, as it
             // does in Steep; the main thread's stack is too small for it.
             let result = std::thread::Builder::new()

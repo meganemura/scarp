@@ -1,0 +1,13 @@
+target :app do
+  check "app"
+  signature "sig/app"
+
+  configure_code_diagnostics(Steep::Diagnostic::Ruby.all_error)
+end
+
+target :lib do
+  check "lib"
+  signature "sig/lib"
+
+  configure_code_diagnostics(Steep::Diagnostic::Ruby.all_error)
+end
