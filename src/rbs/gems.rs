@@ -8,8 +8,10 @@
 //! Gemfile Bundler would pick (`BUNDLE_GEMFILE`, or the nearest `Gemfile` or
 //! `gems.rb` above the working directory) and finds each gem's directory
 //! under the gem paths Ruby reports. Groups a bundle leaves out
-//! (`BUNDLE_WITHOUT`) and a `BUNDLE_PATH` install are not read: a gem of a
-//! left-out group stays visible here.
+//! (`BUNDLE_WITHOUT`) are not read: a gem of a left-out group stays visible
+//! here. A bundle installed into a directory of its own (`bundle config set
+//! path`) is read: Bundler puts that directory in `Gem.path`, and the Ruby
+//! scarp asks, started without Bundler, does not report it.
 
 use std::path::{Path, PathBuf};
 
@@ -180,7 +182,9 @@ fn local_platform(platform: &str) -> bool {
 
 impl Gems {
     /// The gems `steep` sees when run from `cwd`: the bundle's when a Gemfile is found.
-    pub fn discover(paths: Vec<PathBuf>, cwd: &Path) -> Gems {
+    /// `ruby_version` is `RbConfig::CONFIG["ruby_version"]`, which names the directory a
+    /// bundle's own path keeps its gems in; without it `paths` is taken as Bundler's already.
+    pub fn discover(mut paths: Vec<PathBuf>, cwd: &Path, ruby_version: Option<&str>) -> Gems {
         let gemfile = match std::env::var_os("BUNDLE_GEMFILE") {
             Some(g) if !g.is_empty() => Some(cwd.join(g)),
             _ => cwd.ancestors().find_map(|dir| {
@@ -190,6 +194,12 @@ impl Gems {
                     .find(|p| p.is_file())
             }),
         };
+        if let (Some(g), Some(version)) = (&gemfile, ruby_version) {
+            let root = g.parent().map(Path::to_path_buf).unwrap_or_default();
+            if let Some(bundle) = bundle_path(&BundleSettings::read(&root), &root, version) {
+                paths.insert(0, bundle);
+            }
+        }
         let lockfile = gemfile.and_then(|g| {
             let lock = if g.file_name().is_some_and(|n| n == "gems.rb") {
                 g.with_file_name("gems.locked")
@@ -313,9 +323,117 @@ impl Gems {
     }
 }
 
+type Settings = std::collections::HashMap<String, String>;
+
+/// The `Bundler::Settings` levels that decide where a bundle is installed, in Bundler's order
+/// of precedence: the application's `.bundle/config`, the `BUNDLE_*` variables, then the
+/// user's `~/.bundle/config`.
+#[derive(Clone, Debug, Default)]
+pub struct BundleSettings {
+    levels: Vec<Settings>,
+}
+
+impl BundleSettings {
+    /// `Bundler.settings` for the Gemfile in `root`.
+    pub fn read(root: &Path) -> BundleSettings {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let local = match env("BUNDLE_APP_CONFIG") {
+            Some(dir) => root.join(dir).join("config"),
+            None => root.join(".bundle/config"),
+        };
+        let global = env("BUNDLE_CONFIG")
+            .or_else(|| env("BUNDLE_USER_CONFIG"))
+            .map(PathBuf::from)
+            .or_else(|| env("BUNDLE_USER_HOME").map(|h| PathBuf::from(h).join("config")))
+            .or_else(|| env("HOME").map(|h| PathBuf::from(h).join(".bundle/config")));
+        let file = |p: Option<PathBuf>| {
+            p.and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|t| Self::parse(&t))
+                .unwrap_or_default()
+        };
+        let vars = std::env::vars()
+            .filter(|(k, _)| k.starts_with("BUNDLE_"))
+            .collect();
+        BundleSettings {
+            levels: vec![file(Some(local)), vars, file(global)],
+        }
+    }
+
+    /// A config file: Bundler writes it as YAML, one `KEY: "value"` per line.
+    pub fn parse(text: &str) -> Settings {
+        text.lines()
+            .filter_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                let k = k.trim();
+                k.starts_with("BUNDLE_").then(|| {
+                    let v = v.trim();
+                    let v = v
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .or_else(|| v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+                        .unwrap_or(v);
+                    (k.to_string(), v.to_string())
+                })
+            })
+            .collect()
+    }
+
+    pub fn from_levels(levels: Vec<Settings>) -> BundleSettings {
+        BundleSettings { levels }
+    }
+}
+
+/// `Bundler.bundle_path` when the bundle has a directory of its own (`Settings#path` with an
+/// explicit path, or `deployment`), and `None` when it uses the system's gems.
+pub fn bundle_path(settings: &BundleSettings, root: &Path, ruby_version: &str) -> Option<PathBuf> {
+    // `Settings#path`: the first level that says anything about the path decides.
+    for level in &settings.levels {
+        let path = level.get("BUNDLE_PATH");
+        let system = level.get("BUNDLE_PATH__SYSTEM");
+        let disabled_shared = level.get("BUNDLE_DISABLE_SHARED_GEMS");
+        if path.is_none() && system.is_none() && disabled_shared.is_none() {
+            continue;
+        }
+        let system_path =
+            system.is_some_and(|v| v == "true") || disabled_shared.is_some_and(|v| v == "false");
+        return match path {
+            Some(p) if !system_path => Some(root.join(p).join("ruby").join(ruby_version)),
+            _ => None,
+        };
+    }
+    settings
+        .levels
+        .iter()
+        .find_map(|l| l.get("BUNDLE_DEPLOYMENT"))
+        .is_some_and(|v| v == "true")
+        .then(|| root.join("vendor/bundle/ruby").join(ruby_version))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_bundle_installed_in_its_own_directory() {
+        let root = Path::new("/app");
+        let local = BundleSettings::parse("---\nBUNDLE_PATH: \"vendor/b\"\n");
+        let s = BundleSettings::from_levels(vec![local.clone(), Default::default()]);
+        assert_eq!(
+            bundle_path(&s, root, "3.3.0"),
+            Some(PathBuf::from("/app/vendor/b/ruby/3.3.0"))
+        );
+        let system = BundleSettings::parse("BUNDLE_PATH__SYSTEM: \"true\"\n");
+        let s = BundleSettings::from_levels(vec![system, local]);
+        assert_eq!(bundle_path(&s, root, "3.3.0"), None);
+        let deploy = BundleSettings::parse("BUNDLE_DEPLOYMENT: \"true\"\n");
+        let s = BundleSettings::from_levels(vec![deploy]);
+        assert_eq!(
+            bundle_path(&s, root, "3.3.0"),
+            Some(PathBuf::from("/app/vendor/bundle/ruby/3.3.0"))
+        );
+        let s = BundleSettings::from_levels(vec![Default::default()]);
+        assert_eq!(bundle_path(&s, root, "3.3.0"), None);
+    }
 
     #[test]
     fn reads_specs_sources_and_dependencies() {
