@@ -12,11 +12,73 @@ pub struct Loc {
     pub file: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TypeName {
+/// What a type name says: `::A::B::C` is absolute, with the path `[A, B]` and the name `C`.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeNameData {
     pub absolute: bool,
     pub path: Vec<String>,
     pub name: String,
+}
+
+/// A type name, shared rather than copied: the type checker copies types far more often than
+/// it builds them, and a name copied by value costs an allocation for each of its parts.
+#[derive(Clone)]
+pub struct TypeName(std::rc::Rc<TypeNameData>);
+
+impl TypeName {
+    pub fn from_data(data: TypeNameData) -> TypeName {
+        TypeName(std::rc::Rc::new(data))
+    }
+}
+
+impl std::ops::Deref for TypeName {
+    type Target = TypeNameData;
+    fn deref(&self) -> &TypeNameData {
+        &self.0
+    }
+}
+
+/// Writing through a shared name copies it first, so a name keeps value semantics.
+impl std::ops::DerefMut for TypeName {
+    fn deref_mut(&mut self) -> &mut TypeNameData {
+        std::rc::Rc::make_mut(&mut self.0)
+    }
+}
+
+impl PartialEq for TypeName {
+    fn eq(&self, other: &TypeName) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for TypeName {}
+
+impl std::hash::Hash for TypeName {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state)
+    }
+}
+
+impl PartialOrd for TypeName {
+    fn partial_cmp(&self, other: &TypeName) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TypeName {
+    fn cmp(&self, other: &TypeName) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl std::fmt::Debug for TypeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeName")
+            .field("absolute", &self.absolute)
+            .field("path", &self.path)
+            .field("name", &self.name)
+            .finish()
+    }
 }
 
 impl TypeName {

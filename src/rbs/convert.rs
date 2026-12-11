@@ -50,11 +50,11 @@ fn type_name(t: n::TypeNameNode) -> TypeName {
             _ => unreachable!("a namespace path holds symbols"),
         })
         .collect();
-    TypeName {
+    crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
         absolute: ns.absolute(),
         path,
         name: sym(t.name()),
-    }
+    })
 }
 
 impl<'s> Conv<'s> {

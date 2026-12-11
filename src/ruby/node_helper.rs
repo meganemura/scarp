@@ -184,11 +184,11 @@ pub fn module_name_from_node(
     name: &str,
 ) -> Option<crate::rbs::ast::TypeName> {
     let (absolute, path) = namespace_from_node(parent)?;
-    Some(crate::rbs::ast::TypeName {
+    Some(crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
         absolute,
         path,
         name: name.to_string(),
-    })
+    }))
 }
 
 /// `ModuleHelper#namespace_from_node`: whether the namespace is absolute, and its path.

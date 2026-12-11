@@ -770,11 +770,11 @@ impl UseMap {
                     let mut path = tn.path.clone();
                     path.push(tn.name.clone());
                     path.extend(tl.iter().cloned());
-                    TypeName {
+                    crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
                         absolute: true,
                         path,
                         name: name.name.clone(),
-                    }
+                    })
                 }
                 None => name.clone(),
             },

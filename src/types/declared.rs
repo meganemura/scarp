@@ -59,10 +59,10 @@ fn key_of(name: &TypeName) -> String {
 
 /// The absolute name a top-level reading gives `name`.
 fn absolute(name: &TypeName) -> TypeName {
-    TypeName {
+    crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
         absolute: true,
-        ..name.clone()
-    }
+        ..(**name).clone()
+    })
 }
 
 impl Declared {
@@ -369,11 +369,11 @@ impl Hierarchy for Declared {
             }),
             DeclKind::Class { super_class: None } if key_of(name) != "BasicObject" => {
                 Some(Ancestor::Instance {
-                    name: absolute(&TypeName {
+                    name: absolute(&crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
                         absolute: true,
                         path: vec![],
                         name: "Object".into(),
-                    }),
+                    })),
                     args: vec![],
                 })
             }
@@ -394,32 +394,32 @@ impl Hierarchy for Declared {
             return OneAncestors::default();
         };
         let (extended_modules, extended_interfaces) = self.mixins(info, MixinKind::Extend);
-        let object = TypeName {
+        let object = crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: true,
             path: vec![],
             name: "Object".into(),
-        };
+        });
         let super_class = match &info.kind {
             DeclKind::Class {
                 super_class: Some((n, _)),
             } => Some(Ancestor::Singleton { name: absolute(n) }),
             DeclKind::Class { super_class: None } if key_of(name) == "BasicObject" => {
                 Some(Ancestor::Instance {
-                    name: TypeName {
+                    name: crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
                         absolute: true,
                         path: vec![],
                         name: "Class".into(),
-                    },
+                    }),
                     args: vec![],
                 })
             }
             DeclKind::Class { super_class: None } => Some(Ancestor::Singleton { name: object }),
             _ => Some(Ancestor::Instance {
-                name: TypeName {
+                name: crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
                     absolute: true,
                     path: vec![],
                     name: "Module".into(),
-                },
+                }),
                 args: vec![],
             }),
         };

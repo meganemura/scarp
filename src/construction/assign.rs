@@ -214,11 +214,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         RubyDiagnostic::new(
             node,
             Kind::UnknownConstant {
-                name: TypeName {
+                name: crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
                     absolute: false,
                     path: Vec::new(),
                     name: name.to_string(),
-                },
+                }),
                 kind: ConstantKind::Constant,
             },
         )

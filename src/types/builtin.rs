@@ -87,11 +87,11 @@ pub const METHOD: Builtin = Builtin {
 
 impl Builtin {
     pub fn module_name(&self) -> TypeName {
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: true,
             path: vec![],
             name: self.name.to_string(),
-        }
+        })
     }
 
     /// Panics on a wrong argument count, where Steep raises.

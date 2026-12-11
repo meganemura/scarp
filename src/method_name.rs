@@ -41,10 +41,10 @@ impl MethodName {
 
     /// `relative`: the same method with `type_name.relative!`.
     pub fn relative(&self) -> MethodName {
-        let rel = |t: &TypeName| TypeName {
+        let rel = |t: &TypeName| crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: false,
-            ..t.clone()
-        };
+            ..(**t).clone()
+        });
         match self {
             MethodName::Instance {
                 type_name,

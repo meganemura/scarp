@@ -47,11 +47,11 @@ impl Namespace {
     /// `Namespace#to_type_name`; `None` for an empty namespace.
     pub fn to_type_name(&self) -> Option<TypeName> {
         let (name, path) = self.path.split_last()?;
-        Some(TypeName {
+        Some(crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: self.absolute,
             path: path.to_vec(),
             name: name.clone(),
-        })
+        }))
     }
 
     /// `Namespace#ascend`: this namespace, then each parent down to the empty one.
@@ -75,11 +75,11 @@ pub enum NameKind {
 
 impl TypeName {
     pub fn new(absolute: bool, path: Vec<String>, name: &str) -> TypeName {
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute,
             path,
             name: name.to_string(),
-        }
+        })
     }
 
     /// `TypeName.parse`.
@@ -91,11 +91,11 @@ impl TypeName {
             .map(str::to_string)
             .collect();
         let name = parts.pop().unwrap_or_default();
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute,
             path: parts,
             name,
-        }
+        })
     }
 
     /// The kind follows the first character, as `TypeName#initialize` decides it.
@@ -139,21 +139,21 @@ impl TypeName {
 
     /// `TypeName#absolute!`.
     pub fn absolute(&self) -> TypeName {
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: true,
             path: self.path.clone(),
             name: self.name.clone(),
-        }
+        })
     }
 
     /// `TypeName#with_prefix`.
     pub fn with_prefix(&self, ns: &Namespace) -> TypeName {
         let ns = ns.plus(&self.namespace());
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: ns.absolute,
             path: ns.path,
             name: self.name.clone(),
-        }
+        })
     }
 
     /// `TypeName#+`.
@@ -169,20 +169,20 @@ impl TypeName {
     pub fn child(&self, name: &str) -> TypeName {
         let mut path = self.path.clone();
         path.push(self.name.clone());
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: self.absolute,
             path,
             name: name.to_string(),
-        }
+        })
     }
 
     /// `TypeName[Namespace.root, name]`.
     pub fn root(name: &str) -> TypeName {
-        TypeName {
+        crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
             absolute: true,
             path: vec![],
             name: name.to_string(),
-        }
+        })
     }
 
     /// `namespace.to_type_name`, for a name with a non-empty namespace.
