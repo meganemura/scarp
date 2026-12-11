@@ -5,7 +5,23 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn mallopt(param: i32, value: i32) -> i32;
+}
+
+/// glibc grows a thread's heap a few pages at a time, one `mprotect` call each; the type
+/// check allocates gigabytes, so each growth asks for 64 MiB more than it needs.
+fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: mallopt only changes glibc's tuning; M_TOP_PAD is -2.
+    unsafe {
+        mallopt(-2, 64 << 20);
+    }
+}
+
 fn main() -> ExitCode {
+    tune_allocator();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check") => {
