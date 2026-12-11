@@ -166,19 +166,37 @@ struct LazyOverloads {
 
 /// What a lazy entry does when it is first read.
 enum Pending {
-    /// Joins the entry of the method, the `String`, of each member of a union.
-    Join(String, Vec<Methods>),
-    /// Builds the overloads of a method of a definition, which always has some.
-    Convert(Convert),
+    /// Joins the entry of the method, the `String`, of each member of a union. The members
+    /// are shared by every entry of the union.
+    Join(String, Rc<Vec<Methods>>),
+    /// Builds the overloads of the method at a position of a definition's methods.
+    Convert(Rc<dyn MethodSource>, usize),
 }
 
-/// The overloads of one method of a definition, built when the entry is first read.
-pub type Convert = Box<dyn Fn(&dyn Hierarchy) -> Vec<MethodOverload>>;
+/// The methods of a definition, in the order the definition lists them, as a class's shape
+/// reads them: a shape built from a definition makes an entry only for a method that is
+/// read, since a class answers hundreds of methods (every method of `Object` and `Kernel`)
+/// and a program calls few of them.
+pub trait MethodSource {
+    fn len(&self) -> usize;
+    fn name(&self, i: usize) -> &str;
+    fn position(&self, name: &str) -> Option<usize>;
+    fn is_private(&self, i: usize) -> bool;
+    /// The overloads of the method at `i`, which always has some.
+    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Vec<MethodOverload>;
+}
 
 impl LazyOverloads {
+    fn new(pending: Pending) -> LazyOverloads {
+        LazyOverloads {
+            value: OnceCell::new(),
+            pending: RefCell::new(Some(pending)),
+        }
+    }
+
     /// Whether this is a class's entry still to be converted.
     fn converts(&self) -> bool {
-        matches!(*self.pending.borrow(), Some(Pending::Convert(_)))
+        matches!(*self.pending.borrow(), Some(Pending::Convert(..)))
     }
 
     /// `Entry#force`.
@@ -187,8 +205,8 @@ impl LazyOverloads {
             let pending = self.pending.borrow_mut().take();
             let (name, members) = match pending {
                 Some(Pending::Join(name, members)) => (name, members),
-                Some(Pending::Convert(convert)) => {
-                    let _ = self.value.set(Some(Rc::new(convert(h))));
+                Some(Pending::Convert(source, i)) => {
+                    let _ = self.value.set(Some(Rc::new(source.convert(i, h))));
                     return self.value.get().expect("set above");
                 }
                 // Being forced already; the first value stays.
@@ -216,105 +234,204 @@ impl LazyOverloads {
     }
 }
 
+/// One entry as inserted, and its lazy overloads, which hold `overloads: None` in the entry
+/// until they are forced.
+#[derive(Clone)]
+struct Slot {
+    entry: Entry,
+    lazy: Option<Rc<LazyOverloads>>,
+}
+
+/// The entries of a definition's shape, each made when it is first read.
+struct DefinitionTable {
+    source: Rc<dyn MethodSource>,
+    slots: Vec<OnceCell<Slot>>,
+}
+
+impl DefinitionTable {
+    fn slot(&self, i: usize) -> &Slot {
+        self.slots[i].get_or_init(|| Slot {
+            entry: Entry {
+                method_name: self.source.name(i).to_string(),
+                overloads: None,
+                private_method: self.source.is_private(i),
+            },
+            lazy: Some(Rc::new(LazyOverloads::new(Pending::Convert(
+                self.source.clone(),
+                i,
+            )))),
+        })
+    }
+}
+
+/// Where the entries of a `Methods` are.
+#[derive(Clone)]
+enum Table {
+    /// Inserted one by one, in the order the builder inserted them.
+    Built(Rc<OrderedMap<String, Slot>>),
+    /// Every method of a definition, until something is inserted.
+    Definition(Rc<DefinitionTable>),
+}
+
+impl Default for Table {
+    fn default() -> Table {
+        Table::Built(Rc::default())
+    }
+}
+
 /// `Shape::Methods`: the entries as built, and the substitutions pushed on
 /// them since, applied when an entry is read.
 ///
 /// The entries are shared, not copied, between a shape and every shape
 /// substituted from it: Steep's builder caches one shape per class and
 /// pushes a substitution on it for every use, so a copy per use would cost
-/// a copy of every method of the class.
+/// a copy of every method of the class. A public shape shares them too, and
+/// leaves the private entries out as it reads them.
 #[derive(Clone, Default)]
 pub struct Methods {
-    pub substs: Vec<Substitution>,
-    /// In the order the builder inserted them.
-    methods: Rc<OrderedMap<String, Entry>>,
-    /// The entries of `methods` that are a union's lazy entries; each holds `overloads: None`
-    /// in `methods` until it is forced.
-    lazy: Rc<HashMap<String, Rc<LazyOverloads>>>,
+    substs: Rc<Vec<Substitution>>,
+    table: Table,
+    /// Whether the private entries of `table` are left out (`public_methods`).
+    public_only: bool,
     resolved: Rc<Resolved>,
-    /// The public entries of `methods` and `lazy`, worked out once for every shape that shares
-    /// them: a public shape is asked for on nearly every method call.
-    public: Rc<OnceCell<PublicMethods>>,
 }
-
-/// The entries a `Methods` keeps when its private methods are left out.
-type PublicMethods = (
-    Rc<OrderedMap<String, Entry>>,
-    Rc<HashMap<String, Rc<LazyOverloads>>>,
-);
 
 impl fmt::Debug for Methods {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Methods")
             .field("substs", &self.substs)
-            .field("methods", &self.methods.keys().collect::<Vec<_>>())
+            .field("methods", &self.names().collect::<Vec<_>>())
             .finish()
     }
 }
 
 impl Methods {
+    /// The entries of `source`, each made when it is first read.
+    pub fn from_source(source: Rc<dyn MethodSource>) -> Methods {
+        let slots = (0..source.len()).map(|_| OnceCell::new()).collect();
+        Methods {
+            table: Table::Definition(Rc::new(DefinitionTable { source, slots })),
+            ..Methods::default()
+        }
+    }
+
+    /// The names of the entries, in insertion order.
+    fn names(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        let public_only = self.public_only;
+        match &self.table {
+            Table::Built(map) => Box::new(
+                map.iter()
+                    .filter(move |(_, s)| !(public_only && s.entry.private_method))
+                    .map(|(n, _)| n.as_str()),
+            ),
+            Table::Definition(t) => Box::new(
+                (0..t.source.len())
+                    .filter(move |&i| !(public_only && t.source.is_private(i)))
+                    .map(|i| t.source.name(i)),
+            ),
+        }
+    }
+
+    fn slot(&self, name: &str) -> Option<&Slot> {
+        let slot = match &self.table {
+            Table::Built(map) => map.get_by(name)?,
+            Table::Definition(t) => t.slot(t.source.position(name)?),
+        };
+        (!(self.public_only && slot.entry.private_method)).then_some(slot)
+    }
+
+    /// The entries to insert into: a definition's are all made, and a public shape keeps
+    /// only its public entries.
+    fn built_mut(&mut self) -> &mut OrderedMap<String, Slot> {
+        let materialize = match &self.table {
+            Table::Built(_) => self.public_only,
+            Table::Definition(_) => true,
+        };
+        if materialize {
+            let mut map = OrderedMap::default();
+            for name in self.names().map(str::to_string).collect::<Vec<_>>() {
+                let slot = self.slot(&name).expect("listed").clone();
+                map.insert(name, slot);
+            }
+            self.table = Table::Built(Rc::new(map));
+            self.public_only = false;
+        }
+        match &mut self.table {
+            Table::Built(map) => Rc::make_mut(map),
+            Table::Definition(_) => unreachable!("made above"),
+        }
+    }
+
     /// `key?`: forces a lazy union entry, as `has_method_type?` does. A class's entry always
     /// has a method type, so it waits.
     pub fn key(&self, name: &str, h: &dyn Hierarchy) -> bool {
-        match self.lazy.get(name) {
+        if let Table::Definition(t) = &self.table {
+            // An entry of a definition not yet made would convert; making it is not needed
+            // to say so.
+            let Some(i) = t.source.position(name) else {
+                return false;
+            };
+            if self.public_only && t.source.is_private(i) {
+                return false;
+            }
+            if t.slots[i].get().is_none() {
+                return true;
+            }
+        }
+        let Some(slot) = self.slot(name) else {
+            return false;
+        };
+        match &slot.lazy {
             Some(lazy) if lazy.converts() => true,
             Some(lazy) => lazy.force(h).is_some(),
-            None => self.raw(name).is_some_and(|e| e.has_method_type()),
+            None => slot.entry.has_method_type(),
         }
     }
 
     /// The entry as inserted, without the substitutions. A lazy entry is
     /// read with no overloads.
     pub fn raw(&self, name: &str) -> Option<&Entry> {
-        self.methods.get(&name.to_string())
+        self.slot(name).map(|s| &s.entry)
+    }
+
+    /// Whether the entry of `name`, if there is one, is private; reading it makes no entry.
+    pub fn private_method(&self, name: &str) -> Option<bool> {
+        match &self.table {
+            Table::Definition(t) => {
+                let i = t.source.position(name)?;
+                let private = t.source.is_private(i);
+                (!(self.public_only && private)).then_some(private)
+            }
+            Table::Built(_) => self.raw(name).map(|e| e.private_method),
+        }
+    }
+
+    fn insert_slot(&mut self, name: &str, slot: Slot) {
+        self.built_mut().insert(name.to_string(), slot);
+        // The clones that share the old cache keep their entries.
+        self.resolved = Rc::default();
     }
 
     /// `[]=`.
     pub fn insert(&mut self, name: &str, entry: Entry) {
-        Rc::make_mut(&mut self.methods).insert(name.to_string(), entry);
-        if self.lazy.contains_key(name) {
-            Rc::make_mut(&mut self.lazy).remove(name);
-        }
-        // The clones that share the old cache keep their entries.
-        self.resolved = Rc::default();
-        self.public = Rc::default();
+        self.insert_slot(name, Slot { entry, lazy: None });
     }
 
     /// `[]=` with an entry whose overloads are those of the entry of each of `members`
     /// joined, which `Hierarchy::join_overloads` does when the entry is first read.
-    pub fn insert_lazy(&mut self, name: &str, private_method: bool, members: Vec<Methods>) {
-        self.insert(
+    pub fn insert_lazy(&mut self, name: &str, private_method: bool, members: Rc<Vec<Methods>>) {
+        let lazy = LazyOverloads::new(Pending::Join(name.to_string(), members));
+        self.insert_slot(
             name,
-            Entry {
-                method_name: name.to_string(),
-                overloads: None,
-                private_method,
+            Slot {
+                entry: Entry {
+                    method_name: name.to_string(),
+                    overloads: None,
+                    private_method,
+                },
+                lazy: Some(Rc::new(lazy)),
             },
         );
-        let lazy = LazyOverloads {
-            value: OnceCell::new(),
-            pending: RefCell::new(Some(Pending::Join(name.to_string(), members))),
-        };
-        Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
-        self.public = Rc::default();
-    }
-
-    /// `[]=` with an entry whose overloads `convert` builds when the entry is first read.
-    pub fn insert_converted(&mut self, name: &str, private_method: bool, convert: Convert) {
-        self.insert(
-            name,
-            Entry {
-                method_name: name.to_string(),
-                overloads: None,
-                private_method,
-            },
-        );
-        let lazy = LazyOverloads {
-            value: OnceCell::new(),
-            pending: RefCell::new(Some(Pending::Convert(convert))),
-        };
-        Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
-        self.public = Rc::default();
     }
 
     /// `[]`: the entry with the substitutions applied.
@@ -325,10 +442,10 @@ impl Methods {
         if let Some(e) = self.resolved.entries.borrow().get(name) {
             return e.clone();
         }
-        let entry = self.raw(name)?;
-        let overloads = match self.lazy.get(name) {
+        let slot = self.slot(name)?;
+        let overloads = match &slot.lazy {
             Some(lazy) => lazy.force(h).as_ref(),
-            None => entry.overloads.as_ref(),
+            None => slot.entry.overloads.as_ref(),
         };
         let s = self.subst();
         let resolved = Entry {
@@ -340,7 +457,7 @@ impl Methods {
                     Rc::new(os.iter().map(|o| o.subst(s)).collect())
                 }
             }),
-            private_method: entry.private_method,
+            private_method: slot.entry.private_method,
         };
         self.resolved
             .entries
@@ -351,25 +468,23 @@ impl Methods {
 
     /// `each`: every entry that has a method type, in insertion order.
     pub fn each(&self, h: &dyn Hierarchy) -> Vec<(String, Entry)> {
-        self.methods
-            .keys()
-            .filter_map(|n| self.get(n, h).map(|e| (n.clone(), e)))
+        self.names()
+            .filter_map(|n| self.get(n, h).map(|e| (n.to_string(), e)))
             .collect()
     }
 
     /// `each_name`: forces every lazy entry, as `each` does.
     pub fn each_name(&self, h: &dyn Hierarchy) -> Vec<String> {
-        self.methods
-            .keys()
+        self.names()
             .filter(|n| self.key(n, h))
-            .cloned()
+            .map(str::to_string)
             .collect()
     }
 
     pub fn subst(&self) -> &Substitution {
         self.resolved.subst.get_or_init(|| {
             let mut ss = Substitution::empty();
-            for s in &self.substs {
+            for s in self.substs.iter() {
                 ss.merge_in(s, true);
             }
             ss
@@ -377,14 +492,14 @@ impl Methods {
     }
 
     pub fn push_substitution(&self, s: Substitution) -> Methods {
-        let mut substs = self.substs.clone();
+        let mut substs = Vec::with_capacity(self.substs.len() + 1);
+        substs.extend(self.substs.iter().cloned());
         substs.push(s);
         Methods {
-            substs,
-            methods: self.methods.clone(),
-            lazy: self.lazy.clone(),
+            substs: Rc::new(substs),
+            table: self.table.clone(),
+            public_only: self.public_only,
             resolved: Rc::default(),
-            public: self.public.clone(),
         }
     }
 
@@ -401,30 +516,29 @@ impl Methods {
     }
 
     pub fn public_methods(&self) -> Methods {
-        let (methods, lazy) = self
-            .public
-            .get_or_init(|| {
-                let mut methods = OrderedMap::default();
-                let mut lazy = HashMap::new();
-                for (n, e) in self.methods.iter() {
-                    if !e.private_method {
-                        methods.insert(n.clone(), e.clone());
-                        if let Some(l) = self.lazy.get(n) {
-                            lazy.insert(n.clone(), l.clone());
-                        }
-                    }
-                }
-                (Rc::new(methods), Rc::new(lazy))
-            })
-            .clone();
-        let public = OnceCell::new();
-        let _ = public.set((methods.clone(), lazy.clone()));
         Methods {
             substs: self.substs.clone(),
-            methods,
-            lazy,
+            table: self.table.clone(),
+            public_only: true,
             resolved: Rc::default(),
-            public: Rc::new(public),
+        }
+    }
+
+    /// Whether the entry of `name` lists as a method in `to_s`: forcing would show, except
+    /// that a lazy entry not yet forced is listed.
+    fn listed(&self, name: &str) -> bool {
+        if let Table::Definition(t) = &self.table
+            && let Some(i) = t.source.position(name)
+            && t.slots[i].get().is_none()
+        {
+            return true;
+        }
+        match self.slot(name) {
+            Some(Slot {
+                lazy: Some(l), ..
+            }) => l.value.get().is_none_or(|v| v.is_some()),
+            Some(Slot { entry, lazy: None }) => entry.has_method_type(),
+            None => false,
         }
     }
 }
@@ -476,15 +590,10 @@ impl fmt::Display for Shape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // `to_s` forces every entry; with no hierarchy to join with, a lazy entry not yet
         // forced is listed as a method, which it is unless its join turns out empty.
-        let mut names: Vec<String> = self
+        let mut names: Vec<&str> = self
             .methods
-            .methods
-            .iter()
-            .filter(|(n, e)| match self.methods.lazy.get(*n) {
-                Some(l) => l.value.get().is_none_or(|v| v.is_some()),
-                None => e.has_method_type(),
-            })
-            .map(|(n, _)| n.clone())
+            .names()
+            .filter(|n| self.methods.listed(n))
             .collect();
         names.sort();
         // Steep's `to_s` has no closing `>`.

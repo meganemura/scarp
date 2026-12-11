@@ -240,6 +240,29 @@ impl<K: std::hash::Hash + Eq + Clone, V> OrderedMap<K, V> {
         self.index.get(k).map(|&i| &self.entries[i].1)
     }
 
+    /// `get` by a borrowed key, such as a `&str` for a `String` key.
+    pub fn get_by<Q>(&self, k: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.index.get(k).map(|&i| &self.entries[i].1)
+    }
+
+    /// The position of a key in insertion order.
+    pub fn position<Q>(&self, k: &Q) -> Option<usize>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.index.get(k).copied()
+    }
+
+    /// The entry at a position in insertion order.
+    pub fn get_index(&self, i: usize) -> Option<(&K, &V)> {
+        self.entries.get(i).map(|(k, v)| (k, v))
+    }
+
     pub fn get_mut(&mut self, k: &K) -> Option<&mut V> {
         self.index.get(k).map(|&i| &mut self.entries[i].1)
     }

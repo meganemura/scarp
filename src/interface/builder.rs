@@ -22,7 +22,9 @@ use crate::types::{Factory, Hierarchy};
 use crate::types::builtin::{self, Builtin};
 use crate::types::factory::name_kind;
 use crate::types::function::{Function, Params};
-use crate::types::shape::{BuilderConfig, Entry, MethodOverload, Shape, same_defs};
+use crate::types::shape::{
+    BuilderConfig, Entry, MethodOverload, MethodSource, Methods, Shape, same_defs,
+};
 use crate::types::subtyping::Check;
 use crate::types::subtyping::cache::Cache;
 use crate::types::{Block, FreeVar, Lit, Logic, MethodType, NameKind, Substitution, Ty, TypeParam};
@@ -45,6 +47,53 @@ pub struct Builder {
     /// overloads, so a relation settled once is not checked again (and draws no fresh
     /// variables again).
     subtyping_cache: RefCell<Cache>,
+}
+
+/// The methods of a definition as a shape reads them, each converted to Steep's types and
+/// rewritten when it is first read.
+struct DefinitionMethods {
+    definition: Rc<Definition>,
+    kernel_class: Option<Ty>,
+    implicitly_returns_nil: bool,
+}
+
+impl MethodSource for DefinitionMethods {
+    fn len(&self) -> usize {
+        self.definition.methods.len()
+    }
+
+    fn name(&self, i: usize) -> &str {
+        self.definition.methods.get_index(i).expect("in range").0
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        self.definition.methods.position(name)
+    }
+
+    fn is_private(&self, i: usize) -> bool {
+        self.definition.methods.get_index(i).expect("in range").1.is_private()
+    }
+
+    fn convert(&self, i: usize, h: &dyn Hierarchy) -> Vec<MethodOverload> {
+        let (method_name, method) = self.definition.methods.get_index(i).expect("in range");
+        let factory = Factory::new(h);
+        method
+            .defs
+            .iter()
+            .map(|type_def| {
+                let mut mt = factory.method_type(&type_def.ty);
+                mt = replace_primitive_method(method_name, type_def, mt);
+                if let Some(k) = &self.kernel_class {
+                    mt = replace_kernel_class(method_name, type_def, mt, k);
+                }
+                mt = add_implicitly_returns_nil(self.implicitly_returns_nil, type_def, mt);
+                MethodOverload {
+                    method_type: mt,
+                    method_defs: vec![type_def.clone()],
+                }
+            })
+            .collect()
+    }
 }
 
 fn named(name: &TypeName, wanted: &str) -> bool {
@@ -652,40 +701,19 @@ impl Builder {
     fn definition_shape(
         &self,
         ty: Ty,
-        definition: &Definition,
+        definition: &Rc<Definition>,
         kernel_class: Option<Ty>,
     ) -> Shape {
-        let mut shape = Shape::new(ty, true);
-        let implicitly_returns_nil = self.implicitly_returns_nil;
-        for (name, method) in definition.methods.iter() {
-            let private_method = method.is_private();
-            let method = method.clone();
-            let method_name = name.clone();
-            let kernel_class = kernel_class.clone();
-            let convert = move |h: &dyn Hierarchy| -> Vec<MethodOverload> {
-                let factory = Factory::new(h);
-                method
-                    .defs
-                    .iter()
-                    .map(|type_def| {
-                        let mut mt = factory.method_type(&type_def.ty);
-                        mt = replace_primitive_method(&method_name, type_def, mt);
-                        if let Some(k) = &kernel_class {
-                            mt = replace_kernel_class(&method_name, type_def, mt, k);
-                        }
-                        mt = add_implicitly_returns_nil(implicitly_returns_nil, type_def, mt);
-                        MethodOverload {
-                            method_type: mt,
-                            method_defs: vec![type_def.clone()],
-                        }
-                    })
-                    .collect()
-            };
-            shape
-                .methods
-                .insert_converted(name, private_method, Box::new(convert));
+        let source = DefinitionMethods {
+            definition: definition.clone(),
+            kernel_class,
+            implicitly_returns_nil: self.implicitly_returns_nil,
+        };
+        Shape {
+            ty,
+            private: true,
+            methods: Methods::from_source(Rc::new(source)),
         }
-        shape
     }
 
     /// `union_shape`: the methods every shape answers, each with overloads
@@ -716,15 +744,15 @@ impl Builder {
                 .collect();
         }
         let mut shape = Shape::new(shape_type.clone(), true);
+        let members: Rc<Vec<Methods>> = Rc::new(shapes.iter().map(|s| s.methods.clone()).collect());
         for method_name in common {
             let mut private_method = false;
             for s in &shapes {
-                private_method = private_method || s.methods.raw(&method_name)?.private_method;
+                private_method = private_method || s.methods.private_method(&method_name)?;
             }
-            let members = shapes.iter().map(|s| s.methods.clone()).collect();
             shape
                 .methods
-                .insert_lazy(&method_name, private_method, members);
+                .insert_lazy(&method_name, private_method, members.clone());
         }
         Some(shape)
     }
