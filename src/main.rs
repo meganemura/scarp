@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -141,6 +141,28 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| Err("scarp stats panicked".to_string()));
             match result {
                 Ok(code) => ExitCode::from(code as u8),
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Some("serve") => {
+            // PROTOTYPE (docs/hybrid-steep.md): the resident checker a patched Steep worker
+            // talks to.
+            let steepfile = args[1..]
+                .iter()
+                .find_map(|a| a.strip_prefix("--steepfile="))
+                .unwrap_or("Steepfile")
+                .to_string();
+            let result = std::thread::Builder::new()
+                .stack_size(512 * 1024 * 1024)
+                .spawn(move || scarp::serve::run(std::path::Path::new(&steepfile)))
+                .expect("spawn")
+                .join()
+                .unwrap_or_else(|_| Err("scarp serve panicked".to_string()));
+            match result {
+                Ok(_) => ExitCode::SUCCESS,
                 Err(message) => {
                     eprintln!("{message}");
                     ExitCode::from(2)
