@@ -1,0 +1,14 @@
+# Real projects that test/compat/run.rb --real measures, run as they are.
+#
+# path     the checkout, relative to the repository root (test/support/fetch-corpora makes it)
+# gemfile  "scarp" runs both tools under scarp's Gemfile, which pins steep 2.1.0 and rbs 4.2.0;
+#          otherwise the project's own Gemfile
+# exclude  top-level entries left out of the copy
+
+# Steep v2.1.0 itself: three targets, an rbs collection, `library "rbs"`, and a Steepfile that
+# reads its bundle. Its own Gemfile builds steep from the checkout and pins gems scarp's bundle
+# does not have, so it runs under scarp's, as the released steep 2.1.0.
+- name: steep
+  path: tmp/steep
+  gemfile: scarp
+  exclude: [smoke]
