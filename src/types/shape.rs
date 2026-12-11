@@ -108,7 +108,8 @@ impl PartialEq for MethodOverload {
 pub struct Entry {
     pub method_name: String,
     /// `None` when the builder found no method type (`has_method_type?` is false).
-    pub overloads: Option<Vec<MethodOverload>>,
+    /// Shared, because an entry is read far more often than it is built.
+    pub overloads: Option<Rc<Vec<MethodOverload>>>,
     pub private_method: bool,
 }
 
@@ -116,7 +117,7 @@ impl Entry {
     pub fn method_types(&self) -> Vec<MethodType> {
         self.overloads
             .iter()
-            .flatten()
+            .flat_map(|os| os.iter())
             .map(|o| o.method_type.clone())
             .collect()
     }
@@ -155,20 +156,20 @@ struct Resolved {
 /// as an eager entry would, numbers the variables of later diagnostics differently.
 #[derive(Default)]
 struct LazyOverloads {
-    value: OnceCell<Option<Vec<MethodOverload>>>,
+    value: OnceCell<Option<Rc<Vec<MethodOverload>>>>,
     /// The overloads of each member's entry, still to be joined.
     pending: RefCell<Option<Vec<Vec<MethodOverload>>>>,
 }
 
 impl LazyOverloads {
     /// `Entry#force`.
-    fn force(&self, h: &dyn Hierarchy) -> &Option<Vec<MethodOverload>> {
+    fn force(&self, h: &dyn Hierarchy) -> &Option<Rc<Vec<MethodOverload>>> {
         if self.value.get().is_none() {
             let overloadss = self.pending.borrow_mut().take().unwrap_or_default();
             let joined = h.join_overloads(overloadss);
             // A join that reads this entry again has set it already; the first value stays,
             // as Steep's `@overloads` does once set.
-            let _ = self.value.set(joined);
+            let _ = self.value.set(joined.map(Rc::new));
         }
         self.value.get().expect("set above")
     }
@@ -190,7 +191,16 @@ pub struct Methods {
     /// in `methods` until it is forced.
     lazy: Rc<HashMap<String, Rc<LazyOverloads>>>,
     resolved: Rc<Resolved>,
+    /// The public entries of `methods` and `lazy`, worked out once for every shape that shares
+    /// them: a public shape is asked for on nearly every method call.
+    public: Rc<OnceCell<PublicMethods>>,
 }
+
+/// The entries a `Methods` keeps when its private methods are left out.
+type PublicMethods = (
+    Rc<OrderedMap<String, Entry>>,
+    Rc<HashMap<String, Rc<LazyOverloads>>>,
+);
 
 impl fmt::Debug for Methods {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -224,6 +234,7 @@ impl Methods {
         }
         // The clones that share the old cache keep their entries.
         self.resolved = Rc::default();
+        self.public = Rc::default();
     }
 
     /// `[]=` with an entry whose overloads are `overloadss` joined, which
@@ -247,6 +258,7 @@ impl Methods {
             pending: RefCell::new(Some(overloadss)),
         };
         Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
+        self.public = Rc::default();
     }
 
     /// `[]`: the entry with the substitutions applied.
@@ -265,7 +277,13 @@ impl Methods {
         let s = self.subst();
         let resolved = Entry {
             method_name: name.to_string(),
-            overloads: overloads.map(|os| os.iter().map(|o| o.subst(s)).collect()),
+            overloads: overloads.map(|os| {
+                if s.is_empty() {
+                    os.clone()
+                } else {
+                    Rc::new(os.iter().map(|o| o.subst(s)).collect())
+                }
+            }),
             private_method: entry.private_method,
         };
         self.resolved
@@ -310,6 +328,7 @@ impl Methods {
             methods: self.methods.clone(),
             lazy: self.lazy.clone(),
             resolved: Rc::default(),
+            public: self.public.clone(),
         }
     }
 
@@ -326,21 +345,30 @@ impl Methods {
     }
 
     pub fn public_methods(&self) -> Methods {
-        let mut methods = OrderedMap::default();
-        let mut lazy = HashMap::new();
-        for (n, e) in self.methods.iter() {
-            if !e.private_method {
-                methods.insert(n.clone(), e.clone());
-                if let Some(l) = self.lazy.get(n) {
-                    lazy.insert(n.clone(), l.clone());
+        let (methods, lazy) = self
+            .public
+            .get_or_init(|| {
+                let mut methods = OrderedMap::default();
+                let mut lazy = HashMap::new();
+                for (n, e) in self.methods.iter() {
+                    if !e.private_method {
+                        methods.insert(n.clone(), e.clone());
+                        if let Some(l) = self.lazy.get(n) {
+                            lazy.insert(n.clone(), l.clone());
+                        }
+                    }
                 }
-            }
-        }
+                (Rc::new(methods), Rc::new(lazy))
+            })
+            .clone();
+        let public = OnceCell::new();
+        let _ = public.set((methods.clone(), lazy.clone()));
         Methods {
             substs: self.substs.clone(),
-            methods: Rc::new(methods),
-            lazy: Rc::new(lazy),
+            methods,
+            lazy,
             resolved: Rc::default(),
+            public: Rc::new(public),
         }
     }
 }

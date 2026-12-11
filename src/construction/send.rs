@@ -539,7 +539,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     },
                 ));
                 let mut decls: Vec<MethodDecl> = Vec::new();
-                for o in method.overloads.iter().flatten() {
+                for o in method.overloads.iter().flat_map(|os| os.iter()) {
                     for d in decl_set(o, method_name) {
                         if !decls.iter().any(|x| {
                             x.method_name == d.method_name
@@ -686,7 +686,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         hint: Option<&Ty>,
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
-        for overload in method.overloads.iter().flatten() {
+        for overload in method.overloads.iter().flat_map(|os| os.iter()) {
             let constr = self.with_child_typing();
             let (call, constr) = match constr.try_special_method(
                 node,

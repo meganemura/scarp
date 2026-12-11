@@ -131,7 +131,7 @@ fn overloads_of(mts: Vec<MethodType>) -> Vec<MethodOverload> {
 fn entry(name: &str, overloads: Vec<MethodOverload>) -> Entry {
     Entry {
         method_name: name.to_string(),
-        overloads: Some(overloads),
+        overloads: Some(Rc::new(overloads)),
         private_method: false,
     }
 }
@@ -680,7 +680,7 @@ impl Builder {
                 name,
                 Entry {
                     method_name: name.clone(),
-                    overloads: Some(overloads),
+                    overloads: Some(Rc::new(overloads)),
                     private_method: method.is_private(),
                 },
             );
@@ -739,7 +739,7 @@ impl Builder {
             for s in &shapes {
                 let entry = s.methods.get(&method_name, h)?;
                 private_method = private_method || entry.private_method;
-                overloadss.push(entry.overloads.unwrap_or_default());
+                overloadss.push(entry.overloads.map(|o| o.to_vec()).unwrap_or_default());
             }
             shape
                 .methods
@@ -893,7 +893,7 @@ fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape)
             .map(|(i, t)| simple(vec![index(i)], t.clone()))
             .collect(),
     );
-    os.extend(aref.overloads.unwrap_or_default());
+    os.extend(aref.overloads.map(|o| o.to_vec()).unwrap_or_default());
     let aref_entry = entry("[]", os);
 
     let update = array_shape.methods.get("[]=", h)?;
@@ -904,7 +904,7 @@ fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape)
             .map(|(i, t)| simple(vec![index(i), t.clone()], t.clone()))
             .collect(),
     );
-    os.extend(update.overloads.unwrap_or_default());
+    os.extend(update.overloads.map(|o| o.to_vec()).unwrap_or_default());
     let update_entry = entry("[]=", os);
 
     let fetch = array_shape.methods.get("fetch", h)?;
@@ -917,7 +917,7 @@ fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape)
             })
             .collect(),
     );
-    os.extend(fetch.overloads.unwrap_or_default());
+    os.extend(fetch.overloads.map(|o| o.to_vec()).unwrap_or_default());
     let fetch_entry = entry("fetch", os);
 
     let first_entry = entry(
@@ -971,7 +971,7 @@ fn record_shape(
             })
             .collect(),
     );
-    os.extend(aref.overloads.unwrap_or_default());
+    os.extend(aref.overloads.map(|o| o.to_vec()).unwrap_or_default());
     shape.methods.insert("[]", entry("[]", os));
 
     let update = hash_shape.methods.get("[]=", h)?;
@@ -981,7 +981,7 @@ fn record_shape(
             .map(|(k, v)| simple(vec![Ty::Literal(k.clone()), v.clone()], v.clone()))
             .collect(),
     );
-    os.extend(update.overloads.unwrap_or_default());
+    os.extend(update.overloads.map(|o| o.to_vec()).unwrap_or_default());
     shape.methods.insert("[]=", entry("[]=", os));
 
     let fetch = hash_shape.methods.get("fetch", h)?;
@@ -993,7 +993,7 @@ fn record_shape(
             })
             .collect(),
     );
-    os.extend(fetch.overloads.unwrap_or_default());
+    os.extend(fetch.overloads.map(|o| o.to_vec()).unwrap_or_default());
     shape.methods.insert("fetch", entry("fetch", os));
     Some(shape)
 }

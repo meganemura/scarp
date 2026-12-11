@@ -967,7 +967,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                     method_type: self.factory().method_type(&d.ty),
                                     method_defs: vec![d.clone()],
                                 })
-                                .collect(),
+                                .collect::<Vec<_>>()
+                                .into(),
                         ),
                     };
                     let self_type = self.self_type().clone();

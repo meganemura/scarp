@@ -288,7 +288,7 @@ impl Declared {
                 &mname,
                 Entry {
                     method_name: mname.clone(),
-                    overloads: Some(overloads),
+                    overloads: Some(std::rc::Rc::new(overloads)),
                     private_method: private,
                 },
             );
