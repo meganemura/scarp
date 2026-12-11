@@ -732,18 +732,14 @@ impl Builder {
         }
         let mut shape = Shape::new(shape_type.clone(), true);
         for method_name in common {
-            let mut overloadss: Vec<Vec<MethodOverload>> = Vec::new();
             let mut private_method = false;
-            // Each member's entry is read now, as Steep reads `entry.overloads` before it
-            // makes the lazy entry; only the join waits for the entry to be read.
             for s in &shapes {
-                let entry = s.methods.get(&method_name, h)?;
-                private_method = private_method || entry.private_method;
-                overloadss.push(entry.overloads.map(|o| o.to_vec()).unwrap_or_default());
+                private_method = private_method || s.methods.raw(&method_name)?.private_method;
             }
+            let members = shapes.iter().map(|s| s.methods.clone()).collect();
             shape
                 .methods
-                .insert_lazy(&method_name, private_method, overloadss);
+                .insert_lazy(&method_name, private_method, members);
         }
         Some(shape)
     }

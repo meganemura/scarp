@@ -157,15 +157,28 @@ struct Resolved {
 #[derive(Default)]
 struct LazyOverloads {
     value: OnceCell<Option<Rc<Vec<MethodOverload>>>>,
-    /// The overloads of each member's entry, still to be joined.
-    pending: RefCell<Option<Vec<Vec<MethodOverload>>>>,
+    /// The method, and the methods of each member whose entries of it are still to be read
+    /// and joined.
+    pending: RefCell<Option<(String, Vec<Methods>)>>,
 }
 
 impl LazyOverloads {
     /// `Entry#force`.
     fn force(&self, h: &dyn Hierarchy) -> &Option<Rc<Vec<MethodOverload>>> {
         if self.value.get().is_none() {
-            let overloadss = self.pending.borrow_mut().take().unwrap_or_default();
+            let (name, members) = self.pending.borrow_mut().take().unwrap_or_default();
+            // Steep reads each member's entry when it builds the union; reading it here
+            // instead answers the same, since a member's lazy entries were forced when the
+            // union listed its methods and the substitution draws no fresh variable.
+            let overloadss: Vec<Vec<MethodOverload>> = members
+                .iter()
+                .map(|m| {
+                    m.get(&name, h)
+                        .and_then(|e| e.overloads)
+                        .map(|o| o.to_vec())
+                        .unwrap_or_default()
+                })
+                .collect();
             let joined = h.join_overloads(overloadss);
             // A join that reads this entry again has set it already; the first value stays,
             // as Steep's `@overloads` does once set.
@@ -237,14 +250,9 @@ impl Methods {
         self.public = Rc::default();
     }
 
-    /// `[]=` with an entry whose overloads are `overloadss` joined, which
-    /// `Hierarchy::join_overloads` does when the entry is first read.
-    pub fn insert_lazy(
-        &mut self,
-        name: &str,
-        private_method: bool,
-        overloadss: Vec<Vec<MethodOverload>>,
-    ) {
+    /// `[]=` with an entry whose overloads are those of the entry of each of `members`
+    /// joined, which `Hierarchy::join_overloads` does when the entry is first read.
+    pub fn insert_lazy(&mut self, name: &str, private_method: bool, members: Vec<Methods>) {
         self.insert(
             name,
             Entry {
@@ -255,7 +263,7 @@ impl Methods {
         );
         let lazy = LazyOverloads {
             value: OnceCell::new(),
-            pending: RefCell::new(Some(overloadss)),
+            pending: RefCell::new(Some((name.to_string(), members))),
         };
         Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
         self.public = Rc::default();

@@ -163,7 +163,9 @@ pub fn check(
     ruby: &dyn RubyChecker,
     workers: usize,
 ) -> Result<Vec<Checked>, String> {
+    let started = std::time::Instant::now();
     let jobs = worker_jobs(project, workers);
+    timing("jobs assigned", started);
     // Each emulated worker runs on a thread of its own, as Steep's run in processes of their
     // own: every thread loads its own environments, numbers its own fresh variables, and keeps
     // its own caches, so running them at once changes no printed name.
@@ -205,6 +207,7 @@ pub fn check(
         found.ruby.extend(f.ruby);
         found.signatures.extend(f.signatures);
     }
+    timing("workers joined", started);
     let owners: HashMap<String, usize> = crate::signature::service::signature_paths(project)
         .into_iter()
         .collect();
@@ -365,7 +368,15 @@ thread_local! {
 /// With `SCARP_TIMING` set, prints on standard error how long a phase took.
 fn timing(what: &str, since: std::time::Instant) {
     if std::env::var_os("SCARP_TIMING").is_some() {
-        eprintln!("{:?} {what}: {:.3} s", std::thread::current().id(), since.elapsed().as_secs_f64());
+        let rss = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| s.lines().find(|l| l.starts_with("VmRSS:")).map(str::to_string))
+            .unwrap_or_default();
+        eprintln!(
+            "{:?} {what}: {:.3} s {rss}",
+            std::thread::current().id(),
+            since.elapsed().as_secs_f64()
+        );
     }
 }
 
@@ -420,14 +431,19 @@ pub fn rbs_dir() -> Result<PathBuf, String> {
 }
 
 pub fn run(options: &Options) -> Result<i32, String> {
+    let started = std::time::Instant::now();
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
     crate::signature::service::LEAVE_TO_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    timing("steepfile loaded", started);
+    let sources = library_sources()?;
+    timing("library sources found", started);
     let mut checked = check(
         &project,
-        &library_sources()?,
+        &sources,
         &crate::construction::checker::Checker,
         options.jobs.jobs_count_value(),
     )?;
+    timing("checked", started);
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {
@@ -443,6 +459,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
             .collect();
         std::fs::write(path, crate::expectations::to_yaml(&files)).map_err(|e| e.to_string())?;
         println!("Saved expectations in {}...", display(path));
+        timing("saved", started);
         return Ok(0);
     }
     let total: usize = checked.iter().map(|c| c.diagnostics.len()).sum();
