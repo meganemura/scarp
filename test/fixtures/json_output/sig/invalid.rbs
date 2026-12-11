@@ -1,0 +1,3 @@
+class Post
+  def self.recent: (untyped) -> Array[UnknownRecord]
+end

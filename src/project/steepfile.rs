@@ -135,7 +135,7 @@ impl Steepfile {
 }
 
 /// `Pathname#cleanpath`: `.` dropped and `..` folded, without touching the file system.
-fn clean(path: &Path) -> PathBuf {
+pub fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

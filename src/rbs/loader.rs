@@ -393,25 +393,39 @@ impl Loader {
         }
     }
 
-    /// The files `load` reads, in its order, each once.
-    pub fn signature_files(&mut self) -> Result<Vec<PathBuf>, LoadError> {
+    /// `each_dir` as `load` meets it, after adding `stringio`: the core directory (`None`),
+    /// each library's directory, and each path the loader was given (`None`).
+    pub fn each_dir(&mut self) -> Result<Vec<(Option<Library>, PathBuf)>, LoadError> {
         // For migrating stringio to stdlib, as the gem does.
         if self.core_root.is_some() && !self.libs.iter().any(|l| l.name == "stringio") {
             self.add_library("stringio", None);
         }
-        let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
+        let mut dirs: Vec<(Option<Library>, PathBuf)> = Vec::new();
         if let Some(core) = &self.core_root {
-            dirs.push((core.clone(), true));
+            dirs.push((None, core.clone()));
         }
         for lib in &self.libs {
             match self.library_dir(lib) {
-                Some(p) => dirs.push((p, true)),
+                Some(p) => dirs.push((Some(lib.clone()), p)),
                 None => return Err(LoadError::UnknownLibrary(lib.clone())),
             }
         }
         for d in &self.dirs {
-            dirs.push((d.clone(), false));
+            dirs.push((None, d.clone()));
         }
+        Ok(dirs)
+    }
+
+    /// The files `load` reads, in its order, each once.
+    pub fn signature_files(&mut self) -> Result<Vec<PathBuf>, LoadError> {
+        let own = self.dirs.len();
+        let all = self.each_dir()?;
+        let library_count = all.len() - own;
+        // A library's hidden `_*` directories are skipped; a project path's are read.
+        let dirs = all
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, dir))| (dir, i < library_count));
         let mut seen = std::collections::HashSet::new();
         let mut files = Vec::new();
         for (dir, skip_hidden) in dirs {

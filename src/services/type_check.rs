@@ -328,7 +328,7 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
         severity,
         message: d.full_message(),
         code: d.diagnostic_code(),
-        call: d.call.clone(),
+        facts: d.facts.clone(),
     })
 }
 
@@ -348,8 +348,11 @@ pub fn check_file(
     config: &RubyConfig,
 ) -> Vec<Diagnostic> {
     let text = SourceText::new(code);
-    type_check_file(code, path, factory, check)
-        .diagnostics(&text)
+    let file = type_check_file(code, path, factory, check);
+    if crate::json_facts::recording() {
+        crate::json_facts::finish_file(&file, code, &text, rbs_located);
+    }
+    file.diagnostics(&text)
         .iter()
         .filter_map(|d| format(d, config, &text))
         .collect()

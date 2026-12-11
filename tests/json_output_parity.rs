@@ -1,13 +1,15 @@
-//! `scarp check --format=json` must say what Steep says when a tool drives it in-process: the
-//! same diagnostics of every Ruby file, and for each diagnostic on a call the same call record,
-//! argument types, and self type. `test/support/steep_json.rb` prints the Ruby files of the same
-//! document from Steep's `TypeCheckService`; this runs both on each of Steep's smoke projects
-//! (`tmp/steep/smoke/*/`) and on `test/fixtures/json_output`, a model with receiverless calls
-//! inside lambdas and keyword arguments, and compares them diagnostic by diagnostic.
+//! `scarp check --format=json --calls` must say what Steep says when a tool drives it
+//! in-process. `test/support/steep_json.rb` prints the same document from Steep's
+//! `TypeCheckService`: the status, unchecked code, and call counts of each Ruby file; the
+//! diagnostics of each Ruby and signature file, with the call record, argument types, and self
+//! type of each diagnostic on a call and the context at each one the type checker reported;
+//! every call with its types; and what the Steepfile says of each target. This runs both on each
+//! of Steep's smoke projects (`tmp/steep/smoke/*/`) and on `test/fixtures/json_output`, a model
+//! with receiverless calls inside lambdas, keyword arguments, an untyped call chain, a syntax
+//! error, an annotation syntax error, and a signature error, and compares them line by line.
 //!
 //! Both run as one worker (`--jobs=1`), since the script checks every file in one process, and
-//! at `--severity-level=hint`, so every diagnostic is compared. Signature files are left out:
-//! the script does not validate signatures, and no call sits in one.
+//! at `--severity-level=hint`, so every diagnostic is compared.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,37 +30,54 @@ fn bundle_available() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// Each diagnostic line of the Ruby files of a document, keyed by file, without the commas and
-/// brackets that depend on what follows the line.
-fn ruby_diagnostics(document: &str) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut current: Option<String> = None;
+/// The kinds of line the document states one thing on.
+const KINDS: [&str; 4] = ["file", "diagnostic", "call", "target"];
+
+/// Each line of a document that states one thing, keyed by its file (`targets` for the target
+/// lines) and its kind, without the commas and brackets that depend on what follows it.
+fn items(document: &str) -> BTreeMap<(String, &'static str), Vec<String>> {
+    let mut out: BTreeMap<(String, &'static str), Vec<String>> = BTreeMap::new();
+    let mut current = String::new();
     for line in document.lines() {
-        if line.starts_with("{\"path\":") {
-            current = line
-                .contains("\"kind\":\"ruby\"")
-                .then(|| line.split('"').nth(3).unwrap_or("").to_string());
-            if let Some(path) = &current {
-                out.entry(path.clone()).or_default();
-            }
-        } else if line.starts_with(" {")
-            && let Some(path) = &current
-        {
-            let line = line.strip_suffix(',').unwrap_or(line);
-            let line = line.strip_suffix("]}").unwrap_or(line);
-            out.get_mut(path).unwrap().push(line.to_string());
-        }
+        // An item is one object; what follows its closing brace closes an enclosing list.
+        let object = || {
+            let l = line.trim_start();
+            let l = l.strip_suffix(',').unwrap_or(l);
+            let l = l
+                .strip_suffix("]}")
+                .or_else(|| l.strip_suffix(']'))
+                .unwrap_or(l);
+            l.to_string()
+        };
+        let (kind, text) = if line.starts_with("{\"path\":") {
+            current = line.split('"').nth(3).unwrap_or("").to_string();
+            // The head of a file: everything before its diagnostics.
+            let head = line.split(",\"diagnostics\":[").next().unwrap_or(line);
+            ("file", head.to_string())
+        } else if line.starts_with("],\"targets\":") {
+            current = "targets".to_string();
+            continue;
+        } else if line.starts_with("{\"name\":") {
+            ("target", object())
+        } else if line.starts_with("  {") {
+            ("call", object())
+        } else if line.starts_with(" {") {
+            ("diagnostic", object())
+        } else {
+            continue;
+        };
+        out.entry((current.clone(), kind)).or_default().push(text);
     }
     out
 }
 
 #[derive(Default)]
 struct Count {
-    steep: usize,
-    matched: usize,
+    steep: BTreeMap<&'static str, usize>,
+    matched: BTreeMap<&'static str, usize>,
     calls: usize,
     calls_matched: usize,
-    self_types: usize,
+    contexts: usize,
     differences: Vec<String>,
 }
 
@@ -67,6 +86,7 @@ fn compare(project: &Path, count: &mut Count) -> String {
         .args([
             "check",
             "--format=json",
+            "--calls",
             "--jobs=1",
             "--severity-level=hint",
         ])
@@ -84,8 +104,9 @@ fn compare(project: &Path, count: &mut Count) -> String {
     let steep = Command::new("bundle")
         .args(["exec", "ruby"])
         .arg(Path::new(ROOT).join("test/support/steep_json.rb"))
-        .arg("--severity-level=hint")
+        .args(["--severity-level=hint", "--calls"])
         .env("BUNDLE_GEMFILE", gemfile())
+        .env("LANG", "C.UTF-8")
         .current_dir(project)
         .output()
         .unwrap();
@@ -95,36 +116,47 @@ fn compare(project: &Path, count: &mut Count) -> String {
         project.display(),
         String::from_utf8_lossy(&steep.stderr)
     );
-    let ours = ruby_diagnostics(&String::from_utf8(ours.stdout).unwrap());
+    let ours = items(&String::from_utf8(ours.stdout).unwrap());
     let steep_text = String::from_utf8(steep.stdout).unwrap();
-    let theirs = ruby_diagnostics(&steep_text);
+    let theirs = items(&steep_text);
     let name = project.file_name().unwrap().to_string_lossy().to_string();
-    assert_eq!(
-        ours.keys().collect::<Vec<_>>(),
-        theirs.keys().collect::<Vec<_>>(),
-        "{name}: the Ruby files differ"
-    );
-    for (path, steep_lines) in &theirs {
-        let mut our_lines = ours[path].clone();
-        for line in steep_lines {
-            count.steep += 1;
-            let call = line.contains("\"call\":");
-            count.calls += usize::from(call);
-            count.self_types += usize::from(line.contains("\"self_type\":"));
-            if let Some(i) = our_lines.iter().position(|l| l == line) {
-                our_lines.remove(i);
-                count.matched += 1;
-                count.calls_matched += usize::from(call);
-            } else {
+    let files = |m: &BTreeMap<(String, &'static str), Vec<String>>| -> Vec<String> {
+        m.keys()
+            .filter(|(_, k)| *k == "file")
+            .map(|(p, _)| p.clone())
+            .collect()
+    };
+    assert_eq!(files(&ours), files(&theirs), "{name}: the files differ");
+    for kind in KINDS {
+        let keys: std::collections::BTreeSet<&String> = ours
+            .keys()
+            .chain(theirs.keys())
+            .filter(|(_, k)| *k == kind)
+            .map(|(p, _)| p)
+            .collect();
+        for path in keys {
+            let key = (path.clone(), kind);
+            let mut our_lines = ours.get(&key).cloned().unwrap_or_default();
+            for line in theirs.get(&key).into_iter().flatten() {
+                *count.steep.entry(kind).or_default() += 1;
+                let call = kind == "diagnostic" && line.contains("\"call\":");
+                count.calls += usize::from(call);
+                count.contexts += usize::from(line.contains("\"context\":"));
+                if let Some(i) = our_lines.iter().position(|l| l == line) {
+                    our_lines.remove(i);
+                    *count.matched.entry(kind).or_default() += 1;
+                    count.calls_matched += usize::from(call);
+                } else {
+                    count
+                        .differences
+                        .push(format!("{name}/{path} {kind}: steep {line}"));
+                }
+            }
+            for line in our_lines {
                 count
                     .differences
-                    .push(format!("{name}/{path}: steep {line}"));
+                    .push(format!("{name}/{path} {kind}: scarp {line}"));
             }
-        }
-        for line in our_lines {
-            count
-                .differences
-                .push(format!("{name}/{path}: scarp {line}"));
         }
     }
     steep_text
@@ -161,20 +193,42 @@ fn json_output_reads_as_steeps_typing() {
             fixture_text = text;
         }
     }
+    for kind in KINDS {
+        eprintln!(
+            "{kind} lines {}/{}",
+            count.matched.get(kind).copied().unwrap_or(0),
+            count.steep.get(kind).copied().unwrap_or(0)
+        );
+    }
     eprintln!(
-        "diagnostics {}/{}, with a call {}/{}, of which {} with a self type",
-        count.matched, count.steep, count.calls_matched, count.calls, count.self_types
+        "diagnostics with a call {}/{}; lines with a context {}",
+        count.calls_matched, count.calls, count.contexts
     );
-    // The fixture is there for these two shapes; a fixture that stops producing them would
-    // make the comparison above prove less than it says.
-    assert!(
-        fixture_text.contains("\"self_type\":\"singleton(::User)\""),
-        "the fixture has no receiverless call in a lambda of the class body"
-    );
-    assert!(
-        fixture_text.contains("\"keywords\":{\"at\":"),
-        "the fixture has no call with keyword arguments"
-    );
+    // The fixture is there for these shapes; a fixture that stops producing them would make
+    // the comparison above prove less than it says.
+    for (shape, what) in [
+        (
+            "\"self_type\":\"singleton(::User)\"",
+            "a receiverless call in a lambda of the class body",
+        ),
+        ("\"keywords\":{\"at\":", "a call with keyword arguments"),
+        (
+            "\"receiver_chain\":[{\"node\":\"send\"",
+            "an untyped call chain",
+        ),
+        ("\"reason\":\"syntax_error\"", "a syntax error"),
+        (
+            "\"reason\":\"annotation_syntax_error\"",
+            "an annotation syntax error",
+        ),
+        (
+            "\"code\":\"RBS::UnknownTypeName\"",
+            "a signature diagnostic",
+        ),
+        ("\"method_name\":\"greet\"}", "a context inside a method"),
+    ] {
+        assert!(fixture_text.contains(shape), "the fixture has no {what}");
+    }
     assert!(
         count.differences.is_empty(),
         "{} differences:\n{}",

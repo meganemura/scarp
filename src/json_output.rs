@@ -33,6 +33,40 @@ pub fn recording() -> bool {
     RECORD_CALLS.load(Ordering::Relaxed)
 }
 
+/// What the document says of a Ruby diagnostic beyond its message and range.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct DiagnosticFacts {
+    /// The call the diagnostic's node makes, when the node is a call.
+    pub call: Option<CallInfo>,
+    /// The context at the diagnostic's start, for a diagnostic the type checker reported.
+    pub context: Option<ContextInfo>,
+}
+
+/// The context at a position, `typing.cursor_context.context` after a type check with that
+/// cursor: the self type, the class of the module context, and the method being defined.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ContextInfo {
+    pub self_type: String,
+    /// `module_context.class_name`.
+    pub class_name: String,
+    /// `method_context.name`, the bare method name (`greet`); `None` outside a method.
+    pub method_name: Option<String>,
+}
+
+impl ContextInfo {
+    pub fn of(context: &crate::type_inference::context::Context<'_>) -> ContextInfo {
+        ContextInfo {
+            self_type: context.self_type.to_string(),
+            class_name: context.module_context.class_name.to_string(),
+            method_name: context
+                .method_context
+                .as_ref()
+                .and_then(|m| m.name.as_ref())
+                .map(|n| n.method_name().to_string()),
+        }
+    }
+}
+
 /// The call a diagnostic's node makes, as `typing.call_of(node:)` and `typing.type_of(node:)`
 /// print them with Steep's `to_s`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -94,73 +128,100 @@ fn nodes_by_address(root: &Node) -> HashMap<usize, &Node> {
     out
 }
 
-/// Fills `call` of each diagnostic whose node is a call (`send`, `csend`, or a block on one).
 /// `self_type_at` answers the self type of the context under a cursor at a byte offset of the
 /// parser text, as a type check with that cursor finds it.
-pub fn attach_calls<'a>(
+/// Fills `facts` of each diagnostic: the call of each whose node is a call (`send`, `csend`,
+/// or a block on one), and the context at the start of each that has a location.
+/// `contexts_at` answers the context at each of a list of byte offsets of the parser text, as
+/// a type check with that cursor finds it; it is called once per file.
+pub fn attach_facts<'a>(
     errors: &mut [RubyDiagnostic],
     root: Option<&'a Node>,
     typing: &Typing<'a>,
-    self_type_at: &mut dyn FnMut(usize) -> Option<String>,
+    contexts_at: &mut dyn FnMut(&[usize]) -> Vec<Option<ContextInfo>>,
 ) {
     let Some(root) = root else { return };
-    if !errors.iter().any(|e| e.node_id.is_some()) {
+    if errors.is_empty() {
         return;
     }
     let nodes = nodes_by_address(root);
     let type_of = |n: &Node| typing.type_of(n).ok().map(|t| t.to_string());
-    let mut self_types: HashMap<usize, Option<String>> = HashMap::new();
-    for e in errors.iter_mut() {
-        let Some(node) = e.node_id.and_then(|id| nodes.get(&id).copied()) else {
-            continue;
+    // Every cursor of the file first, so one check answers them all.
+    let mut cursors: Vec<usize> = Vec::new();
+    let mut call_starts: Vec<Option<usize>> = Vec::new();
+    for e in errors.iter() {
+        if let Some(l) = e.location {
+            cursors.push(l.start);
+        }
+        let start = e
+            .node_id
+            .and_then(|id| nodes.get(&id).copied())
+            .filter(|n| send_of(n).is_some_and(|s| s.child_node(0).is_none()))
+            .and_then(|n| n.expression())
+            .map(|r| r.start);
+        if let Some(s) = start {
+            cursors.push(s);
+        }
+        call_starts.push(start);
+    }
+    cursors.sort_unstable();
+    cursors.dedup();
+    let contexts = contexts_at(&cursors);
+    let context_at = |pos: usize| -> Option<ContextInfo> {
+        let i = cursors.binary_search(&pos).ok()?;
+        contexts.get(i).cloned().flatten()
+    };
+    for (e, call_start) in errors.iter_mut().zip(call_starts) {
+        let mut facts = DiagnosticFacts {
+            context: e.location.and_then(|l| context_at(l.start)),
+            ..DiagnosticFacts::default()
         };
-        let Some(send) = send_of(node) else { continue };
-        let mut info = CallInfo {
-            method: typing.call_of(node).ok().map(|c| CallRecord {
-                method_name: c.method_name.clone(),
-                receiver_type: c.receiver_type.to_string(),
-                return_type: c.return_type.to_string(),
-            }),
-            ..CallInfo::default()
-        };
-        for arg in send.children.iter().skip(2).filter_map(Value::node) {
-            match arg.ty {
-                "kwargs" => {
-                    for item in arg.children.iter().filter_map(Value::node) {
-                        match item.ty {
-                            "pair" => {
-                                let key = item.child_node(0);
-                                if let (Some(Value::Sym(name)), Some(value)) = (
-                                    key.filter(|k| k.ty == "sym")
-                                        .and_then(|k| k.children.first()),
-                                    item.child_node(1),
-                                ) {
-                                    info.keywords.push((name.clone(), type_of(value)));
+        if let Some(node) = e.node_id.and_then(|id| nodes.get(&id).copied())
+            && let Some(send) = send_of(node)
+        {
+            let mut info = CallInfo {
+                method: typing.call_of(node).ok().map(|c| CallRecord {
+                    method_name: c.method_name.clone(),
+                    receiver_type: c.receiver_type.to_string(),
+                    return_type: c.return_type.to_string(),
+                }),
+                ..CallInfo::default()
+            };
+            for arg in send.children.iter().skip(2).filter_map(Value::node) {
+                match arg.ty {
+                    "kwargs" => {
+                        for item in arg.children.iter().filter_map(Value::node) {
+                            match item.ty {
+                                "pair" => {
+                                    let key = item.child_node(0);
+                                    if let (Some(Value::Sym(name)), Some(value)) = (
+                                        key.filter(|k| k.ty == "sym")
+                                            .and_then(|k| k.children.first()),
+                                        item.child_node(1),
+                                    ) {
+                                        info.keywords.push((name.clone(), type_of(value)));
+                                    }
                                 }
+                                "kwsplat" => info
+                                    .keyword_splats
+                                    .push(item.child_node(0).and_then(type_of)),
+                                _ => {}
                             }
-                            "kwsplat" => info
-                                .keyword_splats
-                                .push(item.child_node(0).and_then(type_of)),
-                            _ => {}
                         }
                     }
+                    "block_pass" => info.block_pass = Some(arg.child_node(0).and_then(type_of)),
+                    _ => info.arguments.push(Argument {
+                        node: arg.ty.to_string(),
+                        ty: type_of(arg),
+                    }),
                 }
-                "block_pass" => info.block_pass = Some(arg.child_node(0).and_then(type_of)),
-                _ => info.arguments.push(Argument {
-                    node: arg.ty.to_string(),
-                    ty: type_of(arg),
-                }),
             }
+            info.self_type = call_start.and_then(context_at).map(|c| c.self_type);
+            facts.call = Some(info);
         }
-        if send.child_node(0).is_none()
-            && let Some(start) = node.expression().map(|r| r.start)
-        {
-            info.self_type = self_types
-                .entry(start)
-                .or_insert_with(|| self_type_at(start))
-                .clone();
+        if facts != DiagnosticFacts::default() {
+            e.facts = Some(Box::new(facts));
         }
-        e.call = Some(Box::new(info));
     }
 }
 
@@ -170,11 +231,14 @@ pub struct File<'d> {
     pub path: &'d str,
     pub signature: bool,
     pub diagnostics: &'d [Diagnostic],
+    /// A Ruby file's status, unchecked code, call counts, and calls.
+    pub ruby: Option<&'d crate::json_facts::RubyFacts>,
 }
 
 /// The document `scarp check --format=json` writes. Files come sorted by path, and each
-/// file's diagnostics in the order `--save-expectations` writes them.
-pub fn document(files: &[File<'_>]) -> String {
+/// file's diagnostics in the order `--save-expectations` writes them. `targets` is the
+/// `"targets"` array, already written.
+pub fn document(files: &[File<'_>], targets: &str) -> String {
     let mut files: Vec<&File<'_>> = files.iter().collect();
     files.sort_by(|a, b| a.path.cmp(b.path));
     let mut out = format!("{{\"version\":{VERSION},\"files\":[");
@@ -190,6 +254,9 @@ pub fn document(files: &[File<'_>]) -> String {
         } else {
             "\"ruby\""
         });
+        if let Some(facts) = f.ruby {
+            crate::json_facts::write_head(&mut out, facts);
+        }
         out.push_str(",\"diagnostics\":[");
         let mut ds = f.diagnostics.to_vec();
         crate::expectations::sort(&mut ds);
@@ -200,9 +267,15 @@ pub fn document(files: &[File<'_>]) -> String {
             out.push_str("\n ");
             diagnostic(&mut out, d);
         }
-        out.push_str("]}");
+        out.push(']');
+        if let Some(facts) = f.ruby {
+            crate::json_facts::write_calls(&mut out, facts);
+        }
+        out.push('}');
     }
-    out.push_str("\n]}\n");
+    out.push_str("\n],\"targets\":");
+    out.push_str(targets);
+    out.push_str("}\n");
     out
 }
 
@@ -227,14 +300,30 @@ fn diagnostic(out: &mut String, d: &Diagnostic) {
     string(out, d.message.split('\n').next().unwrap_or(""));
     out.push_str(",\"message\":");
     string(out, &d.message);
-    if let Some(call) = &d.call {
-        out.push_str(",\"call\":");
-        call_info(out, call);
+    if let Some(facts) = &d.facts {
+        if let Some(call) = &facts.call {
+            out.push_str(",\"call\":");
+            call_info(out, call);
+        }
+        if let Some(c) = &facts.context {
+            out.push_str(",\"context\":");
+            context_info(out, c);
+        }
     }
     out.push('}');
 }
 
-fn optional(out: &mut String, s: &Option<String>) {
+pub fn context_info(out: &mut String, c: &ContextInfo) {
+    out.push_str("{\"self_type\":");
+    string(out, &c.self_type);
+    out.push_str(",\"class_name\":");
+    string(out, &c.class_name);
+    out.push_str(",\"method_name\":");
+    optional(out, &c.method_name);
+    out.push('}');
+}
+
+pub fn optional(out: &mut String, s: &Option<String>) {
     match s {
         Some(s) => string(out, s),
         None => out.push_str("null"),
