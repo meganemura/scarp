@@ -229,10 +229,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             Some(r) => r.required_keys.clone(),
             None => elems.iter().map(|(k, _)| k.clone()).collect(),
         };
-        let ty = Ty::Record(Record {
+        let ty = Ty::Record(Box::new(Record {
             elements: elems,
             required_keys,
-        });
+        }));
         Some(constr.add_typing(hash_node, ty))
     }
 

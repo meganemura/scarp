@@ -681,10 +681,10 @@ impl<'a> SendArgs<'a> {
                                     errors.push(e);
                                 }
                                 Ok(ts) => {
-                                    let record = Ty::Record(Record {
+                                    let record = Ty::Record(Box::new(Record {
                                         elements: keys.iter().cloned().zip(ts).collect(),
                                         required_keys: keys.clone(),
-                                    });
+                                    }));
                                     yield_item(
                                         ArgItem::ArgTypePairs {
                                             pairs: vec![(node, record)],

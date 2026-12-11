@@ -152,7 +152,8 @@ pub enum Ty {
     Union(Vec<Ty>),
     Intersection(Vec<Ty>),
     Tuple(Vec<Ty>),
-    Record(Record),
+    /// Boxed: a record is rare, and its two lists would make every type larger.
+    Record(Box<Record>),
     Proc(Box<Proc>),
     Logic(Logic),
 }
@@ -327,14 +328,14 @@ impl Ty {
             Ty::Union(ts) => Ty::union(ts.iter().map(|t| t.subst(s)).collect()),
             Ty::Intersection(ts) => Ty::intersection(ts.iter().map(|t| t.subst(s)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.subst(s)).collect()),
-            Ty::Record(r) => Ty::Record(Record {
+            Ty::Record(r) => Ty::Record(Box::new(Record {
                 elements: r
                     .elements
                     .iter()
                     .map(|(k, t)| (k.clone(), t.subst(s)))
                     .collect(),
                 required_keys: r.required_keys.clone(),
-            }),
+            })),
             Ty::Proc(p) => Ty::Proc(Box::new(Proc {
                 ty: p.ty.subst(s),
                 block: p.block.as_ref().map(|b| b.subst(s)),
@@ -465,10 +466,10 @@ impl Ty {
             Ty::Union(ts) => Ty::union(ts.iter().map(&mut *f).collect()),
             Ty::Intersection(ts) => Ty::intersection(ts.iter().map(&mut *f).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(&mut *f).collect()),
-            Ty::Record(r) => Ty::Record(Record {
+            Ty::Record(r) => Ty::Record(Box::new(Record {
                 elements: r.elements.iter().map(|(k, t)| (k.clone(), f(t))).collect(),
                 required_keys: r.required_keys.clone(),
-            }),
+            })),
             Ty::Proc(p) => Ty::Proc(Box::new(Proc {
                 ty: p.ty.map_type(f),
                 block: p.block.as_ref().map(|b| b.map_type(f)),

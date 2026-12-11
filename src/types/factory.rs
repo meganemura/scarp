@@ -195,10 +195,10 @@ impl<'h> Factory<'h> {
                         None => elements.push((key, v)),
                     }
                 }
-                Ty::Record(Record {
+                Ty::Record(Box::new(Record {
                     elements,
                     required_keys,
-                })
+                }))
             }
             TypeKind::Proc {
                 func,
