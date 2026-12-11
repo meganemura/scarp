@@ -293,7 +293,7 @@ pub enum Visibility {
 pub struct Overload {
     pub annotations: Vec<Annotation>,
     /// Shared with the definitions that take the overload as it is.
-    pub method_type: std::rc::Rc<MethodType>,
+    pub method_type: std::sync::Arc<MethodType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,7 +380,7 @@ pub enum Member {
     },
     /// Shared, so the environment's entry for a declaration without nested ones is the
     /// declaration itself rather than a copy.
-    Decl(std::rc::Rc<Decl>),
+    Decl(std::sync::Arc<Decl>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

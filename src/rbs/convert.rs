@@ -354,7 +354,7 @@ impl<'s> Conv<'s> {
                     .map(|o| match o {
                         Node::MethodDefinitionOverload(o) => Overload {
                             annotations: self.annotations(o.annotations()),
-                            method_type: std::rc::Rc::new(self.method_type(o.method_type())),
+                            method_type: std::sync::Arc::new(self.method_type(o.method_type())),
                         },
                         _ => unreachable!(),
                     })
@@ -461,7 +461,7 @@ impl<'s> Conv<'s> {
                 comment: self.comment(a.comment()),
                 loc: loc(a.location()),
             },
-            other => Member::Decl(std::rc::Rc::new(self.decl(other))),
+            other => Member::Decl(std::sync::Arc::new(self.decl(other))),
         }
     }
 

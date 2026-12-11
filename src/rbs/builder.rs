@@ -7,6 +7,7 @@
 //! It reads an `Environment` through `AncestorBuilder` and `MethodBuilder`;
 //! it writes nothing back.
 
+use std::sync::Arc;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -670,7 +671,7 @@ impl<'e> DefinitionBuilder<'e> {
                         .iter()
                         .map(|init| {
                             Rc::new(TypeDef {
-                                ty: Rc::new(self.typed_new_type(&init.ty, &class_params, &instance_type)),
+                                ty: Arc::new(self.typed_new_type(&init.ty, &class_params, &instance_type)),
                                 member: init.member.clone(),
                                 defined_in: init.defined_in.clone(),
                                 implemented_in: init.implemented_in.clone(),
@@ -882,11 +883,11 @@ impl<'e> DefinitionBuilder<'e> {
             .get(&key)
             .or_else(|| definition.methods.get(&key))
             .cloned();
-        let sub_mt = |mt: &Rc<MethodType>| {
+        let sub_mt = |mt: &Arc<MethodType>| {
             if subst.is_empty() {
                 mt.clone()
             } else {
-                Rc::new(types::method_type_sub(mt, subst))
+                Arc::new(types::method_type_sub(mt, subst))
             }
         };
         let mut md = match method.original() {
@@ -1022,7 +1023,7 @@ impl<'e> DefinitionBuilder<'e> {
                         None
                     },
                     defs: vec![Rc::new(TypeDef {
-                        ty: Rc::new(method_type),
+                        ty: Arc::new(method_type),
                         member: member.clone(),
                         defined_in: defined_in.clone(),
                         implemented_in: implemented_in.cloned(),
@@ -1132,7 +1133,7 @@ impl<'e> DefinitionBuilder<'e> {
         let type_params = &definition.type_params;
         let calculator = VarianceCalculator { env: self.env };
         let names: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
-        let decl: Rc<Decl> = match definition.kind {
+        let decl: Arc<Decl> = match definition.kind {
             DefinitionKind::Interface => self
                 .env
                 .interface_decls

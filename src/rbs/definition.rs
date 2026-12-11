@@ -3,6 +3,7 @@
 //! `ancestors`, `methods`, and `builder` make them; this module holds data
 //! and the substitution over it, nothing that reads an environment.
 
+use std::sync::Arc;
 use std::rc::Rc;
 
 use super::ast::{Annotation, Decl, Member, MethodType, Type, TypeName, TypeParam};
@@ -17,7 +18,7 @@ pub use super::builder::DefinitionBuilder;
 /// references are the same member when they point at the same declaration.
 #[derive(Clone, Debug)]
 pub struct MemberRef {
-    pub decl: Rc<Decl>,
+    pub decl: Arc<Decl>,
     pub index: usize,
 }
 
@@ -31,7 +32,7 @@ impl MemberRef {
     }
 
     pub fn same(&self, other: &MemberRef) -> bool {
-        Rc::ptr_eq(&self.decl, &other.decl) && self.index == other.index
+        Arc::ptr_eq(&self.decl, &other.decl) && self.index == other.index
     }
 }
 
@@ -150,7 +151,7 @@ impl Accessibility {
 #[derive(Clone, Debug)]
 pub struct TypeDef {
     /// Shared with the declaration when no substitution changes it.
-    pub ty: Rc<MethodType>,
+    pub ty: Arc<MethodType>,
     pub member: MemberRef,
     pub defined_in: TypeName,
     pub implemented_in: Option<TypeName>,
@@ -248,7 +249,7 @@ impl Method {
                 .iter()
                 .map(|d| {
                     Rc::new(TypeDef {
-                        ty: Rc::new(types::method_type_sub(&d.ty, s)),
+                        ty: Arc::new(types::method_type_sub(&d.ty, s)),
                         ..(**d).clone()
                     })
                 })

@@ -53,16 +53,6 @@ pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
     out
 }
 
-/// What `SignatureService#current_subtyping` answers for a target, which decides whether
-/// `TypeCheckService#typecheck_source` checks the target's Ruby files at all.
-pub enum Signatures<'a, 'e> {
-    /// `LoadedStatus`: the environment the target's Ruby files are checked against, and
-    /// what validating one of the target's signature files needs.
-    Loaded(LoadedTarget<'a, 'e>),
-    /// A syntax or ancestor error left no subtyping: Steep checks no Ruby file of the target.
-    Failed,
-}
-
 /// A target in `LoadedStatus`.
 pub struct LoadedTarget<'a, 'e> {
     pub hierarchy: &'a EnvHierarchy<'e>,
@@ -104,9 +94,6 @@ impl LoadedTarget<'_, '_> {
         out
     }
 }
-
-/// The callback `check_target` hands the target's signature status to.
-pub type OnSignatures<'f> = &'f mut dyn FnMut(Signatures<'_, '_>);
 
 /// `Target#new_env_loader` after `DriverHelper#load_config` has read the target's collection
 /// lockfile. A missing configuration or lockfile, or one that does not parse, leaves the
@@ -167,15 +154,6 @@ fn target_loader(
     })
 }
 
-/// The signature diagnostics of the files target `index` owns, by path.
-pub fn target_diagnostics(
-    project: &Steepfile,
-    index: usize,
-    sources: &LibrarySources,
-) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    check_target(project, index, sources, None)
-}
-
 /// A resolved library environment and the files it was read from.
 type KeptLibraries = (Vec<PathBuf>, Environment);
 
@@ -188,11 +166,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Makes `check_target` on this thread keep the library environments it loads and reuse
-/// them for a target that reads the same files. Each emulated worker turns it on for its
-/// own thread, whose files do not change while it runs.
+/// Makes `load_target` on this thread keep the library environments it loads and reuse
+/// them for a target that reads the same files, until `stop_keeping_libraries`. The files
+/// must not change in between.
 pub fn keep_libraries() {
     LIBRARIES.with(|c| *c.borrow_mut() = Some(Vec::new()));
+}
+
+/// Ends `keep_libraries`. The kept environments share their declarations with the targets
+/// loaded from them, which stay.
+pub fn stop_keeping_libraries() {
+    let kept = LIBRARIES.with(|c| c.borrow_mut().take());
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        std::mem::forget(kept);
+    }
 }
 
 /// The loader's files, read and resolved, as Steep resolves them before the project's files
@@ -224,25 +211,95 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
 /// target allocated instead of freeing it.
 pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The signature diagnostics a target's status gives its own files, and `ruby` with that
-/// status while the environment is alive. The environment is built once per target, as
-/// Steep's `SignatureService` is.
-///
-/// Without `ruby`, each own file of a loaded target is validated here, in order, with one
-/// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
-/// in the order and with the caches of Steep's workers, and they get no entry: every emulated
-/// worker loads the target, and an empty entry from one would replace what another validated.
-pub fn check_target(
+/// A target's signatures as `SignatureService` leaves them once loaded: what its status says
+/// of its own files, or the environment its files are checked against. Nothing in it changes
+/// once it is loaded, so the worker threads of `scarp check` share one.
+pub enum TargetLoad {
+    /// A syntax or ancestor error, or a library that does not parse: the diagnostics of the
+    /// target's own files, and no Ruby file is checked.
+    Failed(HashMap<String, Vec<Diagnostic>>),
+    /// `LoadedStatus`.
+    Loaded(Box<LoadedEnv>),
+}
+
+/// The resolved environment of a target in `LoadedStatus`, before any definition is built.
+pub struct LoadedEnv {
+    env: Environment,
+    /// Every signature file the environment loaded after its libraries, with its text and
+    /// lines.
+    files: Vec<(String, String, LineIndex)>,
+    /// The files the target owns, in Steep's order.
+    own: Vec<String>,
+    own_set: HashSet<String>,
+    /// The file id of `files[0]`.
+    base: usize,
+    implicitly_returns_nil: bool,
+}
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<TargetLoad>()
+};
+
+impl LoadedEnv {
+    /// `f` with a type checking hierarchy of this environment of its own: its definitions,
+    /// shapes, and caches belong to the caller, as each of Steep's workers builds its own.
+    pub fn with_target<R>(&self, f: impl FnOnce(LoadedTarget<'_, '_>) -> R) -> R {
+        let hierarchy = EnvHierarchy::new(&self.env, self.implicitly_returns_nil);
+        let out = f(LoadedTarget {
+            hierarchy: &hierarchy,
+            files: &self.files,
+            own: &self.own_set,
+            base: self.base,
+        });
+        if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            // Freeing the definitions a worker built, millions of small values, took longer
+            // than building them; a process about to exit leaves that to the operating system.
+            std::mem::forget(hierarchy);
+        }
+        out
+    }
+
+    /// Each own file validated here, in order, with one cache.
+    fn validate_own(&self) -> HashMap<String, Vec<Diagnostic>> {
+        self.with_target(|loaded| {
+            let mut cache = Cache::default();
+            self.own
+                .iter()
+                .map(|path| (path.clone(), loaded.validate_signature(path, &mut cache)))
+                .collect()
+        })
+    }
+}
+
+/// The signature diagnostics a target's status gives its own files: each own file of a
+/// loaded target validated in order with one cache, or what another status reports.
+pub fn target_diagnostics(
     project: &Steepfile,
     index: usize,
     sources: &LibrarySources,
-    mut ruby: Option<OnSignatures<'_>>,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    let failed = |ruby: &mut Option<OnSignatures<'_>>| {
-        if let Some(f) = ruby.as_mut() {
-            f(Signatures::Failed);
-        }
-    };
+    let own_files = signature_paths(project)
+        .into_iter()
+        .any(|(_, owner)| owner == index);
+    // A target without signature files reports nothing of its own.
+    if !own_files {
+        return Ok(HashMap::new());
+    }
+    match load_target(project, index, sources)? {
+        TargetLoad::Failed(out) => Ok(out),
+        TargetLoad::Loaded(loaded) => Ok(loaded.validate_own()),
+    }
+}
+
+/// Target `index`'s environment, built once as Steep's `SignatureService` builds it, with the
+/// status of its signature files. The libraries come from those this thread keeps
+/// (`keep_libraries`) where it read the same files.
+pub fn load_target(
+    project: &Steepfile,
+    index: usize,
+    sources: &LibrarySources,
+) -> Result<TargetLoad, String> {
     let target = &project.targets[index];
     let all = signature_paths(project);
     let own: Vec<String> = all
@@ -252,10 +309,6 @@ pub fn check_target(
         .collect();
     let mut out: HashMap<String, Vec<Diagnostic>> =
         own.iter().map(|p| (p.clone(), Vec::new())).collect();
-    // A target without signature files still loads its environment for its Ruby files.
-    if own.is_empty() && ruby.is_none() {
-        return Ok(out);
-    }
     // `update_signature`: the target's own files and those of every
     // referenced target.
     let loaded: Vec<&String> = all
@@ -270,10 +323,7 @@ pub fn check_target(
         // A library that does not parse leaves Steep with only the core and
         // a diagnostic on the library's own file, which is no project file.
         // Steep would also report `Ruby::LibraryRBSError` on each Ruby file then; not ported.
-        Err(LoadError::Parse { .. }) => {
-            failed(&mut ruby);
-            return Ok(out);
-        }
+        Err(LoadError::Parse { .. }) => return Ok(TargetLoad::Failed(out)),
         Err(e) => {
             return Err(format!(
                 "cannot load the signatures of target {}: {e:?}",
@@ -323,8 +373,7 @@ pub fn check_target(
         for (i, d) in &syntax_errors {
             report(&mut out, *i, d, &files[*i].2);
         }
-        failed(&mut ruby);
-        return Ok(out);
+        return Ok(TargetLoad::Failed(out));
     }
 
     // `update_env`: each file in turn, a loading error stopping only its file.
@@ -346,29 +395,33 @@ pub fn check_target(
                 report(&mut out, i, &d, &files[i].2);
             }
         }
-        failed(&mut ruby);
-        return Ok(out);
+        return Ok(TargetLoad::Failed(out));
     }
     let unresolved_env = env;
     let env = unresolved_env
         .resolve_new_sources(&library_env)
         .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
-    let builder = DefinitionBuilder::new(&env);
 
     // "Pre-loading one ancestors" of every class and interface.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
-    let ab = builder.ancestor_builder();
-    for name in env.class_decls.keys() {
-        if let Err(e) = ab.one_instance_ancestors(name) {
-            errors.push(e);
+    {
+        let builder = DefinitionBuilder::new(&env);
+        let ab = builder.ancestor_builder();
+        for name in env.class_decls.keys() {
+            if let Err(e) = ab.one_instance_ancestors(name) {
+                errors.push(e);
+            }
+            if let Err(e) = ab.one_singleton_ancestors(name) {
+                errors.push(e);
+            }
         }
-        if let Err(e) = ab.one_singleton_ancestors(name) {
-            errors.push(e);
+        for name in env.interface_decls.keys() {
+            if let Err(e) = ab.one_interface_ancestors(name) {
+                errors.push(e);
+            }
         }
-    }
-    for name in env.interface_decls.keys() {
-        if let Err(e) = ab.one_interface_ancestors(name) {
-            errors.push(e);
+        if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            std::mem::forget(builder);
         }
     }
     if !errors.is_empty() {
@@ -383,42 +436,23 @@ pub fn check_target(
                 report(&mut out, i, &d, &files[i].2);
             }
         }
-        failed(&mut ruby);
-        return Ok(out);
+        return Ok(TargetLoad::Failed(out));
     }
-
-    let hierarchy = EnvHierarchy::new(&env, target.implicitly_returns_nil);
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        // Freeing millions of small values took longer than loading them; a process about to
+        // exit leaves that to the operating system.
+        std::mem::forget(unresolved_env);
+        std::mem::forget(library_env);
+    }
     let own_set: HashSet<String> = own.iter().cloned().collect();
-    let loaded = LoadedTarget {
-        hierarchy: &hierarchy,
-        files: &files,
-        own: &own_set,
+    Ok(TargetLoad::Loaded(Box::new(LoadedEnv {
+        env,
+        files,
+        own,
+        own_set,
         base,
-    };
-    match ruby.as_mut() {
-        Some(f) => {
-            f(Signatures::Loaded(loaded));
-            out.clear();
-            if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
-                // Freeing a loaded target, millions of small values, took longer than loading
-                // it; a process about to exit leaves that to the operating system.
-                std::mem::forget(hierarchy);
-                std::mem::forget(builder);
-                std::mem::forget(env);
-                std::mem::forget(files);
-                std::mem::forget(unresolved_env);
-                std::mem::forget(library_env);
-            }
-        }
-        None => {
-            let mut cache = Cache::default();
-            for path in &own {
-                let ds = loaded.validate_signature(path, &mut cache);
-                out.insert(path.clone(), ds);
-            }
-        }
-    }
-    Ok(out)
+        implicitly_returns_nil: target.implicitly_returns_nil,
+    })))
 }
 
 fn files_path(files: &[(String, String, LineIndex)], i: usize) -> String {

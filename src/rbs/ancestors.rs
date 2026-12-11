@@ -4,6 +4,7 @@
 //! `interface_ancestors`), with the errors the gem raises on the way. It
 //! reads an `Environment` and caches what it builds; it knows no methods.
 
+use std::sync::Arc;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -564,7 +565,7 @@ impl<'e> AncestorBuilder<'e> {
 
     fn mixin_ancestors0(
         &self,
-        decl: &Rc<Decl>,
+        decl: &Arc<Decl>,
         type_name: &TypeName,
         align: Option<&Subst>,
         targets: MixinTargets,

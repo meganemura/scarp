@@ -556,7 +556,7 @@ fn absolutize_member(m: &mut Member) {
     match m {
         Member::MethodDefinition { overloads, .. } => {
             for o in overloads {
-                absolutize_method_type(std::rc::Rc::make_mut(&mut o.method_type));
+                absolutize_method_type(std::sync::Arc::make_mut(&mut o.method_type));
             }
         }
         Member::InstanceVariable { ty, .. }
@@ -567,7 +567,7 @@ fn absolutize_member(m: &mut Member) {
             *name = name.absolute();
             args.iter_mut().for_each(absolutize);
         }
-        Member::Decl(d) => absolutize_decl(std::rc::Rc::make_mut(d)),
+        Member::Decl(d) => absolutize_decl(std::sync::Arc::make_mut(d)),
         _ => {}
     }
 }

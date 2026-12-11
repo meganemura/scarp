@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::ast::*;
 use super::definition::{Accessibility, MemberRef};
@@ -452,7 +453,7 @@ fn build_method(
             .iter()
             .map(|o| Overload {
                 annotations: o.annotations.clone(),
-                method_type: Rc::new(types::method_type_sub(&o.method_type, s)),
+                method_type: Arc::new(types::method_type_sub(&o.method_type, s)),
             })
             .collect(),
         None => overloads.clone(),

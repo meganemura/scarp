@@ -15,7 +15,7 @@ use crate::rbs::gems::Gems;
 use crate::rbs::loader::LibrarySources;
 use crate::services::path_assignment;
 use crate::services::type_check::{self, RubyChecker};
-use crate::signature::service::Signatures;
+use crate::signature::service::TargetLoad;
 use crate::types::Ty;
 use crate::types::subtyping::cache::Cache;
 
@@ -157,10 +157,12 @@ struct Found {
 /// `workers` type check workers reports them. A signature file gets the diagnostics of the
 /// target that owns it, and a Ruby file those of the target that checks it.
 ///
-/// Every target's environment stays loaded until all workers ran, because a worker takes the
-/// files of every target in turn. Each emulated worker starts with its own counter of fresh
-/// type variables, its own interface shapes, and its own subtyping cache per target, as each
-/// of Steep's worker processes does; that is what makes the printed names `U(3)` agree.
+/// Each target's environment is loaded once, before the workers start, and every worker
+/// reads it: Steep's workers each load the same environment, which does not change once
+/// loaded. Each emulated worker builds its own definitions and starts with its own counter
+/// of fresh type variables, its own interface shapes, and its own subtyping cache per
+/// target, as each of Steep's worker processes does; that is what makes the printed names
+/// `U(3)` agree.
 pub fn check(
     project: &Steepfile,
     sources: &LibrarySources,
@@ -170,9 +172,18 @@ pub fn check(
     let started = std::time::Instant::now();
     let jobs = worker_jobs(project, workers);
     timing("jobs assigned", started);
+    let mut found = Found::default();
+    let loaded = load_targets(project, sources, &jobs)?;
+    for load in loaded.iter().flatten() {
+        if let TargetLoad::Failed(diagnostics) = load {
+            found.signatures.extend(diagnostics.clone());
+        }
+    }
+    timing("targets loaded", started);
+    let loads = &loaded;
     // Each emulated worker runs on a thread of its own, as Steep's run in processes of their
-    // own: every thread loads its own environments, numbers its own fresh variables, and keeps
-    // its own caches, so running them at once changes no printed name.
+    // own: every thread numbers its own fresh variables and keeps its own definitions and
+    // caches, so running them at once changes no printed name.
     let results: Vec<Result<Found, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
@@ -185,10 +196,9 @@ pub fn check(
                         Ty::swap_fresh_counter(0);
                         let started = std::time::Instant::now();
                         THREAD_START.with(|c| c.set(Some(started)));
-                        crate::signature::service::keep_libraries();
-                        load_targets(
+                        build_targets(
                             project,
-                            sources,
+                            loads,
                             ruby,
                             std::slice::from_ref(worker),
                             0,
@@ -206,7 +216,10 @@ pub fn check(
             .map(|h| h.join().unwrap_or_else(|_| Err("a worker thread panicked".to_string())))
             .collect()
     });
-    let mut found = Found::default();
+    if leave_to_exit() {
+        // The loaded targets, like the workers' caches, are left to the process exit.
+        std::mem::forget(loaded);
+    }
     for result in results {
         let f = result?;
         found.ruby.extend(f.ruby);
@@ -235,94 +248,69 @@ pub fn check(
         .collect())
 }
 
-/// Loads target `index` and, inside its environment, the targets after it; with every target
-/// loaded, runs the workers. Nesting keeps each environment alive without one owning another.
+/// The environment of each target some worker has a job of, in target order; `None` for
+/// the others. The targets usually read the same libraries, which are loaded once.
 fn load_targets(
     project: &Steepfile,
     sources: &LibrarySources,
-    ruby: &dyn RubyChecker,
+    jobs: &[Vec<Job>],
+) -> Result<Vec<Option<TargetLoad>>, String> {
+    crate::signature::service::keep_libraries();
+    let loaded = (0..project.targets.len())
+        .map(|index| {
+            let used = jobs.iter().flatten().any(|j| j.target == index);
+            used.then(|| crate::signature::service::load_target(project, index, sources))
+                .transpose()
+        })
+        .collect();
+    crate::signature::service::stop_keeping_libraries();
+    loaded
+}
+
+/// Builds target `index`'s hierarchy for this worker and, inside it, those of the targets
+/// after it; with every target built, runs the worker's jobs. Nesting keeps each hierarchy
+/// alive without one owning another.
+fn build_targets<'x>(
+    project: &'x Steepfile,
+    loads: &'x [Option<TargetLoad>],
+    ruby: &'x dyn RubyChecker,
     jobs: &[Vec<Job>],
     index: usize,
-    work: Vec<Option<TargetWork<'_>>>,
+    mut work: Vec<Option<TargetWork<'_>>>,
     found: &mut Found,
 ) -> Result<(), String> {
     if index == project.targets.len() {
         return run_workers(project, jobs, work, found);
     }
     let used = jobs.iter().flatten().any(|j| j.target == index);
-    if !used {
-        let mut work = work;
+    let Some(TargetLoad::Loaded(env)) = loads[index].as_ref().filter(|_| used) else {
         work.push(None);
-        return load_targets(project, sources, ruby, jobs, index + 1, work, found);
-    }
-    let target = &project.targets[index];
-    let mut work = Some(work);
-    let mut inner: Option<Result<(), String>> = None;
-    let mut found_inner = Found::default();
-    let mut on_signatures = |signatures: Signatures<'_, '_>| {
-        let mut list: Vec<Option<TargetWork<'_>>> = work.take().expect("called once");
-        match signatures {
-            Signatures::Loaded(loaded) => {
-                let hierarchy = loaded.hierarchy;
-                let factory = hierarchy.factory();
-                let mut type_check = ruby.for_target(hierarchy);
-                let loaded = &loaded;
-                list.push(Some(TargetWork {
-                    check_ruby: Box::new(move |code, path, cache| {
-                        type_check::check_file(
-                            code,
-                            path,
-                            &factory,
-                            &mut |source| type_check(source, cache),
-                            target.ruby_config_for(path),
-                        )
-                    }),
-                    validate: Box::new(move |path, cache| loaded.validate_signature(path, cache)),
-                    forget_shapes: Box::new(move || hierarchy.builder().clear()),
-                }));
-                inner = Some(load_targets(
-                    project,
-                    sources,
-                    ruby,
-                    jobs,
-                    index + 1,
-                    list,
-                    &mut found_inner,
-                ));
-            }
-            Signatures::Failed => {
-                list.push(None);
-                inner = Some(load_targets(
-                    project,
-                    sources,
-                    ruby,
-                    jobs,
-                    index + 1,
-                    list,
-                    &mut found_inner,
-                ));
-            }
-        }
+        return build_targets(project, loads, ruby, jobs, index + 1, work, found);
     };
-    let failures =
-        crate::signature::service::check_target(project, index, sources, Some(&mut on_signatures))?;
-    found.signatures.extend(failures);
-    found.ruby.extend(found_inner.ruby);
-    found.signatures.extend(found_inner.signatures);
-    match inner {
-        Some(result) => result,
-        // `check_target` returned before the environment loaded (no file of the target
-        // needed it); the targets after it still run.
-        None => {
-            let mut rest = Found::default();
-            let mut list = work.take().unwrap_or_default();
-            list.push(None);
-            let result = load_targets(project, sources, ruby, jobs, index + 1, list, &mut rest);
-            found.ruby.extend(rest.ruby);
-            found.signatures.extend(rest.signatures);
-            result
-        }
-    }
+    let target = &project.targets[index];
+    env.with_target(|loaded| {
+        let hierarchy = loaded.hierarchy;
+        let factory = hierarchy.factory();
+        let mut type_check = ruby.for_target(hierarchy);
+        let loaded = &loaded;
+        // The list takes the lifetime of this target's hierarchy, which the targets before it
+        // outlive.
+        let mut work: Vec<Option<TargetWork<'_>>> = work;
+        work.push(Some(TargetWork {
+            check_ruby: Box::new(move |code, path, cache| {
+                type_check::check_file(
+                    code,
+                    path,
+                    &factory,
+                    &mut |source| type_check(source, cache),
+                    target.ruby_config_for(path),
+                )
+            }),
+            validate: Box::new(move |path, cache| loaded.validate_signature(path, cache)),
+            forget_shapes: Box::new(move || hierarchy.builder().clear()),
+        }));
+        build_targets(project, loads, ruby, jobs, index + 1, work, found)
+    })
 }
 
 /// Each worker in turn, from a counter of 0 and with nothing cached, through its jobs.
