@@ -58,6 +58,11 @@ pub trait Hierarchy {
     ///   `build_interface(name)`, then `.type_params_decl`.
     fn type_params(&self, name: &TypeName) -> Option<Vec<RbsTypeParam>>;
 
+    /// `DefinitionBuilder#build_singleton(name)` where `Factory#instance_type` calls it for
+    /// the type parameters: a definition that does not build raises there. A hierarchy
+    /// without definitions has nothing to raise.
+    fn build_singleton_or_raise(&self, _name: &TypeName) {}
+
     /// `DefinitionBuilder#expand_alias2(name, args)`: the alias body with
     /// its parameters replaced by `args`. `None` where the gem raises (an
     /// unknown alias, or a wrong argument count).

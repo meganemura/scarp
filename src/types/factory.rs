@@ -557,6 +557,7 @@ impl<'h> Factory<'h> {
     /// `instance_type(type_name)`: the class applied to `untyped` for each
     /// parameter. Panics on a count mismatch, where Steep raises.
     pub fn instance_type(&self, name: &TypeName, args: Option<Vec<Ty>>) -> Ty {
+        self.hierarchy.build_singleton_or_raise(name);
         let n = self
             .hierarchy
             .type_params(name)

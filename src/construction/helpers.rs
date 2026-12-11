@@ -199,67 +199,16 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .builder()
             .shape(self.hierarchy(), ty, &config)
         else {
-            if let Some(e) = self.shape_error(ty, &config, 0) {
+            if let Some(e) = self
+                .hierarchy()
+                .builder()
+                .shape_error(self.hierarchy(), ty, &config)
+            {
                 super::Unexpected::of_rbs(&e, self.hierarchy().env).raise();
             }
             return None;
         };
         Some(if private { shape } else { shape.public_shape() })
-    }
-
-    /// The error Steep's `raw_shape` raises for `ty`: the first definition
-    /// it builds that does not build, in the order it builds them. A union
-    /// or intersection stops at its first member with no shape, as
-    /// `raw_shape(ty, config) or return` does.
-    fn shape_error(
-        &self,
-        ty: &Ty,
-        config: &BuilderConfig,
-        depth: usize,
-    ) -> Option<Box<crate::rbs::errors::RbsError>> {
-        if depth > 64 {
-            return None;
-        }
-        let definitions = &self.hierarchy().definitions;
-        match ty {
-            Ty::SelfType => self.shape_error(config.self_type.as_ref()?, config, depth + 1),
-            Ty::Instance => self.shape_error(config.instance_type.as_ref()?, config, depth + 1),
-            Ty::Class => self.shape_error(config.class_type.as_ref()?, config, depth + 1),
-            Ty::Name {
-                kind: NameKind::Singleton,
-                name,
-                ..
-            } => definitions.build_singleton(name).err(),
-            Ty::Name {
-                kind: NameKind::Instance,
-                name,
-                ..
-            } => definitions.build_instance(name).err(),
-            Ty::Name {
-                kind: NameKind::Interface,
-                name,
-                ..
-            } => definitions.build_interface(name).err(),
-            Ty::Name {
-                kind: NameKind::Alias,
-                ..
-            } => {
-                let expanded = self.expand_alias(ty);
-                self.shape_error(&expanded, config, depth + 1)
-            }
-            Ty::Union(types) | Ty::Intersection(types) => {
-                for t in types {
-                    if let Some(e) = self.shape_error(t, config, depth + 1) {
-                        return Some(e);
-                    }
-                    self.hierarchy()
-                        .builder()
-                        .shape(self.hierarchy(), t, config)?;
-                }
-                None
-            }
-            _ => None,
-        }
     }
 
     /// `calculate_interface(type, method_name, private:)`.

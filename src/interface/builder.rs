@@ -489,6 +489,83 @@ impl Builder {
         }
     }
 
+    /// The error Steep's `raw_shape` raises for `ty`: the first definition
+    /// it builds that does not build, in the order it builds them. A union
+    /// or intersection stops at its first member with no shape, as
+    /// `raw_shape(ty, config) or return` does.
+    pub fn shape_error(
+        &self,
+        h: &EnvHierarchy<'_>,
+        ty: &Ty,
+        config: &BuilderConfig,
+    ) -> Option<Box<crate::rbs::errors::RbsError>> {
+        self.shape_error_at(h, ty, config, 0)
+    }
+
+    fn shape_error_at(
+        &self,
+        h: &EnvHierarchy<'_>,
+        ty: &Ty,
+        config: &BuilderConfig,
+        depth: usize,
+    ) -> Option<Box<crate::rbs::errors::RbsError>> {
+        if depth > 64 {
+            return None;
+        }
+        let definitions = &h.definitions;
+        match ty {
+            Ty::SelfType => self.shape_error_at(h, config.self_type.as_ref()?, config, depth + 1),
+            Ty::Instance => {
+                self.shape_error_at(h, config.instance_type.as_ref()?, config, depth + 1)
+            }
+            Ty::Class => self.shape_error_at(h, config.class_type.as_ref()?, config, depth + 1),
+            Ty::Name {
+                kind: NameKind::Singleton,
+                name,
+                ..
+            } => definitions.build_singleton(name).err(),
+            Ty::Name {
+                kind: NameKind::Instance,
+                name,
+                ..
+            } => definitions.build_instance(name).err(),
+            Ty::Name {
+                kind: NameKind::Interface,
+                name,
+                ..
+            } => definitions.build_interface(name).err(),
+            Ty::Name {
+                kind: NameKind::Alias,
+                ..
+            } => {
+                let expanded = h.factory().expand_alias(ty);
+                self.shape_error_at(h, &expanded, config, depth + 1)
+            }
+            // `raw_shape` of a variable builds its upper bound's shape, with the bound as
+            // `self`.
+            Ty::Var(name) => {
+                let bound = config.upper_bound(name)?.clone();
+                let new_config = BuilderConfig {
+                    self_type: Some(bound.clone()),
+                    class_type: None,
+                    instance_type: None,
+                    variable_bounds: config.variable_bounds.clone(),
+                };
+                self.shape_error_at(h, &bound, &new_config, depth + 1)
+            }
+            Ty::Union(types) | Ty::Intersection(types) => {
+                for t in types {
+                    if let Some(e) = self.shape_error_at(h, t, config, depth + 1) {
+                        return Some(e);
+                    }
+                    self.shape(h, t, config)?;
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// `singleton_shape`: the methods of the class object, cached per name.
     pub fn singleton_shape(&self, h: &EnvHierarchy<'_>, name: &TypeName) -> Option<Shape> {
         if let Some(s) = self.singleton_shape_cache.borrow().get(name) {

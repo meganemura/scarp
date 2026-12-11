@@ -71,6 +71,12 @@ fn one_ancestors(a: &RbsOneAncestors) -> OneAncestors {
 }
 
 impl Hierarchy for EnvHierarchy<'_> {
+    fn build_singleton_or_raise(&self, name: &TypeName) {
+        if let Err(e) = self.definitions.build_singleton(name) {
+            super::Unexpected::of_rbs(&e, self.env).raise();
+        }
+    }
+
     fn type_params(&self, name: &TypeName) -> Option<Vec<RbsTypeParam>> {
         match name_kind(name) {
             NameKind::Instance => self
@@ -113,7 +119,15 @@ impl Hierarchy for EnvHierarchy<'_> {
             .unwrap_or_default()
     }
 
+    /// Where a definition does not build, Steep's builder raises, and the exception leaves the
+    /// subtyping check or the logic interpreter for the `synthesize` that asked; so does this.
     fn shape(&self, ty: &Ty, config: &BuilderConfig) -> Option<Shape> {
-        self.builder.shape(self, ty, config)
+        let shape = self.builder.shape(self, ty, config);
+        if shape.is_none() {
+            if let Some(e) = self.builder.shape_error(self, ty, config) {
+                super::Unexpected::of_rbs(&e, self.env).raise();
+            }
+        }
+        shape
     }
 }
