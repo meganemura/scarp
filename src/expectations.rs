@@ -271,7 +271,7 @@ mod tests {
             severity: Level::Hint,
             message: message.to_string(),
             code: "Ruby::UnexpectedError".to_string(),
-            call: None,
+            facts: None,
         }
     }
 
