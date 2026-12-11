@@ -353,7 +353,7 @@ impl<'h> Factory<'h> {
                 params: Box::new(RbsParams {
                     required: ps.required().into_iter().map(param).collect(),
                     optional: ps.optional().into_iter().map(param).collect(),
-                    rest: ps.rest().map(param),
+                    rest: ps.rest().map(param).map(Box::new),
                     trailing: vec![],
                     required_keywords: ps
                         .keywords
@@ -367,7 +367,7 @@ impl<'h> Factory<'h> {
                         .iter()
                         .map(|(k, t)| (k.clone(), param(t)))
                         .collect(),
-                    rest_keywords: ps.keywords.rest.as_ref().map(param),
+                    rest_keywords: ps.keywords.rest.as_ref().map(param).map(Box::new),
                     forwarding: false,
                 }),
                 ret,

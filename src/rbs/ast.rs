@@ -200,11 +200,13 @@ pub struct Param {
 pub struct Params {
     pub required: Vec<Param>,
     pub optional: Vec<Param>,
-    pub rest: Option<Param>,
+    /// Boxed, as `rest_keywords` is: most functions have neither, and a `Param` inline made
+    /// every function's parameters nearly three times as large.
+    pub rest: Option<Box<Param>>,
     pub trailing: Vec<Param>,
     pub required_keywords: Vec<(String, Param)>,
     pub optional_keywords: Vec<(String, Param)>,
-    pub rest_keywords: Option<Param>,
+    pub rest_keywords: Option<Box<Param>>,
     pub forwarding: bool,
 }
 

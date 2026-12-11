@@ -128,7 +128,7 @@ impl<'s> Conv<'s> {
                         .iter()
                         .map(|p| self.param(p))
                         .collect(),
-                    rest: f.rest_positionals().map(|p| self.param(p)),
+                    rest: f.rest_positionals().map(|p| Box::new(self.param(p))),
                     trailing: f
                         .trailing_positionals()
                         .iter()
@@ -136,7 +136,7 @@ impl<'s> Conv<'s> {
                         .collect(),
                     required_keywords: self.keywords(f.required_keywords()),
                     optional_keywords: self.keywords(f.optional_keywords()),
-                    rest_keywords: f.rest_keywords().map(|p| self.param(p)),
+                    rest_keywords: f.rest_keywords().map(|p| Box::new(self.param(p))),
                     forwarding: false,
                 }),
                 ret: Box::new(self.ty(f.return_type())),
