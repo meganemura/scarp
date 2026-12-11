@@ -263,7 +263,8 @@ pub struct TypeParam {
 pub struct MethodType {
     pub type_params: Vec<TypeParam>,
     pub func: Function,
-    pub block: Option<Block>,
+    /// Boxed: most method types take no block, and a block inline more than doubled them.
+    pub block: Option<Box<Block>>,
     pub loc: Loc,
 }
 

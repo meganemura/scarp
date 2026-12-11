@@ -411,12 +411,12 @@ impl<'h> Factory<'h> {
                 .map(|p| self.type_param_1(p))
                 .collect::<Option<_>>()?,
             func: self.function_1(&m.ty),
-            block: m.block.as_ref().map(|b| ast::Block {
+            block: m.block.as_ref().map(|b| Box::new(ast::Block {
                 func: self.function_1(&b.ty),
                 required: !b.optional,
                 self_type: b.self_type.as_ref().map(|t| self.type_1(t)),
                 loc: Loc::default(),
-            }),
+            })),
             loc: Loc::default(),
         })
     }

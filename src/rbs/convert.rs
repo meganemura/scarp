@@ -283,7 +283,7 @@ impl<'s> Conv<'s> {
             Node::MethodType(m) => MethodType {
                 type_params: self.type_params(m.type_params()),
                 func: self.function(m.type_()),
-                block: m.block().map(|b| self.block(b)),
+                block: m.block().map(|b| Box::new(self.block(b))),
                 loc: loc(m.location()),
             },
             _ => unreachable!(),

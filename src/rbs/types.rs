@@ -377,7 +377,7 @@ pub fn type_params_eq(a: &[TypeParam], b: &[TypeParam]) -> bool {
 pub fn method_type_eq(a: &MethodType, b: &MethodType) -> bool {
     type_params_eq(&a.type_params, &b.type_params)
         && func_eq(&a.func, &b.func)
-        && opt_eq(a.block.as_ref(), b.block.as_ref(), block_eq)
+        && opt_eq(a.block.as_deref(), b.block.as_deref(), block_eq)
 }
 
 // ---- to_s -----------------------------------------------------------------
@@ -951,7 +951,7 @@ pub fn method_type_map_type(m: &MethodType, g: &mut dyn FnMut(&Type) -> Type) ->
     MethodType {
         type_params: m.type_params.clone(),
         func: func_map_type(&m.func, g),
-        block: m.block.as_ref().map(|b| block_map_type(b, g)),
+        block: m.block.as_ref().map(|b| Box::new(block_map_type(b, g))),
         loc: m.loc,
     }
 }
@@ -1027,12 +1027,12 @@ pub fn method_type_sub(m: &MethodType, s: &Subst) -> MethodType {
             .map(|p| type_param_map_type(p, &mut |b| map_type(b, &mut |t| sub(t, &s))))
             .collect(),
         func: func_sub(&m.func, &s),
-        block: m.block.as_ref().map(|b| Block {
+        block: m.block.as_ref().map(|b| Box::new(Block {
             func: func_sub(&b.func, &s),
             required: b.required,
             self_type: b.self_type.as_ref().map(|t| sub(t, &s)),
             loc: Loc::default(),
-        }),
+        })),
         loc: m.loc,
     }
 }
