@@ -140,6 +140,20 @@ impl<'h> Factory<'h> {
         }
     }
 
+    /// The arguments of a generic type, after `normalize_args`. That only fills in the
+    /// defaults of missing arguments, so arguments that are all there are converted as they
+    /// are, without copying them or the parameters.
+    fn args(&self, name: &TypeName, args: &[RbsType]) -> Vec<Ty> {
+        if args.len() >= self.hierarchy.type_param_count(name).unwrap_or(0) {
+            args.iter().map(|a| self.ty(a)).collect()
+        } else {
+            self.normalize_args(name, args)
+                .iter()
+                .map(|a| self.ty(a))
+                .collect()
+        }
+    }
+
     pub fn type_opt(&self, t: Option<&RbsType>) -> Option<Ty> {
         t.map(|t| self.ty(t))
     }
@@ -159,27 +173,9 @@ impl<'h> Factory<'h> {
             TypeKind::Variable(n) => Ty::Var(n.clone()),
             // Steep drops the arguments of a generic singleton.
             TypeKind::ClassSingleton { name, .. } => Ty::singleton(name.clone()),
-            TypeKind::ClassInstance { name, args } => Ty::instance(
-                name.clone(),
-                self.normalize_args(name, args)
-                    .iter()
-                    .map(|a| self.ty(a))
-                    .collect(),
-            ),
-            TypeKind::Interface { name, args } => Ty::interface(
-                name.clone(),
-                self.normalize_args(name, args)
-                    .iter()
-                    .map(|a| self.ty(a))
-                    .collect(),
-            ),
-            TypeKind::Alias { name, args } => Ty::alias(
-                name.clone(),
-                self.normalize_args(name, args)
-                    .iter()
-                    .map(|a| self.ty(a))
-                    .collect(),
-            ),
+            TypeKind::ClassInstance { name, args } => Ty::instance(name.clone(), self.args(name, args)),
+            TypeKind::Interface { name, args } => Ty::interface(name.clone(), self.args(name, args)),
+            TypeKind::Alias { name, args } => Ty::alias(name.clone(), self.args(name, args)),
             TypeKind::Union(ts) => Ty::union(ts.iter().map(|t| self.ty(t)).collect()),
             TypeKind::Intersection(ts) => Ty::intersection(ts.iter().map(|t| self.ty(t)).collect()),
             TypeKind::Optional(t) => Ty::union(vec![self.ty(t), Ty::Nil]),

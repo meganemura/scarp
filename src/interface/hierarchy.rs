@@ -95,6 +95,22 @@ impl Hierarchy for EnvHierarchy<'_> {
         }
     }
 
+    fn type_param_count(&self, name: &TypeName) -> Option<usize> {
+        match name_kind(name) {
+            NameKind::Instance => self
+                .env
+                .normalized_module_class_entry(name)?
+                .type_params()
+                .ok()
+                .map(<[RbsTypeParam]>::len),
+            NameKind::Interface => {
+                Some(decl_type_params(&self.env.interface_decls.get(name)?.decl).len())
+            }
+            NameKind::Alias => Some(decl_type_params(&self.env.type_alias_decls.get(name)?.decl).len()),
+            NameKind::Singleton => None,
+        }
+    }
+
     fn expand_alias2(&self, name: &TypeName, args: &[RbsType]) -> Option<RbsType> {
         self.definitions.expand_alias2(name, args).ok()
     }

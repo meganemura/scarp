@@ -58,6 +58,11 @@ pub trait Hierarchy {
     ///   `build_interface(name)`, then `.type_params_decl`.
     fn type_params(&self, name: &TypeName) -> Option<Vec<RbsTypeParam>>;
 
+    /// How many type parameters `type_params` would answer, without copying them.
+    fn type_param_count(&self, name: &TypeName) -> Option<usize> {
+        self.type_params(name).map(|ps| ps.len())
+    }
+
     /// `DefinitionBuilder#build_singleton(name)` where `Factory#instance_type` calls it for
     /// the type parameters: a definition that does not build raises there. A hierarchy
     /// without definitions has nothing to raise.

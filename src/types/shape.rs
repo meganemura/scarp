@@ -154,22 +154,50 @@ struct Resolved {
 /// entry's block: only when the entry is first read, and once for every shape that shares it.
 /// Joining draws fresh type variables, so joining every common method of a union up front,
 /// as an eager entry would, numbers the variables of later diagnostics differently.
-#[derive(Default)]
+///
+/// An entry of a class's shape is lazy too, for another reason: converting every method of a
+/// class to Steep's types costs far more than the few methods a program calls. Converting
+/// draws no fresh variable and raises nothing, so converting on the first read answers the
+/// same.
 struct LazyOverloads {
     value: OnceCell<Option<Rc<Vec<MethodOverload>>>>,
-    /// The method, and the methods of each member whose entries of it are still to be read
-    /// and joined.
-    pending: RefCell<Option<(String, Vec<Methods>)>>,
+    pending: RefCell<Option<Pending>>,
 }
 
+/// What a lazy entry does when it is first read.
+enum Pending {
+    /// Joins the entry of the method, the `String`, of each member of a union.
+    Join(String, Vec<Methods>),
+    /// Builds the overloads of a method of a definition, which always has some.
+    Convert(Convert),
+}
+
+/// The overloads of one method of a definition, built when the entry is first read.
+pub type Convert = Box<dyn Fn(&dyn Hierarchy) -> Vec<MethodOverload>>;
+
 impl LazyOverloads {
+    /// Whether this is a class's entry still to be converted.
+    fn converts(&self) -> bool {
+        matches!(*self.pending.borrow(), Some(Pending::Convert(_)))
+    }
+
     /// `Entry#force`.
     fn force(&self, h: &dyn Hierarchy) -> &Option<Rc<Vec<MethodOverload>>> {
         if self.value.get().is_none() {
-            let (name, members) = self.pending.borrow_mut().take().unwrap_or_default();
+            let pending = self.pending.borrow_mut().take();
+            let (name, members) = match pending {
+                Some(Pending::Join(name, members)) => (name, members),
+                Some(Pending::Convert(convert)) => {
+                    let _ = self.value.set(Some(Rc::new(convert(h))));
+                    return self.value.get().expect("set above");
+                }
+                // Being forced already; the first value stays.
+                None => return self.value.get_or_init(|| None),
+            };
             // Steep reads each member's entry when it builds the union; reading it here
-            // instead answers the same, since a member's lazy entries were forced when the
-            // union listed its methods and the substitution draws no fresh variable.
+            // instead answers the same, since a member's joined entries were forced when the
+            // union listed its methods, and converting a class's entry or applying a
+            // substitution draws no fresh variable.
             let overloadss: Vec<Vec<MethodOverload>> = members
                 .iter()
                 .map(|m| {
@@ -225,9 +253,11 @@ impl fmt::Debug for Methods {
 }
 
 impl Methods {
-    /// `key?`: forces a lazy entry, as `has_method_type?` does.
+    /// `key?`: forces a lazy union entry, as `has_method_type?` does. A class's entry always
+    /// has a method type, so it waits.
     pub fn key(&self, name: &str, h: &dyn Hierarchy) -> bool {
         match self.lazy.get(name) {
+            Some(lazy) if lazy.converts() => true,
             Some(lazy) => lazy.force(h).is_some(),
             None => self.raw(name).is_some_and(|e| e.has_method_type()),
         }
@@ -263,7 +293,25 @@ impl Methods {
         );
         let lazy = LazyOverloads {
             value: OnceCell::new(),
-            pending: RefCell::new(Some((name.to_string(), members))),
+            pending: RefCell::new(Some(Pending::Join(name.to_string(), members))),
+        };
+        Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
+        self.public = Rc::default();
+    }
+
+    /// `[]=` with an entry whose overloads `convert` builds when the entry is first read.
+    pub fn insert_converted(&mut self, name: &str, private_method: bool, convert: Convert) {
+        self.insert(
+            name,
+            Entry {
+                method_name: name.to_string(),
+                overloads: None,
+                private_method,
+            },
+        );
+        let lazy = LazyOverloads {
+            value: OnceCell::new(),
+            pending: RefCell::new(Some(Pending::Convert(convert))),
         };
         Rc::make_mut(&mut self.lazy).insert(name.to_string(), Rc::new(lazy));
         self.public = Rc::default();

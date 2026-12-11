@@ -18,7 +18,7 @@ use std::rc::Rc;
 use super::hierarchy::EnvHierarchy;
 use crate::rbs::ast::{Member, MethodKind, TypeName};
 use crate::rbs::definition::{Definition, TypeDef};
-use crate::types::Hierarchy;
+use crate::types::{Factory, Hierarchy};
 use crate::types::builtin::{self, Builtin};
 use crate::types::factory::name_kind;
 use crate::types::function::{Function, Params};
@@ -612,7 +612,6 @@ impl Builder {
         }
         let shape = h.definitions.build_singleton(name).ok().map(|d| {
             self.definition_shape(
-                h,
                 Ty::singleton(name.clone()),
                 &d,
                 Some(builtin::CLASS.instance_type(vec![])),
@@ -633,13 +632,13 @@ impl Builder {
         let shape =
             match name_kind(name) {
                 NameKind::Instance => h.definitions.build_instance(name).ok().map(|d| {
-                    self.definition_shape(h, Ty::Bot, &d, Some(Ty::singleton(name.clone())))
+                    self.definition_shape(Ty::Bot, &d, Some(Ty::singleton(name.clone())))
                 }),
                 NameKind::Interface => h
                     .definitions
                     .build_interface(name)
                     .ok()
-                    .map(|d| self.definition_shape(h, Ty::Bot, &d, None)),
+                    .map(|d| self.definition_shape(Ty::Bot, &d, None)),
                 _ => None,
             };
         self.object_shape_cache
@@ -652,55 +651,41 @@ impl Builder {
     /// is what `Kernel#class` returns, for a class or singleton definition.
     fn definition_shape(
         &self,
-        h: &EnvHierarchy<'_>,
         ty: Ty,
         definition: &Definition,
         kernel_class: Option<Ty>,
     ) -> Shape {
-        let factory = h.factory();
         let mut shape = Shape::new(ty, true);
+        let implicitly_returns_nil = self.implicitly_returns_nil;
         for (name, method) in definition.methods.iter() {
-            let overloads = method
-                .defs
-                .iter()
-                .map(|type_def| {
-                    let mut mt = factory.method_type(&type_def.ty);
-                    mt = replace_primitive_method(name, type_def, mt);
-                    if let Some(k) = &kernel_class {
-                        mt = replace_kernel_class(name, type_def, mt, k);
-                    }
-                    mt = self.add_implicitly_returns_nil(type_def, mt);
-                    MethodOverload {
-                        method_type: mt,
-                        method_defs: vec![type_def.clone()],
-                    }
-                })
-                .collect();
-            shape.methods.insert(
-                name,
-                Entry {
-                    method_name: name.clone(),
-                    overloads: Some(Rc::new(overloads)),
-                    private_method: method.is_private(),
-                },
-            );
+            let private_method = method.is_private();
+            let method = method.clone();
+            let method_name = name.clone();
+            let kernel_class = kernel_class.clone();
+            let convert = move |h: &dyn Hierarchy| -> Vec<MethodOverload> {
+                let factory = Factory::new(h);
+                method
+                    .defs
+                    .iter()
+                    .map(|type_def| {
+                        let mut mt = factory.method_type(&type_def.ty);
+                        mt = replace_primitive_method(&method_name, type_def, mt);
+                        if let Some(k) = &kernel_class {
+                            mt = replace_kernel_class(&method_name, type_def, mt, k);
+                        }
+                        mt = add_implicitly_returns_nil(implicitly_returns_nil, type_def, mt);
+                        MethodOverload {
+                            method_type: mt,
+                            method_defs: vec![type_def.clone()],
+                        }
+                    })
+                    .collect()
+            };
+            shape
+                .methods
+                .insert_converted(name, private_method, Box::new(convert));
         }
         shape
-    }
-
-    fn add_implicitly_returns_nil(&self, type_def: &TypeDef, mt: MethodType) -> MethodType {
-        if !self.implicitly_returns_nil {
-            return mt;
-        }
-        if type_def
-            .annotations()
-            .any(|a| a.string == "implicitly-returns-nil")
-        {
-            let r = Ty::union(vec![mt.ty.return_type.clone(), Ty::Nil]);
-            with_return(mt, r)
-        } else {
-            mt
-        }
     }
 
     /// `union_shape`: the methods every shape answers, each with overloads
@@ -1014,6 +999,21 @@ fn proc_shape(h: &dyn Hierarchy, ty: &Ty, p: &crate::types::Proc, proc_shape: &S
 }
 
 /// `replace_primitive_method`: the logic types Steep narrows with.
+fn add_implicitly_returns_nil(enabled: bool, type_def: &TypeDef, mt: MethodType) -> MethodType {
+    if !enabled {
+        return mt;
+    }
+    if type_def
+        .annotations()
+        .any(|a| a.string == "implicitly-returns-nil")
+    {
+        let r = Ty::union(vec![mt.ty.return_type.clone(), Ty::Nil]);
+        with_return(mt, r)
+    } else {
+        mt
+    }
+}
+
 fn replace_primitive_method(name: &str, type_def: &TypeDef, mt: MethodType) -> MethodType {
     let Member::MethodDefinition { kind, .. } = type_def.member.member() else {
         return mt;
