@@ -279,7 +279,10 @@ pub fn type_check_with_cursors<'a>(
         CallContext::TopLevel,
         Rc::new(TypeVariableContext::empty()),
     ));
-    let size = String::from_utf8_lossy(&source.text).chars().count();
+    // Steep counts the root range in characters because its node positions are characters;
+    // scarp's node positions are bytes of the text, so the root range is too, or a cursor past a
+    // multibyte character would fall outside it and every narrower range with it.
+    let size = source.text.len();
     let typing = Typing::with_cursors(size, Some(context.clone()), cursors);
     if let Some(node) = source.node.as_deref() {
         let construction = TypeConstruction {

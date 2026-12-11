@@ -231,7 +231,8 @@ pub struct Typing<'a>(Rc<Inner<'a>>);
 
 impl<'a> Typing<'a> {
     /// `Typing.new(source:, root_context:, cursor:)`. `source_size` is the
-    /// character size of the buffer, the end of the root context's range.
+    /// size of the buffer in the unit of node positions (bytes), the end of the root context's
+    /// range.
     pub fn new(
         source_size: usize,
         root_context: Option<Rc<Context<'a>>>,
