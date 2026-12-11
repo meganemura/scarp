@@ -177,6 +177,8 @@ pub fn check(
                     .spawn_scoped(scope, move || {
                         let mut found = Found::default();
                         Ty::swap_fresh_counter(0);
+                        let started = std::time::Instant::now();
+                        THREAD_START.with(|c| c.set(Some(started)));
                         load_targets(
                             project,
                             sources,
@@ -187,6 +189,7 @@ pub fn check(
                             &mut found,
                         )
                         .map(|()| found)
+                        .inspect(|_| timing("worker done", started))
                     })
                     .expect("spawn a worker thread")
             })
@@ -321,6 +324,8 @@ fn run_workers(
     mut work: Vec<Option<TargetWork<'_>>>,
     found: &mut Found,
 ) -> Result<(), String> {
+    let started = THREAD_START.with(|c| c.get()).unwrap_or_else(std::time::Instant::now);
+    timing("targets loaded", started);
     let saved = Ty::swap_fresh_counter(0);
     let result = (|| {
         for worker in jobs {
@@ -349,7 +354,19 @@ fn run_workers(
         Ok(())
     })();
     Ty::swap_fresh_counter(saved);
+    timing("jobs checked", started);
     result
+}
+
+thread_local! {
+    static THREAD_START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// With `SCARP_TIMING` set, prints on standard error how long a phase took.
+fn timing(what: &str, since: std::time::Instant) {
+    if std::env::var_os("SCARP_TIMING").is_some() {
+        eprintln!("{:?} {what}: {:.3} s", std::thread::current().id(), since.elapsed().as_secs_f64());
+    }
 }
 
 /// Where libraries come from when `steep` runs in the working directory: the rbs gem 4.2.0
@@ -404,6 +421,7 @@ pub fn rbs_dir() -> Result<PathBuf, String> {
 
 pub fn run(options: &Options) -> Result<i32, String> {
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
+    crate::signature::service::LEAVE_TO_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut checked = check(
         &project,
         &library_sources()?,

@@ -183,6 +183,10 @@ pub fn target_diagnostics(
 /// Without `ruby`, each own file of a loaded target is validated here, in order, with one
 /// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
 /// in the order and with the caches of Steep's workers, and their entries stay empty.
+/// Set by a command that exits once the check is done: `check_target` then leaves a loaded
+/// target allocated instead of freeing it.
+pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn check_target(
     project: &Steepfile,
     index: usize,
@@ -347,7 +351,17 @@ pub fn check_target(
         base,
     };
     match ruby.as_mut() {
-        Some(f) => f(Signatures::Loaded(loaded)),
+        Some(f) => {
+            f(Signatures::Loaded(loaded));
+            if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+                // Freeing a loaded target, millions of small values, took longer than loading
+                // it; a process about to exit leaves that to the operating system.
+                std::mem::forget(hierarchy);
+                std::mem::forget(builder);
+                std::mem::forget(env);
+                std::mem::forget(files);
+            }
+        }
         None => {
             let mut cache = Cache::default();
             for path in &own {
