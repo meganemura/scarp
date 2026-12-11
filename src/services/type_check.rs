@@ -37,7 +37,7 @@ pub type TypeCheck<'a> = Box<dyn FnMut(&Source, &mut Cache) -> Option<Vec<RubyDi
 
 /// The type checker `scarp check` runs on each Ruby file: Steep's
 /// `TypeCheckService.type_check(source:, subtyping:, constant_resolver:, cursor: nil)`.
-pub trait RubyChecker {
+pub trait RubyChecker: Sync {
     /// Called once per target whose signatures loaded, as Steep builds one subtyping and one
     /// constant resolver per target; the result checks each Ruby file of that target.
     fn for_target<'a, 'e: 'a>(&'a self, hierarchy: &'a EnvHierarchy<'e>) -> TypeCheck<'a>;

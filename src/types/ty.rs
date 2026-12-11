@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use super::block::Block;
 use super::function::Function;
@@ -169,7 +169,11 @@ pub enum FreeVar {
 
 pub type FreeVars = BTreeSet<FreeVar>;
 
-static FRESH: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    // Per thread, because each of Steep's worker processes numbers its own fresh variables
+    // and scarp runs each emulated worker on a thread of its own.
+    static FRESH: Cell<u64> = const { Cell::new(0) };
+}
 
 impl Ty {
     pub fn instance(name: TypeName, args: Vec<Ty>) -> Ty {
@@ -212,14 +216,17 @@ impl Ty {
     /// repeats. `steep check` keeps one counter per type check worker; `swap_fresh_counter`
     /// lets the caller keep them.
     pub fn fresh_name(name: &str) -> String {
-        let n = FRESH.fetch_add(1, Ordering::SeqCst) + 1;
+        let n = FRESH.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
         format!("{name}({n})")
     }
 
     /// Sets the counter of fresh names to `value` and returns what it was, so one emulated
     /// worker's numbering can be put aside while another worker runs.
     pub fn swap_fresh_counter(value: u64) -> u64 {
-        FRESH.swap(value, Ordering::SeqCst)
+        FRESH.with(|c| c.replace(value))
     }
 
     pub fn fresh(name: &str) -> Ty {

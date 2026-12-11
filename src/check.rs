@@ -164,8 +164,44 @@ pub fn check(
     workers: usize,
 ) -> Result<Vec<Checked>, String> {
     let jobs = worker_jobs(project, workers);
+    // Each emulated worker runs on a thread of its own, as Steep's run in processes of their
+    // own: every thread loads its own environments, numbers its own fresh variables, and keeps
+    // its own caches, so running them at once changes no printed name.
+    let results: Vec<Result<Found, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = jobs
+            .iter()
+            .map(|worker| {
+                std::thread::Builder::new()
+                    // Deeply nested Ruby recurses deeply in the type construction.
+                    .stack_size(512 * 1024 * 1024)
+                    .spawn_scoped(scope, move || {
+                        let mut found = Found::default();
+                        Ty::swap_fresh_counter(0);
+                        load_targets(
+                            project,
+                            sources,
+                            ruby,
+                            std::slice::from_ref(worker),
+                            0,
+                            Vec::new(),
+                            &mut found,
+                        )
+                        .map(|()| found)
+                    })
+                    .expect("spawn a worker thread")
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("a worker thread panicked".to_string())))
+            .collect()
+    });
     let mut found = Found::default();
-    load_targets(project, sources, ruby, &jobs, 0, Vec::new(), &mut found)?;
+    for result in results {
+        let f = result?;
+        found.ruby.extend(f.ruby);
+        found.signatures.extend(f.signatures);
+    }
     let owners: HashMap<String, usize> = crate::signature::service::signature_paths(project)
         .into_iter()
         .collect();
