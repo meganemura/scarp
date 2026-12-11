@@ -515,7 +515,7 @@ fn absolutize_decl(decl: &mut Decl) {
         } => {
             absolutize_params(type_params);
             if let Some(s) = super_class {
-                s.name.absolute = true;
+                s.name = s.name.absolute();
                 s.args.iter_mut().for_each(absolutize);
             }
             members.iter_mut().for_each(absolutize_member);
@@ -528,7 +528,7 @@ fn absolutize_decl(decl: &mut Decl) {
         } => {
             absolutize_params(type_params);
             for s in self_types {
-                s.name.absolute = true;
+                s.name = s.name.absolute();
                 s.args.iter_mut().for_each(absolutize);
             }
             members.iter_mut().for_each(absolutize_member);
@@ -564,7 +564,7 @@ fn absolutize_member(m: &mut Member) {
         | Member::ClassVariable { ty, .. }
         | Member::Attribute { ty, .. } => absolutize(ty),
         Member::Mixin { name, args, .. } => {
-            name.absolute = true;
+            *name = name.absolute();
             args.iter_mut().for_each(absolutize);
         }
         Member::Decl(d) => absolutize_decl(std::rc::Rc::make_mut(d)),
@@ -599,7 +599,7 @@ fn absolutize(t: &mut RbsType) {
         TypeKind::ClassInstance { name, .. }
         | TypeKind::Interface { name, .. }
         | TypeKind::Alias { name, .. }
-        | TypeKind::ClassSingleton { name, .. } => name.absolute = true,
+        | TypeKind::ClassSingleton { name, .. } => *name = name.absolute(),
         _ => {}
     }
     for c in t.children_mut() {

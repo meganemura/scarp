@@ -20,42 +20,72 @@ pub struct TypeNameData {
     pub name: String,
 }
 
-/// A type name, shared rather than copied: the type checker copies types far more often than
-/// it builds them, and a name copied by value costs an allocation for each of its parts.
+/// A type name, interned: every name with the same parts is the one value, kept for the
+/// life of the process. The type checker copies and compares names far more often than it
+/// builds them, so a name is a pointer that copies without a count and compares by
+/// address; and a name read from a signature is the same value on every worker thread,
+/// which shares the environment those signatures load into.
+// Not `Copy`, though a copy is a pointer: the code that copies names says so with `clone`,
+// as it did when a name was counted.
 #[derive(Clone)]
-pub struct TypeName(std::rc::Rc<TypeNameData>);
+pub struct TypeName(&'static TypeNameData);
 
 impl TypeName {
     pub fn from_data(data: TypeNameData) -> TypeName {
-        TypeName(std::rc::Rc::new(data))
+        TypeName(intern(data))
     }
+}
+
+type InternTable = std::collections::HashSet<&'static TypeNameData>;
+
+/// The names of every thread; a thread looks in its own table first, so the lock is taken
+/// once per name a thread meets, not once per name it builds.
+static INTERNED: std::sync::LazyLock<std::sync::Mutex<InternTable>> =
+    std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    static SEEN: std::cell::RefCell<InternTable> = std::cell::RefCell::default();
+}
+
+fn intern(data: TypeNameData) -> &'static TypeNameData {
+    if let Some(found) = SEEN.with(|s| s.borrow().get(&data).copied()) {
+        return found;
+    }
+    let found = {
+        let mut table = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+        match table.get(&data) {
+            Some(found) => *found,
+            None => {
+                let leaked: &'static TypeNameData = Box::leak(Box::new(data));
+                table.insert(leaked);
+                leaked
+            }
+        }
+    };
+    SEEN.with(|s| s.borrow_mut().insert(found));
+    found
 }
 
 impl std::ops::Deref for TypeName {
     type Target = TypeNameData;
     fn deref(&self) -> &TypeNameData {
-        &self.0
-    }
-}
-
-/// Writing through a shared name copies it first, so a name keeps value semantics.
-impl std::ops::DerefMut for TypeName {
-    fn deref_mut(&mut self) -> &mut TypeNameData {
-        std::rc::Rc::make_mut(&mut self.0)
+        self.0
     }
 }
 
 impl PartialEq for TypeName {
     fn eq(&self, other: &TypeName) -> bool {
-        std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        std::ptr::eq(self.0, other.0)
     }
 }
 
 impl Eq for TypeName {}
 
+/// By address, which interning makes one per name. No table of names is read in the order
+/// of its hashes where that order would reach the output.
 impl std::hash::Hash for TypeName {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state)
+        std::ptr::hash(self.0, state)
     }
 }
 
@@ -67,7 +97,7 @@ impl PartialOrd for TypeName {
 
 impl Ord for TypeName {
     fn cmp(&self, other: &TypeName) -> std::cmp::Ordering {
-        self.0.cmp(&other.0)
+        self.0.cmp(other.0)
     }
 }
 
