@@ -61,40 +61,51 @@ impl fmt::Display for UnknownNodeError {
 /// A position range, `begin..end` inclusive of `end` as Ruby's `..` is.
 pub type PosRange = (usize, usize);
 
+/// What a cursor has found: the innermost range set so far that holds it, and its context.
+type CursorData<'a> = Option<(PosRange, Rc<Context<'a>>)>;
+
 /// `Typing::CursorContext`: the innermost context whose range holds the
 /// cursor.
+///
+/// It holds several cursors at once, each with its own data: every `set` call
+/// is applied to each cursor as Steep applies it to its one, so a check with N
+/// cursors answers what N checks with one cursor each answer. `--format=json`
+/// asks for the context at every diagnostic of a file, and one check of the
+/// file then serves them all.
 #[derive(Clone)]
 pub struct CursorContext<'a> {
-    pub index: Option<usize>,
-    pub data: Option<(PosRange, Rc<Context<'a>>)>,
+    cursors: Vec<(usize, CursorData<'a>)>,
 }
 
 impl<'a> CursorContext<'a> {
     pub fn new(index: Option<usize>) -> CursorContext<'a> {
-        CursorContext { index, data: None }
+        CursorContext::at(index.into_iter().collect())
+    }
+
+    /// A cursor context for each of `indexes`.
+    pub fn at(indexes: Vec<usize>) -> CursorContext<'a> {
+        CursorContext {
+            cursors: indexes.into_iter().map(|i| (i, None)).collect(),
+        }
+    }
+
+    fn indexes(&self) -> Vec<usize> {
+        self.cursors.iter().map(|(i, _)| *i).collect()
     }
 
     /// `set(range, context)`.
     pub fn set(&mut self, range: PosRange, context: Rc<Context<'a>>) {
-        let Some(index) = self.index else { return };
-        match &self.data {
-            Some((current, _)) => {
-                if range.0 <= index
-                    && index <= range.1
-                    && current.0 <= range.0
-                    && range.1 <= current.1
-                {
-                    self.data = Some((range, context));
-                }
-            }
-            None => self.data = Some((range, context)),
+        for (index, data) in &mut self.cursors {
+            set_one(*index, data, range, &context);
         }
     }
 
-    /// `set(cursor_context)`: take another cursor's data.
+    /// `set(cursor_context)`: take another cursor's data, cursor by cursor.
     pub fn set_from(&mut self, other: &CursorContext<'a>) {
-        if let Some((range, context)) = &other.data {
-            self.set(*range, context.clone());
+        for ((index, data), (_, theirs)) in self.cursors.iter_mut().zip(&other.cursors) {
+            if let Some((range, context)) = theirs {
+                set_one(*index, data, *range, context);
+            }
         }
     }
 
@@ -148,11 +159,35 @@ impl<'a> CursorContext<'a> {
     }
 
     pub fn range(&self) -> Option<PosRange> {
-        self.data.as_ref().map(|(r, _)| *r)
+        self.cursors.first()?.1.as_ref().map(|(r, _)| *r)
     }
 
     pub fn context(&self) -> Option<Rc<Context<'a>>> {
-        self.data.as_ref().map(|(_, c)| c.clone())
+        self.context_of(0)
+    }
+
+    /// The context of the `n`th cursor.
+    pub fn context_of(&self, n: usize) -> Option<Rc<Context<'a>>> {
+        self.cursors.get(n)?.1.as_ref().map(|(_, c)| c.clone())
+    }
+}
+
+/// `CursorContext#set` for one cursor at `index`: the first range taken, then each range
+/// inside the current one that holds the cursor.
+fn set_one<'a>(
+    index: usize,
+    data: &mut CursorData<'a>,
+    range: PosRange,
+    context: &Rc<Context<'a>>,
+) {
+    let narrower = match data {
+        Some((current, _)) => {
+            range.0 <= index && index <= range.1 && current.0 <= range.0 && range.1 <= current.1
+        }
+        None => true,
+    };
+    if narrower {
+        *data = Some((range, context.clone()));
     }
 }
 
@@ -202,17 +237,31 @@ impl<'a> Typing<'a> {
         root_context: Option<Rc<Context<'a>>>,
         cursor: Option<usize>,
     ) -> Typing<'a> {
-        Typing::build(source_size, None, root_context, cursor)
+        Typing::build(
+            source_size,
+            None,
+            root_context,
+            cursor.into_iter().collect(),
+        )
+    }
+
+    /// `Typing.new` with several cursors (`CursorContext`).
+    pub fn with_cursors(
+        source_size: usize,
+        root_context: Option<Rc<Context<'a>>>,
+        cursors: Vec<usize>,
+    ) -> Typing<'a> {
+        Typing::build(source_size, None, root_context, cursors)
     }
 
     fn build(
         source_size: usize,
         parent: Option<Typing<'a>>,
         root_context: Option<Rc<Context<'a>>>,
-        cursor: Option<usize>,
+        cursors: Vec<usize>,
     ) -> Typing<'a> {
         let last = parent.as_ref().map(|p| p.last_update());
-        let mut cursor_context = CursorContext::new(cursor);
+        let mut cursor_context = CursorContext::at(cursors);
         if let Some(rc) = &root_context {
             cursor_context.set((0, source_size), rc.clone());
         }
@@ -276,6 +325,14 @@ impl<'a> Typing<'a> {
         self.0.method_calls.borrow().get(node).cloned()
     }
 
+    /// `method_calls.each_value`: the calls recorded in this typing alone, which on the root
+    /// typing are every call its saved children recorded too.
+    pub fn each_own_call(&self, f: &mut dyn FnMut(&MethodCall<'a>)) {
+        for (_, call) in self.0.method_calls.borrow().iter() {
+            f(call);
+        }
+    }
+
     /// `add_call(node, call)`.
     pub fn add_call(&self, node: &'a Node, call: MethodCall<'a>) -> MethodCall<'a> {
         self.0.method_calls.borrow_mut().insert(node, call.clone());
@@ -332,12 +389,12 @@ impl<'a> Typing<'a> {
 
     /// `new_child`.
     pub fn new_child(&self) -> Typing<'a> {
-        let index = self.0.cursor_context.borrow().index;
+        let indexes = self.0.cursor_context.borrow().indexes();
         let child = Typing::build(
             self.0.source_size,
             Some(self.clone()),
             self.0.root_context.clone(),
-            index,
+            indexes,
         );
         self.0.should_update.set(true);
         child
