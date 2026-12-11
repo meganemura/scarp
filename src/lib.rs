@@ -12,6 +12,7 @@ pub mod method_name;
 pub mod project;
 pub mod rbs;
 pub mod ruby;
+pub mod serve;
 pub mod services;
 pub mod signature;
 pub mod source;
