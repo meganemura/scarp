@@ -13,6 +13,7 @@ use crate::rbs::ast::{Type as RbsType, TypeName, TypeParam as RbsTypeParam};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::rbs::definition::Ancestor as RbsAncestor;
 use crate::rbs::env::{Environment, decl_type_params};
+use crate::rbs::store::DefinitionStore;
 use crate::types::factory::name_kind;
 use crate::types::{
     Ancestor, BuilderConfig, Factory, Hierarchy, MethodOverload, NameKind, OneAncestors, Shape, Ty,
@@ -28,9 +29,19 @@ impl<'e> EnvHierarchy<'e> {
     /// `implicitly_returns_nil` is the Steepfile's setting; Steep's own
     /// default is `true`.
     pub fn new(env: &'e Environment, implicitly_returns_nil: bool) -> EnvHierarchy<'e> {
+        EnvHierarchy::shared(env, None, implicitly_returns_nil)
+    }
+
+    /// A hierarchy whose definitions read and add to `store`, which holds what is built of
+    /// `env`; its shapes and caches are its own.
+    pub fn shared(
+        env: &'e Environment,
+        store: Option<&'e DefinitionStore>,
+        implicitly_returns_nil: bool,
+    ) -> EnvHierarchy<'e> {
         EnvHierarchy {
             env,
-            definitions: DefinitionBuilder::new(env),
+            definitions: DefinitionBuilder::shared(env, store),
             builder: Builder::new(implicitly_returns_nil),
         }
     }

@@ -14,6 +14,7 @@ pub mod gems;
 pub mod loader;
 pub mod methods;
 pub mod resolver;
+pub mod store;
 pub mod subst;
 pub mod tsort;
 pub mod type_alias_dependency;

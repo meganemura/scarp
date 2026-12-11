@@ -136,3 +136,45 @@ fn signature_diagnostics_come_from_the_worker_given_the_file() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A class whose `initialize` names a type parameter of the class gets a typed `new` that
+/// renames it with the rbs gem's fresh names (`T@1`), numbered in the order each worker
+/// builds such classes. The workers share the definitions they build, so a definition that
+/// holds a fresh name must stay with the worker that built it. On
+/// `test/fixtures/fresh_new_names/`, whose files ask for the classes in different orders,
+/// every `--jobs` count must name them as Steep does.
+#[test]
+fn fresh_signature_names_are_numbered_per_steep_worker() {
+    let steep_available = Command::new("bundle")
+        .args(["exec", "steep", "version"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !steep_available {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("scarp-fresh-new-names-{}", std::process::id()));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    copy_dir(
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test/fixtures/fresh_new_names"
+        )),
+        &dir,
+    );
+    let scarp = env!("CARGO_BIN_EXE_scarp");
+    for jobs in [Some(1), Some(2), Some(3), Some(4)] {
+        let steep = expectations(&["bundle", "exec", "steep"], &dir, jobs, "steep");
+        let ours = expectations(&[scarp], &dir, jobs, "scarp");
+        assert!(
+            steep.contains("T@"),
+            "Steep prints no fresh name with --jobs={jobs:?}"
+        );
+        assert_eq!(steep, ours, "--jobs={jobs:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

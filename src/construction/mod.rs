@@ -421,7 +421,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
     fn method_definition_method_type(
         &self,
-        definition: Option<&Rc<Definition>>,
+        definition: Option<&std::sync::Arc<Definition>>,
         method_name: &str,
     ) -> Option<MethodType> {
         let method = definition?.methods.get_by(method_name.to_string().as_str())?;
@@ -436,7 +436,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         method_name: &str,
         node: &'a Node,
         self_type: Option<Ty>,
-        definition: Option<Rc<Definition>>,
+        definition: Option<std::sync::Arc<Definition>>,
     ) -> TypeConstruction<'c, 'a> {
         let annots = self.annotations_of(Some(node), self.nesting());
         let definition_method_type =

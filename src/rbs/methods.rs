@@ -4,15 +4,15 @@
 //! gives, and their order for definition (an alias after its original).
 //! It reads declarations only; `builder` merges the ancestors' methods.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+
 use std::sync::Arc;
 
 use super::ast::*;
 use super::definition::{Accessibility, MemberRef};
 use super::env::{Environment, OrderedMap, decl_members, decl_type_params};
 use super::errors::{Location, RbsError};
+use super::store::{Cache, MethodShelves};
 use super::subst::Subst;
 use super::types;
 
@@ -22,7 +22,7 @@ use super::types;
 pub enum Original {
     Method {
         member: MemberRef,
-        overloads: Rc<Vec<Overload>>,
+        overloads: Arc<Vec<Overload>>,
     },
     Attribute {
         member: MemberRef,
@@ -53,7 +53,7 @@ pub struct MethodDef {
     pub name: String,
     pub originals: Vec<Original>,
     /// The overloading (`...`) definitions, with their aligned overloads.
-    pub overloads: Vec<(MemberRef, Rc<Vec<Overload>>)>,
+    pub overloads: Vec<(MemberRef, Arc<Vec<Overload>>)>,
     pub accessibilities: Vec<Accessibility>,
 }
 
@@ -199,9 +199,9 @@ impl Methods {
 
 pub struct MethodBuilder<'e> {
     pub env: &'e Environment,
-    instance_methods: RefCell<HashMap<TypeName, Rc<Methods>>>,
-    singleton_methods: RefCell<HashMap<TypeName, Rc<Methods>>>,
-    interface_methods: RefCell<HashMap<TypeName, Rc<Methods>>>,
+    instance_methods: Cache<'e, Methods>,
+    singleton_methods: Cache<'e, Methods>,
+    interface_methods: Cache<'e, Methods>,
 }
 
 fn visibility(v: Visibility) -> Option<Accessibility> {
@@ -214,17 +214,22 @@ fn visibility(v: Visibility) -> Option<Accessibility> {
 
 impl<'e> MethodBuilder<'e> {
     pub fn new(env: &'e Environment) -> MethodBuilder<'e> {
+        MethodBuilder::shared(env, None)
+    }
+
+    /// A builder that reads and adds to `shelves`, which hold what is built of `env`.
+    pub fn shared(env: &'e Environment, shelves: Option<&'e MethodShelves>) -> MethodBuilder<'e> {
         MethodBuilder {
             env,
-            instance_methods: RefCell::default(),
-            singleton_methods: RefCell::default(),
-            interface_methods: RefCell::default(),
+            instance_methods: Cache::new(shelves.map(|s| &s.instance)),
+            singleton_methods: Cache::new(shelves.map(|s| &s.singleton)),
+            interface_methods: Cache::new(shelves.map(|s| &s.interface)),
         }
     }
 
-    pub fn build_instance(&self, type_name: &TypeName) -> Result<Rc<Methods>, Box<RbsError>> {
-        if let Some(m) = self.instance_methods.borrow().get(type_name) {
-            return Ok(m.clone());
+    pub fn build_instance(&self, type_name: &TypeName) -> Result<Arc<Methods>, Box<RbsError>> {
+        if let Some(m) = self.instance_methods.get(type_name) {
+            return Ok(m);
         }
         let entry = self
             .env
@@ -282,16 +287,13 @@ impl<'e> MethodBuilder<'e> {
                 }
             }
         }
-        let m = Rc::new(methods.validate()?);
-        self.instance_methods
-            .borrow_mut()
-            .insert(type_name.clone(), m.clone());
-        Ok(m)
+        let m = Arc::new(methods.validate()?);
+        Ok(self.instance_methods.put(type_name.clone(), m))
     }
 
-    pub fn build_singleton(&self, type_name: &TypeName) -> Result<Rc<Methods>, Box<RbsError>> {
-        if let Some(m) = self.singleton_methods.borrow().get(type_name) {
-            return Ok(m.clone());
+    pub fn build_singleton(&self, type_name: &TypeName) -> Result<Arc<Methods>, Box<RbsError>> {
+        if let Some(m) = self.singleton_methods.get(type_name) {
+            return Ok(m);
         }
         let entry = self
             .env
@@ -338,16 +340,13 @@ impl<'e> MethodBuilder<'e> {
                 }
             }
         }
-        let m = Rc::new(methods.validate()?);
-        self.singleton_methods
-            .borrow_mut()
-            .insert(type_name.clone(), m.clone());
-        Ok(m)
+        let m = Arc::new(methods.validate()?);
+        Ok(self.singleton_methods.put(type_name.clone(), m))
     }
 
-    pub fn build_interface(&self, type_name: &TypeName) -> Result<Rc<Methods>, Box<RbsError>> {
-        if let Some(m) = self.interface_methods.borrow().get(type_name) {
-            return Ok(m.clone());
+    pub fn build_interface(&self, type_name: &TypeName) -> Result<Arc<Methods>, Box<RbsError>> {
+        if let Some(m) = self.interface_methods.get(type_name) {
+            return Ok(m);
         }
         let entry = self
             .env
@@ -378,11 +377,8 @@ impl<'e> MethodBuilder<'e> {
                 _ => {}
             }
         }
-        let m = Rc::new(methods.validate()?);
-        self.interface_methods
-            .borrow_mut()
-            .insert(type_name.clone(), m.clone());
-        Ok(m)
+        let m = Arc::new(methods.validate()?);
+        Ok(self.interface_methods.put(type_name.clone(), m))
     }
 }
 
@@ -448,7 +444,7 @@ fn build_method(
     else {
         return;
     };
-    let overloads = Rc::new(match subst {
+    let overloads = Arc::new(match subst {
         Some(s) => overloads
             .iter()
             .map(|o| Overload {

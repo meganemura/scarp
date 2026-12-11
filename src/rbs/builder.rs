@@ -8,9 +8,9 @@
 //! it writes nothing back.
 
 use std::sync::Arc;
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::cell::Cell;
+use std::collections::HashSet;
+
 
 use super::ancestors::{AncestorBuilder, OneAncestors};
 use super::ast::*;
@@ -18,12 +18,13 @@ use super::definition::*;
 use super::env::{Environment, decl_loc, decl_members, decl_super, decl_type_params};
 use super::errors::{Location, MethodKind as ErrMethodKind, RbsError};
 use super::methods::{MethodBuilder, MethodDef, Methods as BuiltMethods, Original};
+use super::store::{Cache, DefinitionStore};
 use super::subst::Subst;
 use super::types::{self, Namespace};
 use super::variance::{VarianceCalculator, VarianceResult};
 
 /// One interface ancestor, its methods, and the member that mixed it in.
-type InterfaceMethods = (Ancestor, Rc<BuiltMethods>, MemberRef);
+type InterfaceMethods = (Ancestor, Arc<BuiltMethods>, MemberRef);
 
 fn runtime(m: impl Into<String>) -> Box<RbsError> {
     Box::new(RbsError::Runtime(m.into()))
@@ -33,11 +34,11 @@ fn runtime(m: impl Into<String>) -> Box<RbsError> {
 /// name. The gem substitutes every method of each self type up front;
 /// only a looked-up method is substituted here, which gives the same method.
 struct SelfTypeMethods {
-    sources: Vec<(Rc<Definition>, Subst)>,
+    sources: Vec<(Arc<Definition>, Subst)>,
 }
 
 impl SelfTypeMethods {
-    fn get(&self, name: &str) -> Option<Rc<Method>> {
+    fn get(&self, name: &str) -> Option<Arc<Method>> {
         // A later self type's method replaces an earlier one's in the gem's hash.
         self.sources
             .iter()
@@ -109,32 +110,69 @@ fn attribute_method_type(method_name: &str, member: &Member, attr_type: &Type) -
     }
 }
 
+/// The build of one definition: what it draws is its own, and what it read is added to the
+/// definition it is built for when it ends.
+struct Building<'a> {
+    drew: &'a Cell<bool>,
+    outer: bool,
+}
+
+impl<'a> Building<'a> {
+    fn enter(drew: &'a Cell<bool>) -> Building<'a> {
+        Building {
+            outer: drew.replace(false),
+            drew,
+        }
+    }
+
+    fn drew(&self) -> bool {
+        self.drew.get()
+    }
+}
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        self.drew.set(self.outer || self.drew.get());
+    }
+}
+
 pub struct DefinitionBuilder<'e> {
     pub env: &'e Environment,
     ancestor_builder: AncestorBuilder<'e>,
     method_builder: MethodBuilder<'e>,
-    instance_cache: RefCell<HashMap<TypeName, Rc<Definition>>>,
-    singleton_cache: RefCell<HashMap<TypeName, Rc<Definition>>>,
-    singleton0_cache: RefCell<HashMap<TypeName, Rc<Definition>>>,
-    interface_cache: RefCell<HashMap<TypeName, Rc<Definition>>>,
+    instance_cache: Cache<'e, Definition>,
+    singleton_cache: Cache<'e, Definition>,
+    singleton0_cache: Cache<'e, Definition>,
+    interface_cache: Cache<'e, Definition>,
     /// `Types::Variable.fresh`'s counter.
     fresh: Cell<usize>,
+    /// Whether the definition being built drew a fresh name, or read a definition that did.
+    /// Such a definition stays with this builder: the names it holds depend on the order
+    /// this builder's work asked for definitions, as they do in the gem's one process.
+    drew: Cell<bool>,
     /// The names `TypeNameResolver` lists from `env`, which every `RBS::Validator` lists anew;
     /// Steep builds a validator for each type comment.
-    type_name_resolver: std::cell::OnceCell<Rc<super::resolver::TypeNameResolver>>,
+    type_name_resolver: std::cell::OnceCell<std::rc::Rc<super::resolver::TypeNameResolver>>,
 }
 
 impl<'e> DefinitionBuilder<'e> {
     pub fn new(env: &'e Environment) -> DefinitionBuilder<'e> {
+        DefinitionBuilder::shared(env, None)
+    }
+
+    /// A builder that reads and adds to `store`, which holds what is built of `env`. It
+    /// numbers fresh names on its own, as a builder of its own does.
+    pub fn shared(env: &'e Environment, store: Option<&'e DefinitionStore>) -> DefinitionBuilder<'e> {
         DefinitionBuilder {
             env,
-            ancestor_builder: AncestorBuilder::new(env),
-            method_builder: MethodBuilder::new(env),
-            instance_cache: RefCell::default(),
-            singleton_cache: RefCell::default(),
-            singleton0_cache: RefCell::default(),
-            interface_cache: RefCell::default(),
+            ancestor_builder: AncestorBuilder::shared(env, store.map(|s| &s.ancestors)),
+            method_builder: MethodBuilder::shared(env, store.map(|s| &s.methods)),
+            instance_cache: Cache::new(store.map(|s| &s.instance)),
+            singleton_cache: Cache::new(store.map(|s| &s.singleton)),
+            singleton0_cache: Cache::new(store.map(|s| &s.singleton0)),
+            interface_cache: Cache::new(store.map(|s| &s.interface)),
             fresh: Cell::new(0),
+            drew: Cell::new(false),
             type_name_resolver: std::cell::OnceCell::new(),
         }
     }
@@ -143,7 +181,7 @@ impl<'e> DefinitionBuilder<'e> {
     /// while the builder borrows it, and each resolver gets a cache of its own.
     pub fn type_name_resolver(&self) -> super::resolver::TypeNameResolver {
         self.type_name_resolver
-            .get_or_init(|| Rc::new(super::resolver::TypeNameResolver::build(self.env)))
+            .get_or_init(|| std::rc::Rc::new(super::resolver::TypeNameResolver::build(self.env)))
             .with_own_cache()
     }
 
@@ -155,8 +193,18 @@ impl<'e> DefinitionBuilder<'e> {
         &self.method_builder
     }
 
+    /// A definition built before, marking the one being built when it holds fresh names.
+    fn cached(&self, cache: &Cache<'e, Definition>, name: &TypeName) -> Option<Arc<Definition>> {
+        let (d, drew) = cache.get_marked(name)?;
+        if drew {
+            self.drew.set(true);
+        }
+        Some(d)
+    }
+
     /// `Types::Variable.fresh(name).name`.
     fn fresh_name(&self, v: &str) -> String {
+        self.drew.set(true);
         let n = self.fresh.get() + 1;
         self.fresh.set(n);
         format!("{v}@{n}")
@@ -205,10 +253,11 @@ impl<'e> DefinitionBuilder<'e> {
         )
     }
 
-    pub fn build_interface(&self, type_name: &TypeName) -> Result<Rc<Definition>, Box<RbsError>> {
-        if let Some(d) = self.interface_cache.borrow().get(type_name) {
-            return Ok(d.clone());
+    pub fn build_interface(&self, type_name: &TypeName) -> Result<Arc<Definition>, Box<RbsError>> {
+        if let Some(d) = self.cached(&self.interface_cache, type_name) {
+            return Ok(d);
         }
+        let built = Building::enter(&self.drew);
         let entry = self
             .env
             .interface_decls
@@ -238,11 +287,8 @@ impl<'e> DefinitionBuilder<'e> {
         let one = self.ancestor_builder.one_interface_ancestors(type_name)?;
         self.validate_type_params(&definition, &decl_loc(&entry.decl), &one, &methods)?;
         self.define_interface(&mut definition, type_name, &subst)?;
-        let d = Rc::new(definition);
-        self.interface_cache
-            .borrow_mut()
-            .insert(type_name.clone(), d.clone());
-        Ok(d)
+        let d = Arc::new(definition);
+        Ok(self.interface_cache.put_marked(type_name.clone(), d, built.drew()))
     }
 
     /// `tapp_subst`: a type's parameters given `args`, defaults filled in.
@@ -410,11 +456,12 @@ impl<'e> DefinitionBuilder<'e> {
         Ok(())
     }
 
-    pub fn build_instance(&self, type_name: &TypeName) -> Result<Rc<Definition>, Box<RbsError>> {
+    pub fn build_instance(&self, type_name: &TypeName) -> Result<Arc<Definition>, Box<RbsError>> {
         let type_name = self.env.normalize_module_name(type_name);
-        if let Some(d) = self.instance_cache.borrow().get(&type_name) {
-            return Ok(d.clone());
+        if let Some(d) = self.cached(&self.instance_cache, &type_name) {
+            return Ok(d);
         }
+        let built = Building::enter(&self.drew);
         let entry = self
             .env
             .class_decls
@@ -457,7 +504,7 @@ impl<'e> DefinitionBuilder<'e> {
                         self.validate_type_presence(a)?;
                     }
                     let s = self.tapp_subst(name, args)?;
-                    defn = Rc::new(defn.sub(&s));
+                    defn = Arc::new(defn.sub(&s));
                 }
                 merge(&mut definition.methods, &defn.methods);
                 merge(&mut definition.instance_variables, &defn.instance_variables);
@@ -480,20 +527,18 @@ impl<'e> DefinitionBuilder<'e> {
             }
         }
         self.define_instance(&mut definition, &type_name, &Subst::new(), true)?;
-        let d = Rc::new(definition);
-        self.instance_cache
-            .borrow_mut()
-            .insert(type_name, d.clone());
-        Ok(d)
+        let d = Arc::new(definition);
+        Ok(self.instance_cache.put_marked(type_name, d, built.drew()))
     }
 
     // ---- singletons -------------------------------------------------------
 
     /// `build_singleton0`: the class object without the typed `new`.
-    fn build_singleton0(&self, type_name: &TypeName) -> Result<Rc<Definition>, Box<RbsError>> {
-        if let Some(d) = self.singleton0_cache.borrow().get(type_name) {
-            return Ok(d.clone());
+    fn build_singleton0(&self, type_name: &TypeName) -> Result<Arc<Definition>, Box<RbsError>> {
+        if let Some(d) = self.cached(&self.singleton0_cache, type_name) {
+            return Ok(d);
         }
+        let built = Building::enter(&self.drew);
         let entry =
             self.env.class_decls.get(type_name).ok_or_else(|| {
                 runtime(format!("Unknown name for build_singleton0: {type_name}"))
@@ -607,18 +652,16 @@ impl<'e> DefinitionBuilder<'e> {
 
         let instance = self.build_instance(type_name)?;
         definition.class_variables = instance.class_variables.clone();
-        let d = Rc::new(definition);
-        self.singleton0_cache
-            .borrow_mut()
-            .insert(type_name.clone(), d.clone());
-        Ok(d)
+        let d = Arc::new(definition);
+        Ok(self.singleton0_cache.put_marked(type_name.clone(), d, built.drew()))
     }
 
-    pub fn build_singleton(&self, type_name: &TypeName) -> Result<Rc<Definition>, Box<RbsError>> {
+    pub fn build_singleton(&self, type_name: &TypeName) -> Result<Arc<Definition>, Box<RbsError>> {
         let type_name = self.env.normalize_module_name(type_name);
-        if let Some(d) = self.singleton_cache.borrow().get(&type_name) {
-            return Ok(d.clone());
+        if let Some(d) = self.cached(&self.singleton_cache, &type_name) {
+            return Ok(d);
         }
+        let built = Building::enter(&self.drew);
         let entry = self
             .env
             .class_decls
@@ -642,7 +685,7 @@ impl<'e> DefinitionBuilder<'e> {
             if new_method.defs.iter().all(|d| d.defined_in == class_name) {
                 // `new` is still `Class#new`, untyped: derive a typed one
                 // from `initialize`.
-                let mut alias_methods: Vec<Rc<str>> = Vec::new();
+                let mut alias_methods: Vec<Arc<str>> = Vec::new();
                 for (name, method) in definition.methods.iter() {
                     let mut m = Some(method.clone());
                     while let Some(x) = m {
@@ -670,7 +713,7 @@ impl<'e> DefinitionBuilder<'e> {
                         .defs
                         .iter()
                         .map(|init| {
-                            Rc::new(TypeDef {
+                            Arc::new(TypeDef {
                                 ty: Arc::new(self.typed_new_type(&init.ty, &class_params, &instance_type)),
                                 member: init.member.clone(),
                                 defined_in: init.defined_in.clone(),
@@ -680,7 +723,7 @@ impl<'e> DefinitionBuilder<'e> {
                             })
                         })
                         .collect();
-                    let typed_new = Rc::new(Method {
+                    let typed_new = Arc::new(Method {
                         super_method: Some(new_method.clone()),
                         defs,
                         accessibility: Accessibility::Public,
@@ -690,12 +733,12 @@ impl<'e> DefinitionBuilder<'e> {
                     });
                     definition
                         .methods
-                        .insert(Rc::from("new"), typed_new.clone());
+                        .insert(Arc::from("new"), typed_new.clone());
                     for alias_name in alias_methods {
                         let m = definition.methods.get(&alias_name).unwrap().clone();
                         definition.methods.insert(
                             alias_name,
-                            Rc::new(Method {
+                            Arc::new(Method {
                                 alias_of: Some(typed_new.clone()),
                                 defs: typed_new.defs.clone(),
                                 ..(*m).clone()
@@ -705,11 +748,8 @@ impl<'e> DefinitionBuilder<'e> {
                 }
             }
         }
-        let d = Rc::new(definition);
-        self.singleton_cache
-            .borrow_mut()
-            .insert(type_name, d.clone());
-        Ok(d)
+        let d = Arc::new(definition);
+        Ok(self.singleton_cache.put_marked(type_name, d, built.drew()))
     }
 
     /// One overload of the typed `new`: `initialize`'s type with the class
@@ -799,7 +839,7 @@ impl<'e> DefinitionBuilder<'e> {
         definition: &mut Definition,
         module_name: &TypeName,
         module_methods: &BuiltMethods,
-        interfaces_methods: &[(Ancestor, Rc<BuiltMethods>, MemberRef)],
+        interfaces_methods: &[(Ancestor, Arc<BuiltMethods>, MemberRef)],
         subst: &Subst,
         self_type_methods: Option<&SelfTypeMethods>,
     ) -> Result<(), Box<RbsError>> {
@@ -878,7 +918,7 @@ impl<'e> DefinitionBuilder<'e> {
         defined_in: &TypeName,
         implemented_in: Option<&TypeName>,
     ) -> Result<(), Box<RbsError>> {
-        let key: Rc<str> = Rc::from(method.name.as_str());
+        let key: Arc<str> = Arc::from(method.name.as_str());
         let existing = methods
             .get(&key)
             .or_else(|| definition.methods.get(&key))
@@ -924,7 +964,7 @@ impl<'e> DefinitionBuilder<'e> {
                         .defs
                         .iter()
                         .map(|d| {
-                            Rc::new(TypeDef {
+                            Arc::new(TypeDef {
                                 defined_in: defined_in.clone(),
                                 implemented_in: implemented_in.cloned(),
                                 ..(**d).clone()
@@ -951,7 +991,7 @@ impl<'e> DefinitionBuilder<'e> {
                 let defs = overloads
                     .iter()
                     .map(|o| {
-                        Rc::new(TypeDef {
+                        Arc::new(TypeDef {
                             ty: sub_mt(&o.method_type),
                             member: member.clone(),
                             defined_in: defined_in.clone(),
@@ -1022,7 +1062,7 @@ impl<'e> DefinitionBuilder<'e> {
                     } else {
                         None
                     },
-                    defs: vec![Rc::new(TypeDef {
+                    defs: vec![Arc::new(TypeDef {
                         ty: Arc::new(method_type),
                         member: member.clone(),
                         defined_in: defined_in.clone(),
@@ -1058,7 +1098,7 @@ impl<'e> DefinitionBuilder<'e> {
                         .defs
                         .iter()
                         .map(|d| {
-                            Rc::new(TypeDef {
+                            Arc::new(TypeDef {
                                 implemented_in: implemented_in.cloned(),
                                 ..(**d).clone()
                             })
@@ -1073,10 +1113,10 @@ impl<'e> DefinitionBuilder<'e> {
         };
 
         for (member, overloads) in &method.overloads {
-            let mut front: Vec<Rc<TypeDef>> = overloads
+            let mut front: Vec<Arc<TypeDef>> = overloads
                 .iter()
                 .map(|o| {
-                    Rc::new(TypeDef {
+                    Arc::new(TypeDef {
                         ty: sub_mt(&o.method_type),
                         member: member.clone(),
                         defined_in: defined_in.clone(),
@@ -1091,9 +1131,9 @@ impl<'e> DefinitionBuilder<'e> {
             md.annotations.extend(member_annotations(member.member()));
         }
         for d in md.defs.iter_mut() {
-            Rc::make_mut(d).member_annotations = md.annotations.clone();
+            Arc::make_mut(d).member_annotations = md.annotations.clone();
         }
-        methods.insert(key, Rc::new(md));
+        methods.insert(key, Arc::new(md));
         Ok(())
     }
 
@@ -1203,7 +1243,7 @@ impl<'e> DefinitionBuilder<'e> {
         ty: Type,
         source: MemberRef,
     ) -> Result<(), Box<RbsError>> {
-        let v = Rc::new(Variable {
+        let v = Arc::new(Variable {
             parent_variable: variables.get(&name).cloned(),
             ty,
             declared_in: type_name.clone(),
@@ -1215,12 +1255,12 @@ impl<'e> DefinitionBuilder<'e> {
 
     /// `validate_variable`: one class may not declare a variable twice,
     /// attributes aside.
-    fn validate_variable(var: &Rc<Variable>) -> Result<(), Box<RbsError>> {
+    fn validate_variable(var: &Arc<Variable>) -> Result<(), Box<RbsError>> {
         if var.parent_variable.is_none() {
             return Ok(());
         }
         let mut vars: Vec<&Variable> = Vec::new();
-        let mut tmp: Option<&Rc<Variable>> = Some(var);
+        let mut tmp: Option<&Arc<Variable>> = Some(var);
         while let Some(v) = tmp {
             if !matches!(v.source.member(), Member::Attribute { .. }) {
                 vars.push(v);

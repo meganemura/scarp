@@ -81,7 +81,7 @@ pub struct MethodOverload {
     pub method_type: MethodType,
     /// Sorted by location and without duplicates, as Steep's constructor
     /// leaves them; the builder does both, since it knows the file names.
-    pub method_defs: Vec<Rc<TypeDef>>,
+    pub method_defs: Vec<std::sync::Arc<TypeDef>>,
 }
 
 impl MethodOverload {
@@ -94,8 +94,8 @@ impl MethodOverload {
 }
 
 /// Ruby's `Array#==` over `TypeDef#==`.
-pub fn same_defs(a: &[Rc<TypeDef>], b: &[Rc<TypeDef>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y) || x.same(y))
+pub fn same_defs(a: &[std::sync::Arc<TypeDef>], b: &[std::sync::Arc<TypeDef>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x.same(y))
 }
 
 impl PartialEq for MethodOverload {

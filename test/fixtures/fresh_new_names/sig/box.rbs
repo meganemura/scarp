@@ -1,0 +1,10 @@
+class Box[T]
+  def initialize: [T] (T) -> void
+                | () -> void
+end
+class Crate[T]
+  def initialize: [T, U] (T, U) -> void
+                | [T] () -> void
+end
+class Pallet[T] < Box[T]
+end

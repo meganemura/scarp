@@ -6,7 +6,7 @@
 //! business.
 
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::diagnostic::ruby::RubyDiagnostic;
 use crate::method_name::MethodName;
@@ -21,7 +21,7 @@ use crate::types::{MethodType, Ty};
 #[derive(Clone, Debug)]
 pub struct MethodDecl {
     pub method_name: MethodName,
-    pub method_def: Rc<TypeDef>,
+    pub method_def: Arc<TypeDef>,
 }
 
 impl MethodDecl {

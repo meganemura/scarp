@@ -52,7 +52,7 @@ pub struct Builder {
 /// The methods of a definition as a shape reads them, each converted to Steep's types and
 /// rewritten when it is first read.
 struct DefinitionMethods {
-    definition: Rc<Definition>,
+    definition: std::sync::Arc<Definition>,
     kernel_class: Option<Ty>,
     implicitly_returns_nil: bool,
 }
@@ -702,7 +702,7 @@ impl Builder {
     fn definition_shape(
         &self,
         ty: Ty,
-        definition: &Rc<Definition>,
+        definition: &std::sync::Arc<Definition>,
         kernel_class: Option<Ty>,
     ) -> Shape {
         let source = DefinitionMethods {
@@ -794,11 +794,11 @@ impl Builder {
         let types1: Vec<&MethodType> = overloads1.iter().map(|o| &o.method_type).collect();
         let types2: Vec<&MethodType> = overloads2.iter().map(|o| &o.method_type).collect();
         if types1 == types2 {
-            let defs1: Vec<Rc<TypeDef>> = overloads1
+            let defs1: Vec<std::sync::Arc<TypeDef>> = overloads1
                 .iter()
                 .flat_map(|o| o.method_defs.clone())
                 .collect();
-            let defs2: Vec<Rc<TypeDef>> = overloads2
+            let defs2: Vec<std::sync::Arc<TypeDef>> = overloads2
                 .iter()
                 .flat_map(|o| o.method_defs.clone())
                 .collect();
@@ -832,7 +832,7 @@ impl Builder {
         &self,
         h: &EnvHierarchy<'_>,
         method_type: MethodType,
-        defs: Vec<Rc<TypeDef>>,
+        defs: Vec<std::sync::Arc<TypeDef>>,
     ) -> MethodOverload {
         let key = |d: &TypeDef| {
             let loc = d.ty.loc;
@@ -843,10 +843,10 @@ impl Builder {
                 file.line_index().char_pos(loc.start)
             )
         };
-        let mut keyed: Vec<(String, Rc<TypeDef>)> =
+        let mut keyed: Vec<(String, std::sync::Arc<TypeDef>)> =
             defs.into_iter().map(|d| (key(&d), d)).collect();
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut method_defs: Vec<Rc<TypeDef>> = Vec::new();
+        let mut method_defs: Vec<std::sync::Arc<TypeDef>> = Vec::new();
         for (_, d) in keyed {
             if !method_defs.iter().any(|e| e.same(&d)) {
                 method_defs.push(d);

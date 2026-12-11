@@ -26,6 +26,7 @@ use crate::rbs::ast::{Decl, Member, Signature, TypeName};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::rbs::env::{Environment, FileId, SourceFile};
 use crate::rbs::errors::RbsError;
+use crate::rbs::store::DefinitionStore;
 use crate::rbs::loader::{
     CollectionLockfile, LibrarySources, LoadError, Loader, TargetLibraries, lockfile_path_of,
 };
@@ -225,6 +226,8 @@ pub enum TargetLoad {
 /// The resolved environment of a target in `LoadedStatus`, before any definition is built.
 pub struct LoadedEnv {
     env: Environment,
+    /// What the workers built of `env`, which each reads before building it again.
+    store: DefinitionStore,
     /// Every signature file the environment loaded after its libraries, with its text and
     /// lines.
     files: Vec<(String, String, LineIndex)>,
@@ -245,7 +248,8 @@ impl LoadedEnv {
     /// `f` with a type checking hierarchy of this environment of its own: its definitions,
     /// shapes, and caches belong to the caller, as each of Steep's workers builds its own.
     pub fn with_target<R>(&self, f: impl FnOnce(LoadedTarget<'_, '_>) -> R) -> R {
-        let hierarchy = EnvHierarchy::new(&self.env, self.implicitly_returns_nil);
+        let hierarchy =
+            EnvHierarchy::shared(&self.env, Some(&self.store), self.implicitly_returns_nil);
         let out = f(LoadedTarget {
             hierarchy: &hierarchy,
             files: &self.files,
@@ -404,8 +408,10 @@ pub fn load_target(
 
     // "Pre-loading one ancestors" of every class and interface.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
+    // The ancestors are kept for the workers, which read them all.
+    let store = DefinitionStore::default();
     {
-        let builder = DefinitionBuilder::new(&env);
+        let builder = DefinitionBuilder::shared(&env, Some(&store));
         let ab = builder.ancestor_builder();
         for name in env.class_decls.keys() {
             if let Err(e) = ab.one_instance_ancestors(name) {
@@ -419,9 +425,6 @@ pub fn load_target(
             if let Err(e) = ab.one_interface_ancestors(name) {
                 errors.push(e);
             }
-        }
-        if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
-            std::mem::forget(builder);
         }
     }
     if !errors.is_empty() {
@@ -447,6 +450,7 @@ pub fn load_target(
     let own_set: HashSet<String> = own.iter().cloned().collect();
     Ok(TargetLoad::Loaded(Box::new(LoadedEnv {
         env,
+        store,
         files,
         own,
         own_set,

@@ -84,7 +84,7 @@ fn decl_set(overload: &MethodOverload, name: &str) -> Vec<MethodDecl> {
     for d in method_decls(overload, name) {
         if !out
             .iter()
-            .any(|o| o.method_name == d.method_name && Rc::ptr_eq(&o.method_def, &d.method_def))
+            .any(|o| o.method_name == d.method_name && std::sync::Arc::ptr_eq(&o.method_def, &d.method_def))
         {
             out.push(d);
         }
@@ -543,7 +543,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     for d in decl_set(o, method_name) {
                         if !decls.iter().any(|x| {
                             x.method_name == d.method_name
-                                && Rc::ptr_eq(&x.method_def, &d.method_def)
+                                && std::sync::Arc::ptr_eq(&x.method_def, &d.method_def)
                         }) {
                             decls.push(d);
                         }
