@@ -183,6 +183,9 @@ enum Pending {
 /// and a program calls few of them.
 pub trait MethodSource {
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     fn name(&self, i: usize) -> &str;
     fn position(&self, name: &str) -> Option<usize>;
     fn is_private(&self, i: usize) -> bool;
