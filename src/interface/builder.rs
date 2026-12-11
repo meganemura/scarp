@@ -746,15 +746,15 @@ impl Builder {
         }
         let mut shape = Shape::new(shape_type.clone(), true);
         let members: Rc<Vec<Methods>> = Rc::new(shapes.iter().map(|s| s.methods.clone()).collect());
+        let mut entries = Vec::with_capacity(common.len());
         for method_name in common {
             let mut private_method = false;
             for s in &shapes {
                 private_method = private_method || s.methods.private_method(&method_name)?;
             }
-            shape
-                .methods
-                .insert_lazy(&method_name, private_method, members.clone());
+            entries.push((method_name, private_method));
         }
+        shape.methods = Methods::union(entries, members);
         Some(shape)
     }
 
