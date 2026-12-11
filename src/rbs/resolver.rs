@@ -32,8 +32,9 @@ impl NsResult {
 }
 
 pub struct TypeNameResolver {
-    all_names: HashSet<TypeName>,
-    aliases: HashMap<TypeName, (TypeName, Context)>,
+    /// Shared by the resolvers of one environment (`with_own_cache`), which list the same names.
+    all_names: std::rc::Rc<HashSet<TypeName>>,
+    aliases: std::rc::Rc<HashMap<TypeName, (TypeName, Context)>>,
     cache: RefCell<HashMap<(Context, TypeName), Option<TypeName>>>,
 }
 
@@ -54,8 +55,21 @@ impl TypeNameResolver {
             aliases.insert(name.clone(), (old, entry.context.clone()));
         }
         TypeNameResolver {
-            all_names,
-            aliases,
+            all_names: std::rc::Rc::new(all_names),
+            aliases: std::rc::Rc::new(aliases),
+            cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// A resolver of the same environment with nothing cached, as `TypeNameResolver.new(env)`
+    /// builds, without listing the names again. Its cache is its own: `resolve` and
+    /// `resolve_namespace` share one, and what one stores can change what the other answers
+    /// for a cyclic alias, so a cache shared between validators could answer what a new
+    /// validator would not.
+    pub fn with_own_cache(&self) -> TypeNameResolver {
+        TypeNameResolver {
+            all_names: self.all_names.clone(),
+            aliases: self.aliases.clone(),
             cache: RefCell::new(HashMap::new()),
         }
     }
@@ -330,10 +344,20 @@ impl<'b> ConstantResolver<'b> {
         name: &str,
         context: &Context,
     ) -> Result<Option<Constant>, Box<RbsError>> {
-        let cs = self
-            .constants(context)?
-            .ok_or_else(|| RbsError::Runtime("Broken context is given".into()))?;
-        Ok(cs.get(name).cloned())
+        // Reads the one constant in place: copying the context's whole table for each name
+        // cost more than resolving it.
+        if !self.context_constants_cache.borrow().contains_key(context) {
+            self.load_context_constants(context)?;
+        }
+        match self
+            .context_constants_cache
+            .borrow()
+            .get(context)
+            .and_then(Option::as_ref)
+        {
+            Some(cs) => Ok(cs.get(name).cloned()),
+            None => Err(RbsError::Runtime("Broken context is given".into()).into()),
+        }
     }
 
     /// `constants`: every constant visible in `context`, or `None` when the
@@ -355,7 +379,17 @@ impl<'b> ConstantResolver<'b> {
         module_name: &TypeName,
         name: &str,
     ) -> Result<Option<Constant>, Box<RbsError>> {
-        Ok(self.children(module_name)?.get(name).cloned())
+        let module_name = self.env().normalize_module_name(module_name);
+        if !self
+            .child_constants_cache
+            .borrow()
+            .contains_key(&module_name)
+        {
+            self.load_child_constants(&module_name)?;
+        }
+        Ok(self.child_constants_cache.borrow()[&module_name]
+            .get(name)
+            .cloned())
     }
 
     pub fn children(&self, module_name: &TypeName) -> Result<ConstantTable, Box<RbsError>> {

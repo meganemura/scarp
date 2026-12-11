@@ -31,7 +31,7 @@ impl<'b, 'e> Validator<'b, 'e> {
     pub fn new(builder: &'b DefinitionBuilder<'e>) -> Validator<'b, 'e> {
         Validator {
             builder,
-            resolver: TypeNameResolver::build(builder.env),
+            resolver: builder.type_name_resolver(),
             dependency: OnceCell::new(),
             regularity: OnceCell::new(),
         }

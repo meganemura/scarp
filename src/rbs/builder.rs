@@ -118,6 +118,9 @@ pub struct DefinitionBuilder<'e> {
     interface_cache: RefCell<HashMap<TypeName, Rc<Definition>>>,
     /// `Types::Variable.fresh`'s counter.
     fresh: Cell<usize>,
+    /// The names `TypeNameResolver` lists from `env`, which every `RBS::Validator` lists anew;
+    /// Steep builds a validator for each type comment.
+    type_name_resolver: std::cell::OnceCell<Rc<super::resolver::TypeNameResolver>>,
 }
 
 impl<'e> DefinitionBuilder<'e> {
@@ -131,7 +134,16 @@ impl<'e> DefinitionBuilder<'e> {
             singleton0_cache: RefCell::default(),
             interface_cache: RefCell::default(),
             fresh: Cell::new(0),
+            type_name_resolver: std::cell::OnceCell::new(),
         }
+    }
+
+    /// `TypeNameResolver.new(env)`: the names are listed once, since `env` does not change
+    /// while the builder borrows it, and each resolver gets a cache of its own.
+    pub fn type_name_resolver(&self) -> super::resolver::TypeNameResolver {
+        self.type_name_resolver
+            .get_or_init(|| Rc::new(super::resolver::TypeNameResolver::build(self.env)))
+            .with_own_cache()
     }
 
     pub fn ancestor_builder(&self) -> &AncestorBuilder<'e> {
