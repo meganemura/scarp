@@ -109,17 +109,17 @@ pub fn normalize_args(params: &[RbsTypeParam], args: &[RbsType]) -> Vec<RbsType>
 fn lit(l: &Literal) -> Lit {
     match l {
         Literal::Integer(s) => Lit::integer(s),
-        Literal::String(s) => Lit::String(s.clone()),
-        Literal::Symbol(s) => Lit::Symbol(s.clone()),
+        Literal::String(s) => Lit::String(s.as_str().into()),
+        Literal::Symbol(s) => Lit::Symbol(s.as_str().into()),
         Literal::Bool(b) => Lit::Bool(*b),
     }
 }
 
 fn lit_1(l: &Lit) -> Literal {
     match l {
-        Lit::Integer(s) => Literal::Integer(s.clone()),
-        Lit::String(s) => Literal::String(s.clone()),
-        Lit::Symbol(s) => Literal::Symbol(s.clone()),
+        Lit::Integer(s) => Literal::Integer(s.to_string()),
+        Lit::String(s) => Literal::String(s.to_string()),
+        Lit::Symbol(s) => Literal::Symbol(s.to_string()),
         Lit::Bool(b) => Literal::Bool(*b),
     }
 }
@@ -195,10 +195,10 @@ impl<'h> Factory<'h> {
                         None => elements.push((key, v)),
                     }
                 }
-                Ty::Record(Record {
+                Ty::Record(Box::new(Record {
                     elements,
                     required_keys,
-                })
+                }))
             }
             TypeKind::Proc {
                 func,
@@ -271,7 +271,7 @@ impl<'h> Factory<'h> {
         MethodType {
             type_params: m.type_params.iter().map(|p| self.type_param(p)).collect(),
             ty: self.function(&m.func, Some(m.loc)),
-            block: m.block.as_ref().map(|b| self.block(b)),
+            block: m.block.as_ref().map(|b| Box::new(self.block(b))),
         }
     }
 
@@ -322,7 +322,7 @@ impl<'h> Factory<'h> {
                     .collect(),
             ),
             Ty::Proc(p) => TypeKind::Proc {
-                func: self.function_1(&p.ty),
+                func: Box::new(self.function_1(&p.ty)),
                 block: p.block.as_ref().map(|b| {
                     Box::new(RbsBlock {
                         func: self.function_1(&b.ty),
@@ -353,7 +353,7 @@ impl<'h> Factory<'h> {
                 params: Box::new(RbsParams {
                     required: ps.required().into_iter().map(param).collect(),
                     optional: ps.optional().into_iter().map(param).collect(),
-                    rest: ps.rest().map(param),
+                    rest: ps.rest().map(param).map(Box::new),
                     trailing: vec![],
                     required_keywords: ps
                         .keywords
@@ -367,7 +367,7 @@ impl<'h> Factory<'h> {
                         .iter()
                         .map(|(k, t)| (k.clone(), param(t)))
                         .collect(),
-                    rest_keywords: ps.keywords.rest.as_ref().map(param),
+                    rest_keywords: ps.keywords.rest.as_ref().map(param).map(Box::new),
                     forwarding: false,
                 }),
                 ret,
@@ -411,12 +411,12 @@ impl<'h> Factory<'h> {
                 .map(|p| self.type_param_1(p))
                 .collect::<Option<_>>()?,
             func: self.function_1(&m.ty),
-            block: m.block.as_ref().map(|b| ast::Block {
+            block: m.block.as_ref().map(|b| Box::new(ast::Block {
                 func: self.function_1(&b.ty),
                 required: !b.optional,
                 self_type: b.self_type.as_ref().map(|t| self.type_1(t)),
                 loc: Loc::default(),
-            }),
+            })),
             loc: Loc::default(),
         })
     }
@@ -506,7 +506,7 @@ impl<'h> Factory<'h> {
             Ty::Union(ts) => {
                 let mut truthy = Vec::new();
                 let mut falsy = Vec::new();
-                for t in ts {
+                for t in ts.iter() {
                     let (a, b) = self.partition_union(t);
                     truthy.extend(a);
                     falsy.extend(b);

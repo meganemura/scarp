@@ -339,13 +339,13 @@ pub fn func_eq(a: &Function, b: &Function) -> bool {
         ) => {
             params_eq(&p1.required, &p2.required)
                 && params_eq(&p1.optional, &p2.optional)
-                && opt_eq(p1.rest.as_ref(), p2.rest.as_ref(), param_eq)
+                && opt_eq(p1.rest.as_deref(), p2.rest.as_deref(), param_eq)
                 && params_eq(&p1.trailing, &p2.trailing)
                 && keywords_eq(&p1.required_keywords, &p2.required_keywords)
                 && keywords_eq(&p1.optional_keywords, &p2.optional_keywords)
                 && opt_eq(
-                    p1.rest_keywords.as_ref(),
-                    p2.rest_keywords.as_ref(),
+                    p1.rest_keywords.as_deref(),
+                    p2.rest_keywords.as_deref(),
                     param_eq,
                 )
                 && p1.forwarding == p2.forwarding
@@ -377,7 +377,7 @@ pub fn type_params_eq(a: &[TypeParam], b: &[TypeParam]) -> bool {
 pub fn method_type_eq(a: &MethodType, b: &MethodType) -> bool {
     type_params_eq(&a.type_params, &b.type_params)
         && func_eq(&a.func, &b.func)
-        && opt_eq(a.block.as_ref(), b.block.as_ref(), block_eq)
+        && opt_eq(a.block.as_deref(), b.block.as_deref(), block_eq)
 }
 
 // ---- to_s -----------------------------------------------------------------
@@ -725,11 +725,11 @@ pub fn func_each_param(f: &Function) -> Vec<&Param> {
             let mut v: Vec<&Param> = Vec::new();
             v.extend(p.required.iter());
             v.extend(p.optional.iter());
-            v.extend(p.rest.iter());
+            v.extend(p.rest.as_deref());
             v.extend(p.trailing.iter());
             v.extend(p.required_keywords.iter().map(|(_, p)| p));
             v.extend(p.optional_keywords.iter().map(|(_, p)| p));
-            v.extend(p.rest_keywords.iter());
+            v.extend(p.rest_keywords.as_deref());
             v
         }
     }
@@ -829,7 +829,7 @@ pub fn func_map_type(f: &Function, g: &mut dyn FnMut(&Type) -> Type) -> Function
             };
             let required = params.required.iter().map(&mut mp).collect();
             let optional = params.optional.iter().map(&mut mp).collect();
-            let rest = params.rest.as_ref().map(&mut mp);
+            let rest = params.rest.as_deref().map(&mut mp).map(Box::new);
             let trailing = params.trailing.iter().map(&mut mp).collect();
             let required_keywords = params
                 .required_keywords
@@ -841,7 +841,7 @@ pub fn func_map_type(f: &Function, g: &mut dyn FnMut(&Type) -> Type) -> Function
                 .iter()
                 .map(|(k, p)| (k.clone(), mp(p)))
                 .collect();
-            let rest_keywords = params.rest_keywords.as_ref().map(&mut mp);
+            let rest_keywords = params.rest_keywords.as_deref().map(&mut mp).map(Box::new);
             Function::Typed {
                 params: Box::new(Params {
                     required,
@@ -912,7 +912,7 @@ pub fn map_type(t: &Type, g: &mut dyn FnMut(&Type) -> Type) -> Type {
             block,
             self_type,
         } => Proc {
-            func: func_map_type(func, g),
+            func: Box::new(func_map_type(func, g)),
             block: block.as_ref().map(|b| Box::new(block_map_type(b, g))),
             self_type: self_type.as_ref().map(|s| Box::new(g(s))),
         },
@@ -951,7 +951,7 @@ pub fn method_type_map_type(m: &MethodType, g: &mut dyn FnMut(&Type) -> Type) ->
     MethodType {
         type_params: m.type_params.clone(),
         func: func_map_type(&m.func, g),
-        block: m.block.as_ref().map(|b| block_map_type(b, g)),
+        block: m.block.as_ref().map(|b| Box::new(block_map_type(b, g))),
         loc: m.loc,
     }
 }
@@ -1027,12 +1027,12 @@ pub fn method_type_sub(m: &MethodType, s: &Subst) -> MethodType {
             .map(|p| type_param_map_type(p, &mut |b| map_type(b, &mut |t| sub(t, &s))))
             .collect(),
         func: func_sub(&m.func, &s),
-        block: m.block.as_ref().map(|b| Block {
+        block: m.block.as_ref().map(|b| Box::new(Block {
             func: func_sub(&b.func, &s),
             required: b.required,
             self_type: b.self_type.as_ref().map(|t| sub(t, &s)),
             loc: Loc::default(),
-        }),
+        })),
         loc: m.loc,
     }
 }

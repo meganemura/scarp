@@ -1,0 +1,4 @@
+class Shelf
+  def foo: () -> void
+  def baz: () -> void
+end

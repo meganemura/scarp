@@ -4,9 +4,8 @@
 //! `interface_ancestors`), with the errors the gem raises on the way. It
 //! reads an `Environment` and caches what it builds; it knows no methods.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::Rc;
+use std::cell::Cell;
+use std::sync::Arc;
 
 use super::ast::{Decl, Member, MixinKind as AstMixinKind, Type, TypeKind, TypeName, TypeParam};
 use super::definition::{
@@ -14,6 +13,7 @@ use super::definition::{
 };
 use super::env::{ClassEntry, Environment, decl_loc, decl_members, decl_super};
 use super::errors::{Location, MixinKind, RbsError};
+use super::store::{AncestorShelves, Cache};
 use super::subst::Subst;
 use super::types;
 
@@ -195,12 +195,12 @@ fn check_recursive(
 
 pub struct AncestorBuilder<'e> {
     pub env: &'e Environment,
-    one_instance_cache: RefCell<HashMap<TypeName, Rc<OneAncestors>>>,
-    instance_cache: RefCell<HashMap<TypeName, Rc<InstanceAncestors>>>,
-    one_singleton_cache: RefCell<HashMap<TypeName, Rc<OneAncestors>>>,
-    singleton_cache: RefCell<HashMap<TypeName, Rc<SingletonAncestors>>>,
-    one_interface_cache: RefCell<HashMap<TypeName, Rc<OneAncestors>>>,
-    interface_cache: RefCell<HashMap<TypeName, Rc<InstanceAncestors>>>,
+    one_instance_cache: Cache<'e, OneAncestors>,
+    instance_cache: Cache<'e, InstanceAncestors>,
+    one_singleton_cache: Cache<'e, OneAncestors>,
+    singleton_cache: Cache<'e, SingletonAncestors>,
+    one_interface_cache: Cache<'e, OneAncestors>,
+    interface_cache: Cache<'e, InstanceAncestors>,
     depth: Cell<usize>,
 }
 
@@ -215,14 +215,22 @@ struct MixinTargets<'a> {
 
 impl<'e> AncestorBuilder<'e> {
     pub fn new(env: &'e Environment) -> AncestorBuilder<'e> {
+        AncestorBuilder::shared(env, None)
+    }
+
+    /// A builder that reads and adds to `shelves`, which hold what is built of `env`.
+    pub fn shared(
+        env: &'e Environment,
+        shelves: Option<&'e AncestorShelves>,
+    ) -> AncestorBuilder<'e> {
         AncestorBuilder {
             env,
-            one_instance_cache: RefCell::default(),
-            instance_cache: RefCell::default(),
-            one_singleton_cache: RefCell::default(),
-            singleton_cache: RefCell::default(),
-            one_interface_cache: RefCell::default(),
-            interface_cache: RefCell::default(),
+            one_instance_cache: Cache::new(shelves.map(|s| &s.one_instance)),
+            instance_cache: Cache::new(shelves.map(|s| &s.instance)),
+            one_singleton_cache: Cache::new(shelves.map(|s| &s.one_singleton)),
+            singleton_cache: Cache::new(shelves.map(|s| &s.singleton)),
+            one_interface_cache: Cache::new(shelves.map(|s| &s.one_interface)),
+            interface_cache: Cache::new(shelves.map(|s| &s.interface)),
             depth: Cell::new(0),
         }
     }
@@ -307,10 +315,10 @@ impl<'e> AncestorBuilder<'e> {
     pub fn one_instance_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<OneAncestors>, Box<RbsError>> {
+    ) -> Result<Arc<OneAncestors>, Box<RbsError>> {
         let type_name = self.env.normalize_module_name(type_name);
-        if let Some(a) = self.one_instance_cache.borrow().get(&type_name) {
-            return Ok(a.clone());
+        if let Some(a) = self.one_instance_cache.get(&type_name) {
+            return Ok(a);
         }
         let entry = self.entry(&type_name, "one_instance_ancestors")?;
         let params: Vec<String> = entry
@@ -417,20 +425,17 @@ impl<'e> AncestorBuilder<'e> {
         a.included_modules = Some(im);
         a.included_interfaces = Some(ii);
         a.prepended_modules = Some(pm);
-        let a = Rc::new(a);
-        self.one_instance_cache
-            .borrow_mut()
-            .insert(type_name, a.clone());
-        Ok(a)
+        let a = Arc::new(a);
+        Ok(self.one_instance_cache.put(type_name, a))
     }
 
     pub fn one_singleton_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<OneAncestors>, Box<RbsError>> {
+    ) -> Result<Arc<OneAncestors>, Box<RbsError>> {
         let type_name = self.env.normalize_module_name(type_name);
-        if let Some(a) = self.one_singleton_cache.borrow().get(&type_name) {
-            return Ok(a.clone());
+        if let Some(a) = self.one_singleton_cache.get(&type_name) {
+            return Ok(a);
         }
         let entry = self.entry(&type_name, "one_singleton_ancestors")?;
         let mut a = OneAncestors::empty(&type_name);
@@ -467,19 +472,16 @@ impl<'e> AncestorBuilder<'e> {
         )?;
         a.extended_modules = Some(em);
         a.extended_interfaces = Some(ei);
-        let a = Rc::new(a);
-        self.one_singleton_cache
-            .borrow_mut()
-            .insert(type_name, a.clone());
-        Ok(a)
+        let a = Arc::new(a);
+        Ok(self.one_singleton_cache.put(type_name, a))
     }
 
     pub fn one_interface_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<OneAncestors>, Box<RbsError>> {
-        if let Some(a) = self.one_interface_cache.borrow().get(type_name) {
-            return Ok(a.clone());
+    ) -> Result<Arc<OneAncestors>, Box<RbsError>> {
+        if let Some(a) = self.one_interface_cache.get(type_name) {
+            return Ok(a);
         }
         let entry = self.env.interface_decls.get(type_name).ok_or_else(|| {
             runtime(format!(
@@ -507,11 +509,8 @@ impl<'e> AncestorBuilder<'e> {
             },
         )?;
         a.included_interfaces = Some(ii);
-        let a = Rc::new(a);
-        self.one_interface_cache
-            .borrow_mut()
-            .insert(type_name.clone(), a.clone());
-        Ok(a)
+        let a = Arc::new(a);
+        Ok(self.one_interface_cache.put(type_name.clone(), a))
     }
 
     fn mixin_ancestors(
@@ -564,7 +563,7 @@ impl<'e> AncestorBuilder<'e> {
 
     fn mixin_ancestors0(
         &self,
-        decl: &Rc<Decl>,
+        decl: &Arc<Decl>,
         type_name: &TypeName,
         align: Option<&Subst>,
         targets: MixinTargets,
@@ -690,7 +689,7 @@ impl<'e> AncestorBuilder<'e> {
     pub fn instance_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<InstanceAncestors>, Box<RbsError>> {
+    ) -> Result<Arc<InstanceAncestors>, Box<RbsError>> {
         self.instance_ancestors_in(type_name, &mut Vec::new())
     }
 
@@ -698,9 +697,9 @@ impl<'e> AncestorBuilder<'e> {
         &self,
         type_name: &TypeName,
         building: &mut Vec<Ancestor>,
-    ) -> Result<Rc<InstanceAncestors>, Box<RbsError>> {
-        if let Some(a) = self.instance_cache.borrow().get(type_name) {
-            return Ok(a.clone());
+    ) -> Result<Arc<InstanceAncestors>, Box<RbsError>> {
+        if let Some(a) = self.instance_cache.get(type_name) {
+            return Ok(a);
         }
         let _guard = self.enter()?;
         let entry = self.entry(type_name, "instance_ancestors")?;
@@ -747,15 +746,12 @@ impl<'e> AncestorBuilder<'e> {
             self.unshift_mixin(&mut ancestors, m, building)?;
         }
         building.pop();
-        let a = Rc::new(InstanceAncestors {
+        let a = Arc::new(InstanceAncestors {
             type_name: type_name.clone(),
             params,
             ancestors,
         });
-        self.instance_cache
-            .borrow_mut()
-            .insert(type_name.clone(), a.clone());
-        Ok(a)
+        Ok(self.instance_cache.put(type_name.clone(), a))
     }
 
     fn unshift_mixin(
@@ -782,7 +778,7 @@ impl<'e> AncestorBuilder<'e> {
     pub fn singleton_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<SingletonAncestors>, Box<RbsError>> {
+    ) -> Result<Arc<SingletonAncestors>, Box<RbsError>> {
         self.singleton_ancestors_in(type_name, &mut Vec::new())
     }
 
@@ -790,9 +786,9 @@ impl<'e> AncestorBuilder<'e> {
         &self,
         type_name: &TypeName,
         building: &mut Vec<Ancestor>,
-    ) -> Result<Rc<SingletonAncestors>, Box<RbsError>> {
-        if let Some(a) = self.singleton_cache.borrow().get(type_name) {
-            return Ok(a.clone());
+    ) -> Result<Arc<SingletonAncestors>, Box<RbsError>> {
+        if let Some(a) = self.singleton_cache.get(type_name) {
+            return Ok(a);
         }
         let _guard = self.enter()?;
         let entry = self.entry(type_name, "singleton_ancestors")?;
@@ -833,20 +829,17 @@ impl<'e> AncestorBuilder<'e> {
         }
         ancestors.insert(0, self_ancestor);
         building.pop();
-        let a = Rc::new(SingletonAncestors {
+        let a = Arc::new(SingletonAncestors {
             type_name: type_name.clone(),
             ancestors,
         });
-        self.singleton_cache
-            .borrow_mut()
-            .insert(type_name.clone(), a.clone());
-        Ok(a)
+        Ok(self.singleton_cache.put(type_name.clone(), a))
     }
 
     pub fn interface_ancestors(
         &self,
         type_name: &TypeName,
-    ) -> Result<Rc<InstanceAncestors>, Box<RbsError>> {
+    ) -> Result<Arc<InstanceAncestors>, Box<RbsError>> {
         self.interface_ancestors_in(type_name, &mut Vec::new())
     }
 
@@ -854,9 +847,9 @@ impl<'e> AncestorBuilder<'e> {
         &self,
         type_name: &TypeName,
         building: &mut Vec<Ancestor>,
-    ) -> Result<Rc<InstanceAncestors>, Box<RbsError>> {
-        if let Some(a) = self.interface_cache.borrow().get(type_name) {
-            return Ok(a.clone());
+    ) -> Result<Arc<InstanceAncestors>, Box<RbsError>> {
+        if let Some(a) = self.interface_cache.get(type_name) {
+            return Ok(a);
         }
         let _guard = self.enter()?;
         let entry =
@@ -894,15 +887,12 @@ impl<'e> AncestorBuilder<'e> {
         }
         ancestors.insert(0, self_ancestor);
         building.pop();
-        let a = Rc::new(InstanceAncestors {
+        let a = Arc::new(InstanceAncestors {
             type_name: type_name.clone(),
             params,
             ancestors,
         });
-        self.interface_cache
-            .borrow_mut()
-            .insert(type_name.clone(), a.clone());
-        Ok(a)
+        Ok(self.interface_cache.put(type_name.clone(), a))
     }
 }
 

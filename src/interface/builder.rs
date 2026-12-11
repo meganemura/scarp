@@ -52,7 +52,7 @@ pub struct Builder {
 /// The methods of a definition as a shape reads them, each converted to Steep's types and
 /// rewritten when it is first read.
 struct DefinitionMethods {
-    definition: Rc<Definition>,
+    definition: std::sync::Arc<Definition>,
     kernel_class: Option<Ty>,
     implicitly_returns_nil: bool,
 }
@@ -149,7 +149,7 @@ fn fetch_overloads(key: Ty, value: Ty, block_param: Ty) -> Vec<MethodType> {
         },
         MethodType {
             type_params: vec![param_t()],
-            block: Some(Block {
+            block: Some(Box::new(Block {
                 ty: Function::new(
                     Some(Params::build(
                         vec![block_param],
@@ -163,7 +163,7 @@ fn fetch_overloads(key: Ty, value: Ty, block_param: Ty) -> Vec<MethodType> {
                 ),
                 optional: false,
                 self_type: None,
-            }),
+            })),
             ..simple(vec![key], Ty::union(vec![value, t]))
         },
     ]
@@ -288,7 +288,7 @@ impl Builder {
                 // `group_by`: literals by their class, in the order each
                 // group first appears; every other type in the `nil` group.
                 let mut groups: Vec<(Option<Ty>, Vec<Ty>)> = Vec::new();
-                for t in types {
+                for t in types.iter() {
                     let key = match t {
                         Ty::Literal(l) => Some(Ty::literal_back_type(l)),
                         _ => None,
@@ -369,7 +369,7 @@ impl Builder {
                 Some(proc_shape(h, ty, p, &shape))
             }
             Ty::Tuple(types) => {
-                let array = builtin::ARRAY.instance_type(vec![Ty::union(types.clone())]);
+                let array = builtin::ARRAY.instance_type(vec![Ty::union(types.to_vec())]);
                 let s = self.class_subst(h, &array);
                 let s = s
                     .update(
@@ -540,7 +540,7 @@ impl Builder {
         }
         Some(Substitution::build(
             &vars,
-            Some(args.clone()),
+            Some(args.to_vec()),
             None,
             None,
             None,
@@ -643,7 +643,7 @@ impl Builder {
                 self.shape_error_at(h, &bound, &new_config, depth + 1)
             }
             Ty::Union(types) | Ty::Intersection(types) => {
-                for t in types {
+                for t in types.iter() {
                     if let Some(e) = self.shape_error_at(h, t, config, depth + 1) {
                         return Some(e);
                     }
@@ -702,7 +702,7 @@ impl Builder {
     fn definition_shape(
         &self,
         ty: Ty,
-        definition: &Rc<Definition>,
+        definition: &std::sync::Arc<Definition>,
         kernel_class: Option<Ty>,
     ) -> Shape {
         let source = DefinitionMethods {
@@ -746,15 +746,15 @@ impl Builder {
         }
         let mut shape = Shape::new(shape_type.clone(), true);
         let members: Rc<Vec<Methods>> = Rc::new(shapes.iter().map(|s| s.methods.clone()).collect());
+        let mut entries = Vec::with_capacity(common.len());
         for method_name in common {
             let mut private_method = false;
             for s in &shapes {
                 private_method = private_method || s.methods.private_method(&method_name)?;
             }
-            shape
-                .methods
-                .insert_lazy(&method_name, private_method, members.clone());
+            entries.push((method_name, private_method));
         }
+        shape.methods = Methods::union(entries, members);
         Some(shape)
     }
 
@@ -794,11 +794,11 @@ impl Builder {
         let types1: Vec<&MethodType> = overloads1.iter().map(|o| &o.method_type).collect();
         let types2: Vec<&MethodType> = overloads2.iter().map(|o| &o.method_type).collect();
         if types1 == types2 {
-            let defs1: Vec<Rc<TypeDef>> = overloads1
+            let defs1: Vec<std::sync::Arc<TypeDef>> = overloads1
                 .iter()
                 .flat_map(|o| o.method_defs.clone())
                 .collect();
-            let defs2: Vec<Rc<TypeDef>> = overloads2
+            let defs2: Vec<std::sync::Arc<TypeDef>> = overloads2
                 .iter()
                 .flat_map(|o| o.method_defs.clone())
                 .collect();
@@ -832,7 +832,7 @@ impl Builder {
         &self,
         h: &EnvHierarchy<'_>,
         method_type: MethodType,
-        defs: Vec<Rc<TypeDef>>,
+        defs: Vec<std::sync::Arc<TypeDef>>,
     ) -> MethodOverload {
         let key = |d: &TypeDef| {
             let loc = d.ty.loc;
@@ -843,10 +843,10 @@ impl Builder {
                 file.line_index().char_pos(loc.start)
             )
         };
-        let mut keyed: Vec<(String, Rc<TypeDef>)> =
+        let mut keyed: Vec<(String, std::sync::Arc<TypeDef>)> =
             defs.into_iter().map(|d| (key(&d), d)).collect();
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut method_defs: Vec<Rc<TypeDef>> = Vec::new();
+        let mut method_defs: Vec<std::sync::Arc<TypeDef>> = Vec::new();
         for (_, d) in keyed {
             if !method_defs.iter().any(|e| e.same(&d)) {
                 method_defs.push(d);
@@ -893,7 +893,7 @@ fn intersection_shape(h: &dyn Hierarchy, ty: &Ty, shapes: Vec<Shape>) -> Shape {
 fn tuple_shape(h: &dyn Hierarchy, tuple: &Ty, types: &[Ty], array_shape: &Shape) -> Option<Shape> {
     let mut shape = Shape::new(tuple.clone(), true);
     shape.methods.merge(&array_shape.methods, None, h);
-    let index = |i: usize| Ty::Literal(Lit::Integer(i.to_string()));
+    let index = |i: usize| Ty::Literal(Lit::Integer(i.to_string().into()));
 
     let aref = array_shape.methods.get("[]", h)?;
     let mut os = overloads_of(
@@ -1016,7 +1016,7 @@ fn proc_shape(h: &dyn Hierarchy, ty: &Ty, p: &crate::types::Proc, proc_shape: &S
     let overload = MethodType {
         type_params: vec![],
         ty: p.ty.clone(),
-        block: p.block.clone(),
+        block: p.block.clone().map(Box::new),
     };
     shape
         .methods

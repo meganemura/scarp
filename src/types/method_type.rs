@@ -16,7 +16,9 @@ use super::type_param::TypeParam;
 pub struct MethodType {
     pub type_params: Vec<TypeParam>,
     pub ty: Function,
-    pub block: Option<Block>,
+    /// Boxed: most methods take no block, and a method type is kept for every overload a
+    /// shape reads.
+    pub block: Option<Box<Block>>,
 }
 
 impl MethodType {
@@ -59,7 +61,7 @@ impl MethodType {
         MethodType {
             type_params: self.type_params.clone(),
             ty: self.ty.subst(&s_),
-            block: self.block.as_ref().map(|b| b.subst(&s_)),
+            block: self.block.as_ref().map(|b| Box::new(b.subst(&s_))),
         }
     }
 
@@ -68,7 +70,7 @@ impl MethodType {
         MethodType {
             type_params: vec![],
             ty: self.ty.subst(s),
-            block: self.block.as_ref().map(|b| b.subst(s)),
+            block: self.block.as_ref().map(|b| Box::new(b.subst(s))),
         }
     }
 
@@ -83,7 +85,7 @@ impl MethodType {
         MethodType {
             type_params: self.type_params.clone(),
             ty: self.ty.map_type(f),
-            block: self.block.as_ref().map(|b| b.map_type(f)),
+            block: self.block.as_ref().map(|b| Box::new(b.map_type(f))),
         }
     }
 
@@ -112,7 +114,7 @@ impl MethodType {
                     other.ty.return_type.subst(&s2),
                 ]),
             ),
-            block,
+            block: block.map(Box::new),
         }
     }
 
@@ -167,8 +169,8 @@ impl MethodType {
                     self_type,
                 })
             }
-            (Some(b), _) if b.optional => Some(b.clone()),
-            (_, Some(ob)) if ob.optional => Some(ob.clone()),
+            (Some(b), _) if b.optional => Some(Block::clone(b)),
+            (_, Some(ob)) if ob.optional => Some(Block::clone(ob)),
             (None, None) => None,
             _ => return None,
         };
@@ -181,7 +183,7 @@ impl MethodType {
                     other.ty.return_type.clone(),
                 ]),
             ),
-            block,
+            block: block.map(Box::new),
         })
     }
 
@@ -215,7 +217,7 @@ impl MethodType {
                     self_type,
                 })
             }
-            (b, ob) => b.clone().or_else(|| ob.clone()),
+            (b, ob) => b.as_deref().or(ob.as_deref()).cloned(),
         };
         Some(MethodType {
             type_params: vec![],
@@ -226,7 +228,7 @@ impl MethodType {
                     other.ty.return_type.clone(),
                 ]),
             ),
-            block,
+            block: block.map(Box::new),
         })
     }
 

@@ -20,11 +20,13 @@ use crate::rbs::ast::TypeName;
 
 /// The Ruby value of a literal type. An integer keeps its decimal digits,
 /// so a literal wider than 64 bits prints as Ruby prints it.
+///
+/// The text is shared, as a type's lists are, which also keeps every `Ty` at 32 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lit {
-    Integer(String),
-    String(String),
-    Symbol(String),
+    Integer(std::rc::Rc<str>),
+    String(std::rc::Rc<str>),
+    Symbol(std::rc::Rc<str>),
     Bool(bool),
 }
 
@@ -38,18 +40,18 @@ impl Lit {
         };
         let digits = digits.trim_start_matches('0');
         if digits.is_empty() {
-            Lit::Integer("0".to_string())
+            Lit::Integer("0".to_string().into())
         } else if neg {
-            Lit::Integer(format!("-{digits}"))
+            Lit::Integer(format!("-{digits}").into())
         } else {
-            Lit::Integer(digits.to_string())
+            Lit::Integer(digits.to_string().into())
         }
     }
 
     /// `value.inspect`.
     pub fn inspect(&self) -> String {
         match self {
-            Lit::Integer(s) => s.clone(),
+            Lit::Integer(s) => s.to_string(),
             Lit::String(s) => inspect::string(s),
             Lit::Symbol(s) => inspect::symbol(s),
             Lit::Bool(b) => b.to_string(),
@@ -59,7 +61,7 @@ impl Lit {
     /// `value.to_s`, which `Record#to_s` sorts keys by.
     pub fn to_s(&self) -> String {
         match self {
-            Lit::Integer(s) | Lit::String(s) | Lit::Symbol(s) => s.clone(),
+            Lit::Integer(s) | Lit::String(s) | Lit::Symbol(s) => s.to_string(),
             Lit::Bool(b) => b.to_string(),
         }
     }
@@ -130,6 +132,11 @@ pub struct Proc {
     pub self_type: Option<Ty>,
 }
 
+/// The members or arguments of a type, shared: a type is copied far more often than it is
+/// built, into cache keys, check results, shapes, and the typing of each node, and a copy
+/// of a shared list copies no type.
+pub type Tys = std::rc::Rc<[Ty]>;
+
 #[derive(Clone, Debug)]
 pub enum Ty {
     Any,
@@ -147,12 +154,13 @@ pub enum Ty {
     Name {
         kind: NameKind,
         name: TypeName,
-        args: Vec<Ty>,
+        args: Tys,
     },
-    Union(Vec<Ty>),
-    Intersection(Vec<Ty>),
-    Tuple(Vec<Ty>),
-    Record(Record),
+    Union(Tys),
+    Intersection(Tys),
+    Tuple(Tys),
+    /// Boxed: a record is rare, and its two lists would make every type larger.
+    Record(Box<Record>),
     Proc(Box<Proc>),
     Logic(Logic),
 }
@@ -180,7 +188,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Instance,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -188,7 +196,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Singleton,
             name,
-            args: vec![],
+            args: vec![].into(),
         }
     }
 
@@ -196,7 +204,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Interface,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -204,7 +212,7 @@ impl Ty {
         Ty::Name {
             kind: NameKind::Alias,
             name,
-            args,
+            args: args.into(),
         }
     }
 
@@ -243,7 +251,7 @@ impl Ty {
         }
         let mut tys: Vec<Ty> = Vec::new();
         for ty in types.into_iter().flat_map(|t| match t {
-            Ty::Union(ts) => ts,
+            Ty::Union(ts) => ts.to_vec(),
             t => vec![t],
         }) {
             match ty {
@@ -260,7 +268,7 @@ impl Ty {
         match tys.len() {
             0 => Ty::Bot,
             1 => tys.pop().unwrap(),
-            _ => Ty::Union(tys),
+            _ => Ty::Union(tys.into()),
         }
     }
 
@@ -268,7 +276,7 @@ impl Ty {
     pub fn intersection(types: Vec<Ty>) -> Ty {
         let mut tys: Vec<Ty> = Vec::new();
         for ty in types.into_iter().flat_map(|t| match t {
-            Ty::Intersection(ts) => ts,
+            Ty::Intersection(ts) => ts.to_vec(),
             t => vec![t],
         }) {
             match ty {
@@ -285,7 +293,7 @@ impl Ty {
         match tys.len() {
             0 => Ty::Top,
             1 => tys.pop().unwrap(),
-            _ => Ty::Intersection(tys),
+            _ => Ty::Intersection(tys.into()),
         }
     }
 
@@ -327,14 +335,14 @@ impl Ty {
             Ty::Union(ts) => Ty::union(ts.iter().map(|t| t.subst(s)).collect()),
             Ty::Intersection(ts) => Ty::intersection(ts.iter().map(|t| t.subst(s)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.subst(s)).collect()),
-            Ty::Record(r) => Ty::Record(Record {
+            Ty::Record(r) => Ty::Record(Box::new(Record {
                 elements: r
                     .elements
                     .iter()
                     .map(|(k, t)| (k.clone(), t.subst(s)))
                     .collect(),
                 required_keys: r.required_keys.clone(),
-            }),
+            })),
             Ty::Proc(p) => Ty::Proc(Box::new(Proc {
                 ty: p.ty.subst(s),
                 block: p.block.as_ref().map(|b| b.subst(s)),
@@ -465,10 +473,10 @@ impl Ty {
             Ty::Union(ts) => Ty::union(ts.iter().map(&mut *f).collect()),
             Ty::Intersection(ts) => Ty::intersection(ts.iter().map(&mut *f).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(&mut *f).collect()),
-            Ty::Record(r) => Ty::Record(Record {
+            Ty::Record(r) => Ty::Record(Box::new(Record {
                 elements: r.elements.iter().map(|(k, t)| (k.clone(), f(t))).collect(),
                 required_keys: r.required_keys.clone(),
-            }),
+            })),
             Ty::Proc(p) => Ty::Proc(Box::new(Proc {
                 ty: p.ty.map_type(f),
                 block: p.block.as_ref().map(|b| b.map_type(f)),

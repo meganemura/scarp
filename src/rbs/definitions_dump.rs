@@ -96,7 +96,7 @@ fn method_lines(out: &mut Vec<String>, name: &str, m: &Method, env: &Environment
 
 fn definition_lines(out: &mut Vec<String>, label: &str, d: &Definition, env: &Environment) {
     out.push(label.to_string());
-    let mut names: Vec<&std::rc::Rc<str>> = d.methods.keys().collect();
+    let mut names: Vec<&std::sync::Arc<str>> = d.methods.keys().collect();
     names.sort();
     for n in names {
         method_lines(out, n, d.methods.get(n).unwrap(), env);

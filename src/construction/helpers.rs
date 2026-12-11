@@ -273,7 +273,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
     /// `union_of_tuple_to_tuple_of_union(type)` of a union's members.
     pub fn union_of_tuple_to_tuple_of_union(&self, types: &[Ty]) -> Option<Ty> {
-        let tuples: Vec<&Vec<Ty>> = types
+        let tuples: Vec<&crate::types::ty::Tys> = types
             .iter()
             .map(|t| match t {
                 Ty::Tuple(ts) => Some(ts),
@@ -284,7 +284,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let padded: Vec<Vec<Ty>> = tuples
             .iter()
             .map(|t| {
-                let mut v = (*t).clone();
+                let mut v = t.to_vec();
                 v.resize(max, Ty::Nil);
                 v
             })
@@ -322,7 +322,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         self.flatten_types(ty)
             .into_iter()
             .flat_map(|t| match ARRAY.instance_type_of(&t) {
-                Some(Ty::Name { args, .. }) => args.clone(),
+                Some(Ty::Name { args, .. }) => args.to_vec(),
                 _ => vec![t],
             })
             .collect()
@@ -390,7 +390,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     None
                 }
             }
-            None => Some(Ty::Tuple(vec![ty.clone()])),
+            None => Some(Ty::Tuple(vec![ty.clone()].into())),
         }
     }
 
@@ -579,7 +579,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let member_decl_count = entry
             .decls
             .iter()
-            .filter(|d| !crate::rbs::env::decl_members(&d.decl).is_empty())
+            // `each_member`, which passes over nested declarations.
+            .filter(|d| {
+                crate::rbs::env::decl_members(&d.decl)
+                    .iter()
+                    .any(|m| !matches!(m, crate::rbs::ast::Member::Decl(_)))
+            })
             .count();
         if member_decl_count != 1 {
             return;
@@ -822,9 +827,9 @@ fn decl_annotations(decl: &crate::rbs::ast::Decl) -> &[crate::rbs::ast::Annotati
 /// The literal of a `str`, `sym`, or `int` node's value.
 pub fn literal_of(v: &Value) -> Option<Lit> {
     match v {
-        Value::Int(s) => Some(Lit::Integer(s.clone())),
-        Value::Sym(s) => Some(Lit::Symbol(s.clone())),
-        Value::Str(b) => Some(Lit::String(String::from_utf8_lossy(b).into_owned())),
+        Value::Int(s) => Some(Lit::Integer(s.as_str().into())),
+        Value::Sym(s) => Some(Lit::Symbol(s.as_str().into())),
+        Value::Str(b) => Some(Lit::String(String::from_utf8_lossy(b).into_owned().into())),
         _ => None,
     }
 }

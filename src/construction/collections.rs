@@ -129,7 +129,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 constr = pair.constr;
                 self.typing.add_typing(child, ty.clone());
                 match self.try_convert(&ty, "to_a") {
-                    Some(Ty::Tuple(ts)) => element_types.extend(ts),
+                    Some(Ty::Tuple(ts)) => element_types.extend(ts.iter().cloned()),
                     Some(_) => return None,
                     None => element_types.push(ty),
                 }
@@ -140,7 +140,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 constr = pair.constr;
             }
         }
-        Some(constr.add_typing(array_node, Ty::Tuple(element_types)))
+        Some(constr.add_typing(array_node, Ty::Tuple(element_types.into())))
     }
 
     /// `try_array_type(node, hint)`.
@@ -229,10 +229,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             Some(r) => r.required_keys.clone(),
             None => elems.iter().map(|(k, _)| k.clone()).collect(),
         };
-        let ty = Ty::Record(Record {
+        let ty = Ty::Record(Box::new(Record {
             elements: elems,
             required_keys,
-        });
+        }));
         Some(constr.add_typing(hash_node, ty))
     }
 

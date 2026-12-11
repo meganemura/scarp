@@ -6,10 +6,9 @@
 //! It reads files only through `Loader`; it knows nothing of ancestors or
 //! methods, which `ancestors` and `definition` build on top of it.
 
-use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::ast::*;
 use super::errors::{Location, RbsError};
@@ -24,7 +23,7 @@ pub type FileId = usize;
 pub struct SourceFile {
     pub path: PathBuf,
     pub text: String,
-    index: OnceCell<LineIndex>,
+    index: OnceLock<LineIndex>,
 }
 
 impl SourceFile {
@@ -32,7 +31,7 @@ impl SourceFile {
         SourceFile {
             path,
             text,
-            index: OnceCell::new(),
+            index: OnceLock::new(),
         }
     }
 
@@ -45,7 +44,7 @@ impl SourceFile {
 pub struct Source {
     pub file: FileId,
     pub uses: Vec<Vec<UseClause>>,
-    pub decls: Vec<Rc<Decl>>,
+    pub decls: Vec<Arc<Decl>>,
     /// `false` when the file says `# resolve-type-names: false`.
     pub resolve_type_names: bool,
 }
@@ -58,10 +57,10 @@ pub struct ContextNode {
     pub inner: Option<TypeName>,
 }
 
-pub type Context = Option<Rc<ContextNode>>;
+pub type Context = Option<Arc<ContextNode>>;
 
 pub fn context_push(outer: &Context, inner: Option<TypeName>) -> Context {
-    Some(Rc::new(ContextNode {
+    Some(Arc::new(ContextNode {
         outer: outer.clone(),
         inner,
     }))
@@ -72,7 +71,7 @@ pub fn context_push(outer: &Context, inner: Option<TypeName>) -> Context {
 #[derive(Clone)]
 pub struct ContextDecl {
     pub context: Context,
-    pub decl: Rc<Decl>,
+    pub decl: Arc<Decl>,
     pub file: FileId,
 }
 
@@ -88,7 +87,7 @@ pub struct ClassEntry {
     pub name: TypeName,
     pub is_class: bool,
     pub decls: Vec<ContextDecl>,
-    validated: OnceCell<Result<(), Box<RbsError>>>,
+    validated: OnceLock<Result<(), Box<RbsError>>>,
 }
 
 impl ClassEntry {
@@ -97,7 +96,7 @@ impl ClassEntry {
             name,
             is_class,
             decls: Vec::new(),
-            validated: OnceCell::new(),
+            validated: OnceLock::new(),
         }
     }
 
@@ -206,7 +205,7 @@ impl ClassEntry {
 #[derive(Clone)]
 pub struct SingleEntry {
     pub name: TypeName,
-    pub decl: Rc<Decl>,
+    pub decl: Arc<Decl>,
     pub context: Context,
     pub file: FileId,
 }
@@ -320,17 +319,42 @@ pub enum ConstantLookup<'a> {
     Constant(&'a SingleEntry),
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Environment {
-    pub files: Vec<Rc<SourceFile>>,
-    pub sources: Vec<Rc<Source>>,
+    pub files: Vec<Arc<SourceFile>>,
+    pub sources: Vec<Arc<Source>>,
     pub class_decls: OrderedMap<TypeName, ClassEntry>,
     pub interface_decls: OrderedMap<TypeName, SingleEntry>,
     pub type_alias_decls: OrderedMap<TypeName, SingleEntry>,
     pub constant_decls: OrderedMap<TypeName, SingleEntry>,
     pub global_decls: OrderedMap<String, SingleEntry>,
     pub class_alias_decls: OrderedMap<TypeName, SingleEntry>,
-    normalize_module_name_cache: RefCell<HashMap<TypeName, Option<TypeName>>>,
+    /// The names of class aliases whose old name did not resolve, which take a resolver of
+    /// the whole environment to explain. Behind a lock: worker threads share an environment.
+    normalize_module_name_cache: Mutex<HashMap<TypeName, Option<TypeName>>>,
+}
+
+// The worker threads of `scarp check` share one environment per target.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Environment>()
+};
+
+impl Clone for Environment {
+    /// A copy shares the declarations and starts with nothing cached.
+    fn clone(&self) -> Environment {
+        Environment {
+            files: self.files.clone(),
+            sources: self.sources.clone(),
+            class_decls: self.class_decls.clone(),
+            interface_decls: self.interface_decls.clone(),
+            type_alias_decls: self.type_alias_decls.clone(),
+            constant_decls: self.constant_decls.clone(),
+            global_decls: self.global_decls.clone(),
+            class_alias_decls: self.class_alias_decls.clone(),
+            normalize_module_name_cache: Mutex::default(),
+        }
+    }
 }
 
 // ---- declaration accessors ------------------------------------------------
@@ -389,21 +413,7 @@ pub fn member_loc(m: &Member) -> Loc {
     }
 }
 
-/// The declaration without its nested declarations: the declaration itself when it has
-/// none, which most have, so the entry shares it with the source.
-fn without_nested(d: &Rc<Decl>) -> Rc<Decl> {
-    if nested_decls(d).next().is_none() {
-        return d.clone();
-    }
-    // A nested declaration is shared, so the copy costs the members of this one only.
-    let mut d = Decl::clone(d);
-    if let Decl::Class { members, .. } | Decl::Module { members, .. } = &mut d {
-        members.retain(|m| !matches!(m, Member::Decl(_)));
-    }
-    Rc::new(d)
-}
-
-fn nested_decls(d: &Decl) -> impl Iterator<Item = &Rc<Decl>> {
+fn nested_decls(d: &Decl) -> impl Iterator<Item = &Arc<Decl>> {
     decl_members(d).iter().filter_map(|m| match m {
         Member::Decl(d) => Some(d),
         _ => None,
@@ -509,10 +519,6 @@ impl Environment {
         } else {
             name.absolute()
         };
-        if let Some(r) = self.normalize_module_name_cache.borrow().get(&name) {
-            return r.clone();
-        }
-        let original = name.clone();
         let mut name = name;
         if let Some(alias) = self.class_alias_decls.get(&name) {
             let old = match alias.decl.as_ref() {
@@ -520,25 +526,28 @@ impl Environment {
                 _ => unreachable!(),
             };
             if !old.absolute {
+                let cached = self
+                    .normalize_module_name_cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&name)
+                    .cloned();
+                if let Some(r) = cached {
+                    return r;
+                }
                 // A relative old name means its resolution failed; the
                 // resolver says why, as the gem asks it.
                 let resolver = TypeNameResolver::build(self);
                 let r = resolver.resolve_namespace(&name, &None).name();
                 self.normalize_module_name_cache
-                    .borrow_mut()
-                    .insert(original, r.clone());
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(name, r.clone());
                 return r;
             }
             name = old.clone();
         }
-        if self.class_decls.contains_key(&name) {
-            self.normalize_module_name_cache
-                .borrow_mut()
-                .insert(original, Some(name.clone()));
-            Some(name)
-        } else {
-            None
-        }
+        self.class_decls.contains_key(&name).then_some(name)
     }
 
     pub fn normalize_module_name(&self, name: &TypeName) -> TypeName {
@@ -579,7 +588,7 @@ impl Environment {
     /// the ones before it in place.
     pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
         let id = self.files.len();
-        self.files.push(Rc::new(file));
+        self.files.push(Arc::new(file));
         let resolve = sig.resolve_type_names.unwrap_or(true);
         self.add_source_in(id, sig.uses, sig.decls, resolve)
     }
@@ -591,8 +600,8 @@ impl Environment {
         decls: Vec<Decl>,
         resolve_type_names: bool,
     ) -> Result<(), Box<RbsError>> {
-        let decls = decls.into_iter().map(Rc::new).collect();
-        let source = Rc::new(Source {
+        let decls = decls.into_iter().map(Arc::new).collect();
+        let source = Arc::new(Source {
             file,
             uses,
             decls,
@@ -620,7 +629,7 @@ impl Environment {
 
     fn insert_decl(
         &mut self,
-        decl: &Rc<Decl>,
+        decl: &Arc<Decl>,
         context: &Context,
         namespace: &Namespace,
         file: FileId,
@@ -647,7 +656,9 @@ impl Environment {
                 let entry = self.class_decls.get_mut(&name).unwrap();
                 entry.decls.push(ContextDecl {
                     context: context.clone(),
-                    decl: without_nested(decl),
+                    // The nested declarations stay among the members, as the gem keeps them;
+                    // every reader of an entry's members passes over them.
+                    decl: decl.clone(),
                     file,
                 });
                 let inner_context = context_push(context, Some(name.clone()));
@@ -777,7 +788,7 @@ impl Environment {
                     constant_decls: r.constant_decls.clone(),
                     global_decls: r.global_decls.clone(),
                     class_alias_decls: r.class_alias_decls.clone(),
-                    normalize_module_name_cache: RefCell::default(),
+                    normalize_module_name_cache: Mutex::default(),
                 },
                 r.sources.len(),
             ),
@@ -921,11 +932,11 @@ impl Resolution<'_> {
         match &mut m {
             Member::MethodDefinition { overloads, .. } => {
                 for o in overloads.iter_mut() {
-                    o.method_type = Rc::new(self.method_type(&o.method_type, context));
+                    o.method_type = Arc::new(self.method_type(&o.method_type, context));
                 }
             }
-            Member::Attribute { ty, .. }
-            | Member::InstanceVariable { ty, .. }
+            Member::Attribute { ty, .. } => **ty = self.ty(ty, context),
+            Member::InstanceVariable { ty, .. }
             | Member::ClassInstanceVariable { ty, .. }
             | Member::ClassVariable { ty, .. } => *ty = self.ty(ty, context),
             Member::Mixin { name, args, .. } => {
@@ -940,7 +951,7 @@ impl Resolution<'_> {
     fn members(&self, ms: &[Member], context: &Context, prefix: &Namespace) -> Vec<Member> {
         ms.iter()
             .map(|m| match m {
-                Member::Decl(d) => Member::Decl(Rc::new(self.declaration(d, context, prefix))),
+                Member::Decl(d) => Member::Decl(Arc::new(self.declaration(d, context, prefix))),
                 m => self.member(m, context),
             })
             .collect()

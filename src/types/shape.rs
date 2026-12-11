@@ -81,7 +81,7 @@ pub struct MethodOverload {
     pub method_type: MethodType,
     /// Sorted by location and without duplicates, as Steep's constructor
     /// leaves them; the builder does both, since it knows the file names.
-    pub method_defs: Vec<Rc<TypeDef>>,
+    pub method_defs: Vec<std::sync::Arc<TypeDef>>,
 }
 
 impl MethodOverload {
@@ -94,8 +94,8 @@ impl MethodOverload {
 }
 
 /// Ruby's `Array#==` over `TypeDef#==`.
-pub fn same_defs(a: &[Rc<TypeDef>], b: &[Rc<TypeDef>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| Rc::ptr_eq(x, y) || x.same(y))
+pub fn same_defs(a: &[std::sync::Arc<TypeDef>], b: &[std::sync::Arc<TypeDef>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x.same(y))
 }
 
 impl PartialEq for MethodOverload {
@@ -282,13 +282,59 @@ struct Slot {
     lazy: Option<Rc<LazyOverloads>>,
 }
 
-/// The entries of a definition's shape, each made when it is first read, and the entries
-/// inserted over them.
+/// The common methods of a union's members, in the order `union_shape` lists them, and
+/// whether each is private. Their entries join, so `Joins` makes them, not `convert`.
+struct UnionNames {
+    names: Vec<String>,
+    private: Vec<bool>,
+    /// The positions of `names`, sorted by name.
+    by_name: Vec<u32>,
+}
+
+impl MethodSource for UnionNames {
+    fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    fn name(&self, i: usize) -> &str {
+        &self.names[i]
+    }
+
+    fn position(&self, name: &str) -> Option<usize> {
+        let k = self
+            .by_name
+            .binary_search_by(|&i| self.names[i as usize].as_str().cmp(name))
+            .ok()?;
+        Some(self.by_name[k] as usize)
+    }
+
+    fn is_private(&self, i: usize) -> bool {
+        self.private[i]
+    }
+
+    fn convert(&self, _: usize, _: &dyn Hierarchy) -> Rc<Vec<MethodOverload>> {
+        unreachable!("a union's entries join")
+    }
+}
+
+/// The joins of a union's entries, one per common method, made when the entry is first
+/// read. They are kept here rather than in the slots, because a table cloned before an
+/// entry is made makes that slot again, and two joins of one entry would draw fresh
+/// variables twice where Steep draws them once.
+struct Joins {
+    members: Rc<Vec<Methods>>,
+    lazies: Vec<OnceCell<Rc<LazyOverloads>>>,
+}
+
+/// The entries of a definition's shape, or of a union's, each made when it is first read,
+/// and the entries inserted over them.
 #[derive(Clone)]
 struct DefinitionTable {
     source: Rc<dyn MethodSource>,
     /// Whether the private methods of `source` are not in the table at all.
     without_private: bool,
+    /// For a union's table: how its entries join.
+    joins: Option<Rc<Joins>>,
     slots: Vec<OnceCell<Box<Slot>>>,
     /// Entries inserted since: one with the name of a method of `source` takes its place,
     /// and the others follow the methods of `source`.
@@ -301,6 +347,7 @@ impl DefinitionTable {
             slots: (0..source.len()).map(|_| OnceCell::new()).collect(),
             source,
             without_private,
+            joins: None,
             own: OrderedMap::default(),
         }
     }
@@ -317,16 +364,28 @@ impl DefinitionTable {
     /// The entry of the method of `source` at `i`, unless one was inserted over it.
     fn source_slot(&self, i: usize) -> &Slot {
         self.slots[i].get_or_init(|| {
+            let name = self.source.name(i);
+            let lazy = match &self.joins {
+                Some(j) => j.lazies[i]
+                    .get_or_init(|| {
+                        Rc::new(LazyOverloads::new(Pending::Join(
+                            name.to_string(),
+                            j.members.clone(),
+                        )))
+                    })
+                    .clone(),
+                None => Rc::new(LazyOverloads::new(Pending::Convert(
+                    self.source.clone(),
+                    i,
+                ))),
+            };
             Box::new(Slot {
                 entry: Entry {
-                    method_name: self.source.name(i).to_string(),
+                    method_name: name.to_string(),
                     overloads: None,
                     private_method: self.source.is_private(i),
                 },
-                lazy: Some(Rc::new(LazyOverloads::new(Pending::Convert(
-                    self.source.clone(),
-                    i,
-                )))),
+                lazy: Some(lazy),
             })
         })
     }
@@ -352,12 +411,13 @@ impl DefinitionTable {
     }
 
     /// Whether `name` is a method of `source` whose entry is not made yet: it would convert.
+    /// A union's entry would join instead, which `key` must do, so it counts as made.
     fn unmade(&self, name: &str) -> Option<bool> {
         if self.own.contains_key_by(name) {
             return Some(false);
         }
         let i = self.source_position(name)?;
-        Some(self.slots[i].get().is_none())
+        Some(self.joins.is_none() && self.slots[i].get().is_none())
     }
 
     fn position(&self, name: &str) -> Option<usize> {
@@ -412,6 +472,33 @@ impl Methods {
     pub fn from_source(source: Rc<dyn MethodSource>) -> Methods {
         Methods {
             table: Table::Definition(Rc::new(DefinitionTable::new(source, false))),
+            ..Methods::default()
+        }
+    }
+
+    /// A union's entries: one per name of `common`, with whether it is private, whose
+    /// overloads are those of the entry of each of `members` joined, which
+    /// `Hierarchy::join_overloads` does when the entry is first read. Each slot is made when it
+    /// is first read, since a program calls few of a union's methods.
+    pub fn union(common: Vec<(String, bool)>, members: Rc<Vec<Methods>>) -> Methods {
+        let (names, private): (Vec<String>, Vec<bool>) = common.into_iter().unzip();
+        let mut by_name: Vec<u32> = (0..names.len() as u32).collect();
+        by_name.sort_by(|&a, &b| names[a as usize].cmp(&names[b as usize]));
+        let joins = Joins {
+            members,
+            lazies: (0..names.len()).map(|_| OnceCell::new()).collect(),
+        };
+        let mut table = DefinitionTable::new(
+            Rc::new(UnionNames {
+                names,
+                private,
+                by_name,
+            }),
+            false,
+        );
+        table.joins = Some(Rc::new(joins));
+        Methods {
+            table: Table::Definition(Rc::new(table)),
             ..Methods::default()
         }
     }
@@ -526,23 +613,6 @@ impl Methods {
         self.insert_slot(name, Slot { entry, lazy: None });
     }
 
-    /// `[]=` with an entry whose overloads are those of the entry of each of `members`
-    /// joined, which `Hierarchy::join_overloads` does when the entry is first read.
-    pub fn insert_lazy(&mut self, name: &str, private_method: bool, members: Rc<Vec<Methods>>) {
-        let lazy = LazyOverloads::new(Pending::Join(name.to_string(), members));
-        self.insert_slot(
-            name,
-            Slot {
-                entry: Entry {
-                    method_name: name.to_string(),
-                    overloads: None,
-                    private_method,
-                },
-                lazy: Some(Rc::new(lazy)),
-            },
-        );
-    }
-
     /// `[]`: the entry with the substitutions applied.
     pub fn get(&self, name: &str, h: &dyn Hierarchy) -> Option<Entry> {
         if !self.key(name, h) {
@@ -623,6 +693,7 @@ impl Methods {
             && mine.is_empty()
             && !self.public_only
             && theirs.own.is_empty()
+            && theirs.joins.is_none()
         {
             let source = MergedSource {
                 from: other.clone(),

@@ -1860,7 +1860,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         {
                             ty = Ty::Proc(Box::new(Proc {
                                 ty: mt.ty.clone(),
-                                block: mt.block.clone(),
+                                block: mt.block.as_deref().cloned(),
                                 self_type: None,
                             }));
                         }

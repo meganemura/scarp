@@ -31,10 +31,10 @@ pub enum ForwardArgType {
 #[derive(Clone, Debug)]
 pub struct MethodContext {
     pub name: Option<MethodName>,
-    pub method: Option<Rc<Method>>,
+    pub method: Option<std::sync::Arc<Method>>,
     pub method_type: Option<MethodType>,
     pub return_type: Option<Ty>,
-    pub super_method: Option<Rc<Method>>,
+    pub super_method: Option<std::sync::Arc<Method>>,
     pub forward_arg_type: Option<ForwardArgType>,
     pub block_param_name: Option<String>,
 }
@@ -42,7 +42,7 @@ pub struct MethodContext {
 impl MethodContext {
     /// `block_type`.
     pub fn block_type(&self) -> Option<&Block> {
-        self.method_type.as_ref().and_then(|m| m.block.as_ref())
+        self.method_type.as_ref().and_then(|m| m.block.as_deref())
     }
 
     /// `attribute_setter?`: the method name ends with `=`.
@@ -94,8 +94,8 @@ pub struct ModuleContext {
     pub nesting: crate::rbs::env::Context,
     pub implement_name: Option<crate::annotation::ImplementsModule>,
     pub class_name: TypeName,
-    pub instance_definition: Option<Rc<Definition>>,
-    pub module_definition: Option<Rc<Definition>>,
+    pub instance_definition: Option<std::sync::Arc<Definition>>,
+    pub module_definition: Option<std::sync::Arc<Definition>>,
     class_variables: OnceCell<Option<Vec<(String, crate::rbs::ast::Type)>>>,
 }
 
@@ -106,8 +106,8 @@ impl ModuleContext {
         module_type: Ty,
         implement_name: Option<crate::annotation::ImplementsModule>,
         class_name: TypeName,
-        instance_definition: Option<Rc<Definition>>,
-        module_definition: Option<Rc<Definition>>,
+        instance_definition: Option<std::sync::Arc<Definition>>,
+        module_definition: Option<std::sync::Arc<Definition>>,
         nesting: crate::rbs::env::Context,
     ) -> ModuleContext {
         ModuleContext {
@@ -178,8 +178,8 @@ pub struct ModuleContextUpdate<'m> {
     pub module_type: Option<Ty>,
     pub implement_name: Option<Option<crate::annotation::ImplementsModule>>,
     pub class_name: Option<TypeName>,
-    pub instance_definition: Option<Option<Rc<Definition>>>,
-    pub module_definition: Option<Option<Rc<Definition>>>,
+    pub instance_definition: Option<Option<std::sync::Arc<Definition>>>,
+    pub module_definition: Option<Option<std::sync::Arc<Definition>>>,
     pub nesting: Option<crate::rbs::env::Context>,
 }
 

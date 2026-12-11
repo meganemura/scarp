@@ -27,6 +27,7 @@ use crate::rbs::ast::{Decl, Member, Signature, TypeName};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::rbs::env::{Environment, FileId, SourceFile};
 use crate::rbs::errors::RbsError;
+use crate::rbs::store::DefinitionStore;
 use crate::rbs::loader::{
     CollectionLockfile, LibrarySources, LoadError, Loader, TargetLibraries, lockfile_path_of,
 };
@@ -52,20 +53,6 @@ pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
         }
     }
     out
-}
-
-/// What `SignatureService#current_subtyping` answers for a target, which decides whether
-/// `TypeCheckService#typecheck_source` checks the target's Ruby files at all.
-pub enum Signatures<'a, 'e> {
-    /// `LoadedStatus`: the environment the target's Ruby files are checked against, and
-    /// what validating one of the target's signature files needs.
-    Loaded(LoadedTarget<'a, 'e>),
-    /// A syntax or ancestor error left no subtyping: Steep checks no Ruby file of the target.
-    /// The errors among them that are in library files, not the project's, each become a
-    /// `Ruby::LibraryRBSError` on every Ruby file of the target.
-    Failed {
-        library_errors: Vec<RubyKind>,
-    },
 }
 
 /// A target in `LoadedStatus`.
@@ -109,9 +96,6 @@ impl LoadedTarget<'_, '_> {
         out
     }
 }
-
-/// The callback `check_target` hands the target's signature status to.
-pub type OnSignatures<'f> = &'f mut dyn FnMut(Signatures<'_, '_>);
 
 /// `Target#new_env_loader` after `DriverHelper#load_config` has read the target's collection
 /// lockfile. A missing configuration or lockfile, or one that does not parse, leaves the
@@ -172,15 +156,6 @@ fn target_loader(
     })
 }
 
-/// The signature diagnostics of the files target `index` owns, by path.
-pub fn target_diagnostics(
-    project: &Steepfile,
-    index: usize,
-    sources: &LibrarySources,
-) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    check_target(project, index, sources, None)
-}
-
 /// A resolved library environment and the files it was read from.
 type KeptLibraries = (Vec<PathBuf>, Environment);
 
@@ -193,11 +168,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Makes `check_target` on this thread keep the library environments it loads and reuse
-/// them for a target that reads the same files. Each emulated worker turns it on for its
-/// own thread, whose files do not change while it runs.
+/// Makes `load_target` on this thread keep the library environments it loads and reuse
+/// them for a target that reads the same files, until `stop_keeping_libraries`. The files
+/// must not change in between.
 pub fn keep_libraries() {
     LIBRARIES.with(|c| *c.borrow_mut() = Some(Vec::new()));
+}
+
+/// Ends `keep_libraries`. The kept environments share their declarations with the targets
+/// loaded from them, which stay.
+pub fn stop_keeping_libraries() {
+    let kept = LIBRARIES.with(|c| c.borrow_mut().take());
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        std::mem::forget(kept);
+    }
 }
 
 /// The loader's files, read and resolved, as Steep resolves them before the project's files
@@ -229,25 +213,104 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
 /// target allocated instead of freeing it.
 pub static LEAVE_TO_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The signature diagnostics a target's status gives its own files, and `ruby` with that
-/// status while the environment is alive. The environment is built once per target, as
-/// Steep's `SignatureService` is.
-///
-/// Without `ruby`, each own file of a loaded target is validated here, in order, with one
-/// cache. With `ruby`, a loaded target's files are left to the callback, which validates them
-/// in the order and with the caches of Steep's workers, and they get no entry: every emulated
-/// worker loads the target, and an empty entry from one would replace what another validated.
-pub fn check_target(
+/// A target's signatures as `SignatureService` leaves them once loaded: what its status says
+/// of its own files, or the environment its files are checked against. Nothing in it changes
+/// once it is loaded, so the worker threads of `scarp check` share one.
+pub enum TargetLoad {
+    /// A syntax or ancestor error, or a library that does not parse: Steep checks no Ruby
+    /// file of the target.
+    Failed {
+        /// What the status reports of the target's own files.
+        diagnostics: HashMap<String, Vec<Diagnostic>>,
+        /// The errors in library files, not the project's, each of which becomes a
+        /// `Ruby::LibraryRBSError` on every Ruby file of the target.
+        library_errors: Vec<LibraryError>,
+    },
+    /// `LoadedStatus`.
+    Loaded(Box<LoadedEnv>),
+}
+
+/// The resolved environment of a target in `LoadedStatus`, before any definition is built.
+pub struct LoadedEnv {
+    env: Environment,
+    /// What the workers built of `env`, which each reads before building it again.
+    store: DefinitionStore,
+    /// Every signature file the environment loaded after its libraries, with its text and
+    /// lines.
+    files: Vec<(String, String, LineIndex)>,
+    /// The files the target owns, in Steep's order.
+    own: Vec<String>,
+    own_set: HashSet<String>,
+    /// The file id of `files[0]`.
+    base: usize,
+    implicitly_returns_nil: bool,
+}
+
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<TargetLoad>()
+};
+
+impl LoadedEnv {
+    /// `f` with a type checking hierarchy of this environment of its own: its definitions,
+    /// shapes, and caches belong to the caller, as each of Steep's workers builds its own.
+    pub fn with_target<R>(&self, f: impl FnOnce(LoadedTarget<'_, '_>) -> R) -> R {
+        let hierarchy =
+            EnvHierarchy::shared(&self.env, Some(&self.store), self.implicitly_returns_nil);
+        let out = f(LoadedTarget {
+            hierarchy: &hierarchy,
+            files: &self.files,
+            own: &self.own_set,
+            base: self.base,
+        });
+        if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            // Freeing the definitions a worker built, millions of small values, took longer
+            // than building them; a process about to exit leaves that to the operating system.
+            std::mem::forget(hierarchy);
+        }
+        out
+    }
+
+    /// Each own file validated here, in order, with one cache.
+    fn validate_own(&self) -> HashMap<String, Vec<Diagnostic>> {
+        self.with_target(|loaded| {
+            let mut cache = Cache::default();
+            self.own
+                .iter()
+                .map(|path| (path.clone(), loaded.validate_signature(path, &mut cache)))
+                .collect()
+        })
+    }
+}
+
+/// The signature diagnostics a target's status gives its own files: each own file of a
+/// loaded target validated in order with one cache, or what another status reports.
+pub fn target_diagnostics(
     project: &Steepfile,
     index: usize,
     sources: &LibrarySources,
-    mut ruby: Option<OnSignatures<'_>>,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    let failed = |ruby: &mut Option<OnSignatures<'_>>, library_errors: Vec<RubyKind>| {
-        if let Some(f) = ruby.as_mut() {
-            f(Signatures::Failed { library_errors });
-        }
-    };
+    let own_files = signature_paths(project)
+        .into_iter()
+        .any(|(_, owner)| owner == index);
+    // A target without signature files reports nothing of its own.
+    if !own_files {
+        return Ok(HashMap::new());
+    }
+    match load_target(project, index, sources)? {
+        TargetLoad::Failed { diagnostics, .. } => Ok(diagnostics),
+        TargetLoad::Loaded(loaded) => Ok(loaded.validate_own()),
+    }
+}
+
+/// Target `index`'s environment, built once as Steep's `SignatureService` builds it, with the
+/// status of its signature files. The libraries come from those this thread keeps
+/// (`keep_libraries`) where it read the same files.
+pub fn load_target(
+    project: &Steepfile,
+    index: usize,
+    sources: &LibrarySources,
+) -> Result<TargetLoad, String> {
     let target = &project.targets[index];
     let all = signature_paths(project);
     let own: Vec<String> = all
@@ -257,10 +320,6 @@ pub fn check_target(
         .collect();
     let mut out: HashMap<String, Vec<Diagnostic>> =
         own.iter().map(|p| (p.clone(), Vec::new())).collect();
-    // A target without signature files still loads its environment for its Ruby files.
-    if own.is_empty() && ruby.is_none() {
-        return Ok(out);
-    }
     // `update_signature`: the target's own files and those of every
     // referenced target.
     let loaded: Vec<&String> = all
@@ -284,11 +343,10 @@ pub fn check_target(
                 let name = path.display().to_string();
                 let d = syntax_error(&name, &text, &index, &error);
                 let (line, column) = index.line_col(error.token.start);
-                failed(
-                    &mut ruby,
-                    vec![library_rbs_error(&d, format!("{name}:{line}:{column}"))],
-                );
-                return Ok(out);
+                return Ok(TargetLoad::Failed {
+                    diagnostics: out,
+                    library_errors: vec![library_rbs_error(&d, format!("{name}:{line}:{column}"))],
+                });
             }
             match resolved_libraries(&mut loader.core_only(&sources.rbs_dir)) {
                 Ok(Some(env)) => env,
@@ -345,8 +403,10 @@ pub fn check_target(
         for (i, d) in &syntax_errors {
             report(&mut out, *i, d, &files[*i].2);
         }
-        failed(&mut ruby, Vec::new());
-        return Ok(out);
+        return Ok(TargetLoad::Failed {
+            diagnostics: out,
+            library_errors: Vec::new(),
+        });
     }
 
     // `update_env`: each file in turn, a loading error stopping only its file.
@@ -384,20 +444,24 @@ pub fn check_target(
                 }
             }
         }
-        failed(&mut ruby, library_errors);
-        return Ok(out);
+        return Ok(TargetLoad::Failed {
+            diagnostics: out,
+            library_errors,
+        });
     }
     let unresolved_env = env;
     let env = unresolved_env
         .resolve_new_sources(&library_env)
         .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
-    let builder = DefinitionBuilder::new(&env);
 
     // "Pre-loading one ancestors" of every class and interface. A target that loads
     // no signature file is never updated, so its library's ancestors are not built up front.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
-    let ab = builder.ancestor_builder();
+    // The ancestors are kept for the workers, which read them all.
+    let store = DefinitionStore::default();
     if !loaded.is_empty() {
+        let builder = DefinitionBuilder::shared(&env, Some(&store));
+        let ab = builder.ancestor_builder();
         for name in env.class_decls.keys() {
             if let Err(e) = ab.one_instance_ancestors(name) {
                 errors.push(e);
@@ -427,51 +491,53 @@ pub fn check_target(
                 }
             }
         }
-        failed(&mut ruby, library_errors);
-        return Ok(out);
+        return Ok(TargetLoad::Failed {
+            diagnostics: out,
+            library_errors,
+        });
     }
-
-    let hierarchy = EnvHierarchy::new(&env, target.implicitly_returns_nil);
+    if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+        // Freeing millions of small values took longer than loading them; a process about to
+        // exit leaves that to the operating system.
+        std::mem::forget(unresolved_env);
+        std::mem::forget(library_env);
+    }
     let own_set: HashSet<String> = own.iter().cloned().collect();
-    let loaded = LoadedTarget {
-        hierarchy: &hierarchy,
-        files: &files,
-        own: &own_set,
+    Ok(TargetLoad::Loaded(Box::new(LoadedEnv {
+        env,
+        store,
+        files,
+        own,
+        own_set,
         base,
-    };
-    match ruby.as_mut() {
-        Some(f) => {
-            f(Signatures::Loaded(loaded));
-            out.clear();
-            if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
-                // Freeing a loaded target, millions of small values, took longer than loading
-                // it; a process about to exit leaves that to the operating system.
-                std::mem::forget(hierarchy);
-                std::mem::forget(builder);
-                std::mem::forget(env);
-                std::mem::forget(files);
-                std::mem::forget(unresolved_env);
-                std::mem::forget(library_env);
-            }
-        }
-        None => {
-            let mut cache = Cache::default();
-            for path in &own {
-                let ds = loaded.validate_signature(path, &mut cache);
-                out.insert(path.clone(), ds);
-            }
-        }
-    }
-    Ok(out)
+        implicitly_returns_nil: target.implicitly_returns_nil,
+    })))
 }
 
-/// `Diagnostic::Ruby::LibraryRBSError` of a signature diagnostic in a library file, whose
-/// position is `path:line:column` of its start. Signature diagnostics have no detail lines.
-fn library_rbs_error(d: &SignatureDiagnostic, position: String) -> RubyKind {
-    RubyKind::LibraryRbsError {
+/// A signature diagnostic in a library file, kept as text: a target's load is shared by the
+/// worker threads, and a Ruby diagnostic's kind holds values counted for one thread.
+pub struct LibraryError {
+    header_line: String,
+    /// `path:line:column` of the diagnostic's start.
+    position: String,
+}
+
+impl LibraryError {
+    /// `Diagnostic::Ruby::LibraryRBSError` of this error. Signature diagnostics have no detail
+    /// lines.
+    pub fn kind(&self) -> RubyKind {
+        RubyKind::LibraryRbsError {
+            header_line: self.header_line.clone(),
+            position: Some(self.position.clone()),
+            detail: None,
+        }
+    }
+}
+
+fn library_rbs_error(d: &SignatureDiagnostic, position: String) -> LibraryError {
+    LibraryError {
         header_line: d.header_line(),
-        position: Some(position),
-        detail: None,
+        position,
     }
 }
 

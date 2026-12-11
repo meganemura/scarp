@@ -1,0 +1,4 @@
+class Shelf
+  class Hook
+  end
+end

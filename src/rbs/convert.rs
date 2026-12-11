@@ -70,11 +70,11 @@ impl<'s> Conv<'s> {
             .collect()
     }
 
-    fn comment(&self, c: Option<n::CommentNode>) -> Option<Comment> {
-        c.map(|c| Comment {
-            string: c.string().as_str().to_string(),
+    fn comment(&self, c: Option<n::CommentNode>) -> Option<Box<Comment>> {
+        c.map(|c| Box::new(Comment {
+            string: c.string().as_str().into(),
             loc: loc(c.location()),
-        })
+        }))
     }
 
     fn types(&self, l: n::NodeList) -> Vec<Type> {
@@ -128,7 +128,7 @@ impl<'s> Conv<'s> {
                         .iter()
                         .map(|p| self.param(p))
                         .collect(),
-                    rest: f.rest_positionals().map(|p| self.param(p)),
+                    rest: f.rest_positionals().map(|p| Box::new(self.param(p))),
                     trailing: f
                         .trailing_positionals()
                         .iter()
@@ -136,7 +136,7 @@ impl<'s> Conv<'s> {
                         .collect(),
                     required_keywords: self.keywords(f.required_keywords()),
                     optional_keywords: self.keywords(f.optional_keywords()),
-                    rest_keywords: f.rest_keywords().map(|p| self.param(p)),
+                    rest_keywords: f.rest_keywords().map(|p| Box::new(self.param(p))),
                     forwarding: false,
                 }),
                 ret: Box::new(self.ty(f.return_type())),
@@ -228,7 +228,7 @@ impl<'s> Conv<'s> {
             }
             Node::ProcType(t) => (
                 TypeKind::Proc {
-                    func: self.function(t.type_()),
+                    func: Box::new(self.function(t.type_())),
                     block: t.block().map(|b| Box::new(self.block(b))),
                     self_type: t.self_type().map(|s| Box::new(self.ty(s))),
                 },
@@ -283,7 +283,7 @@ impl<'s> Conv<'s> {
             Node::MethodType(m) => MethodType {
                 type_params: self.type_params(m.type_params()),
                 func: self.function(m.type_()),
-                block: m.block().map(|b| self.block(b)),
+                block: m.block().map(|b| Box::new(self.block(b))),
                 loc: loc(m.location()),
             },
             _ => unreachable!(),
@@ -354,7 +354,7 @@ impl<'s> Conv<'s> {
                     .map(|o| match o {
                         Node::MethodDefinitionOverload(o) => Overload {
                             annotations: self.annotations(o.annotations()),
-                            method_type: std::rc::Rc::new(self.method_type(o.method_type())),
+                            method_type: std::sync::Arc::new(self.method_type(o.method_type())),
                         },
                         _ => unreachable!(),
                     })
@@ -418,7 +418,7 @@ impl<'s> Conv<'s> {
             Node::AttrReader(a) => Member::Attribute {
                 attr: AttrKind::Reader,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),
@@ -429,7 +429,7 @@ impl<'s> Conv<'s> {
             Node::AttrWriter(a) => Member::Attribute {
                 attr: AttrKind::Writer,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),
@@ -440,7 +440,7 @@ impl<'s> Conv<'s> {
             Node::AttrAccessor(a) => Member::Attribute {
                 attr: AttrKind::Accessor,
                 name: sym(a.name()),
-                ty: self.ty(a.type_()),
+                ty: Box::new(self.ty(a.type_())),
                 ivar_name: self.ivar_name(a.ivar_name(), a.ivar_name_location()),
                 kind: Self::attr_kind(a.kind()),
                 annotations: self.annotations(a.annotations()),
@@ -461,7 +461,7 @@ impl<'s> Conv<'s> {
                 comment: self.comment(a.comment()),
                 loc: loc(a.location()),
             },
-            other => Member::Decl(std::rc::Rc::new(self.decl(other))),
+            other => Member::Decl(std::sync::Arc::new(self.decl(other))),
         }
     }
 

@@ -38,7 +38,7 @@ impl<'a> Assignments<'a> {
 pub fn expand<'a>(mlhs: &'a Node, rhs_type: &Ty, optional: bool) -> Option<Assignments<'a>> {
     let lhss: Vec<&'a Node> = mlhs.children.iter().filter_map(Value::node).collect();
     match rhs_type {
-        Ty::Tuple(types) => expand_tuple(lhss, rhs_type, types.clone(), optional),
+        Ty::Tuple(types) => expand_tuple(lhss, rhs_type, types.to_vec(), optional),
         Ty::Name {
             kind: NameKind::Instance,
             ..
@@ -105,7 +105,7 @@ fn expand_tuple<'a>(
         optional,
         leading_assignments: leading,
         trailing_assignments: trailing,
-        splat_assignment: splat.map(|n| (n, Ty::Tuple(rest))),
+        splat_assignment: splat.map(|n| (n, Ty::Tuple(rest.into()))),
     })
 }
 
@@ -169,7 +169,7 @@ pub fn hint_for_mlhs(mlhs: &Node, env: &TypeEnv<'_>) -> Option<Ty> {
                 .filter_map(Value::node)
                 .map(|n| hint_for_mlhs(n, env))
                 .collect();
-            types.map(Ty::Tuple)
+            types.map(|ts: Vec<Ty>| Ty::Tuple(ts.into()))
         }
         "lvasgn" | "ivasgn" | "gvasgn" => {
             let name = mlhs.children.first().and_then(Value::sym).unwrap_or("");

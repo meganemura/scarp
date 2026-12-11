@@ -202,7 +202,7 @@ impl<'a> Dumper<'a> {
         )
     }
 
-    fn comment(&self, c: &Option<Comment>) -> String {
+    fn comment(&self, c: &Option<Box<Comment>>) -> String {
         c.as_ref().map_or("-".to_string(), |c| q(&c.string))
     }
 

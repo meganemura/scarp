@@ -10,10 +10,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use super::cache::{Cache, CacheKey};
+use super::cache::{Cache, CacheKey, ContextId, NO_CONTEXT, context_id};
 use super::constraints::Constraints;
 use super::relation::{IntoOperand, Operand, Relation};
-use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res};
+use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res, settled};
 use super::variable_variance::VariableVariance;
 use crate::rbs::ast::{Type as RbsType, Variance};
 use crate::types::builtin;
@@ -59,6 +59,8 @@ pub struct Check<'h> {
     self_type: Option<Ty>,
     instance_type: Option<Ty>,
     class_type: Option<Ty>,
+    /// `context_id` of the three types above.
+    context: ContextId,
     constraints: Option<Constraints>,
     assumptions: Option<HashSet<Relation<Ty>>>,
 }
@@ -89,6 +91,7 @@ impl<'h> Check<'h> {
             self_type: None,
             instance_type: None,
             class_type: None,
+            context: NO_CONTEXT,
             constraints: None,
             assumptions: None,
         }
@@ -108,6 +111,11 @@ impl<'h> Check<'h> {
         constraints: &mut Constraints,
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
+        self.context = context_id(
+            Some(self_type.clone()),
+            instance_type.clone(),
+            class_type.clone(),
+        );
         self.self_type = Some(self_type);
         self.instance_type = instance_type;
         self.class_type = class_type;
@@ -118,6 +126,7 @@ impl<'h> Check<'h> {
         self.self_type = None;
         self.instance_type = None;
         self.class_type = None;
+        self.context = NO_CONTEXT;
         self.assumptions = None;
         r
     }
@@ -285,13 +294,7 @@ impl<'h> Check<'h> {
         let bounds = self.cache_bounds(&relation);
         let mut fvs = relation.sub_type.free_variables();
         fvs.extend(relation.super_type.free_variables());
-        let key: CacheKey = (
-            relation.clone(),
-            self.self_type.clone(),
-            self.instance_type.clone(),
-            self.class_type.clone(),
-            bounds,
-        );
+        let key: CacheKey = (relation.clone(), self.context, bounds);
         if let Some(cached) = self.cache.get(&key)
             && !fvs
                 .iter()
@@ -311,7 +314,12 @@ impl<'h> Check<'h> {
             .expect("assumptions are set by with_context")
             .insert(relation.clone());
         let result = self.check_type0(&relation);
-        self.cache.insert(key, result.clone());
+        let kept = if result.success() {
+            settled(&result)
+        } else {
+            result.clone()
+        };
+        self.cache.insert(key, kept);
         if let Some(a) = self.assumptions.as_mut() {
             a.remove(&relation);
         }
@@ -458,7 +466,7 @@ impl<'h> Check<'h> {
         }
         if let Ty::Intersection(sups) = sup {
             let mut all = AllBuilder::new(any_rel);
-            for s in sups {
+            for s in sups.iter() {
                 let r = rel(sub.clone(), s.clone());
                 all.add(r.any(), |_| Some(self.check_type(r.clone())));
             }
@@ -466,7 +474,7 @@ impl<'h> Check<'h> {
         }
         if let Ty::Union(subs) = sub {
             let mut all = AllBuilder::new(any_rel);
-            for s in subs {
+            for s in subs.iter() {
                 let r = rel(s.clone(), sup.clone());
                 all.add(r.any(), |_| Some(self.check_type(r.clone())));
             }
@@ -573,7 +581,7 @@ impl<'h> Check<'h> {
         if let (Ty::Tuple(t1), Ty::Tuple(t2)) = (sub, sup) {
             if t1.len() == t2.len() {
                 let mut all = AllBuilder::new(any_rel);
-                for (a, b) in t1.iter().zip(t2) {
+                for (a, b) in t1.iter().zip(t2.iter()) {
                     let r = rel(a.clone(), b.clone());
                     all.add(r.any(), |_| Some(self.check_type(r.clone())));
                 }
@@ -583,12 +591,12 @@ impl<'h> Check<'h> {
         }
         if let Ty::Tuple(ts) = sub {
             if let Some(Ty::Name { args, .. }) = builtin::ARRAY.instance_type_of(sup) {
-                let element = Ty::union(ts.clone());
+                let element = Ty::union(ts.to_vec());
                 let child = self.check_type(rel(element, args[0].clone()));
                 return CheckResult::expand(any_rel, child);
             }
             let mut any = AnyBuilder::new(any_rel);
-            let array = builtin::ARRAY.instance_type(vec![Ty::union(ts.clone())]);
+            let array = builtin::ARRAY.instance_type(vec![Ty::union(ts.to_vec())]);
             let r = rel(array, sup.clone());
             any.add(r.any(), |_| self.check_type(r.clone()));
             if let Some(shapes) = self.shape_relation(relation) {
@@ -682,7 +690,7 @@ impl<'h> Check<'h> {
         // arguments; scarp checks the extra arguments as invariant.
         let params = self.hierarchy().type_params(sup_name).unwrap_or_default();
         let mut all = AllBuilder::new(relation.any());
-        for (i, (sub_arg, sup_arg)) in sub_args.iter().zip(sup_args).enumerate() {
+        for (i, (sub_arg, sup_arg)) in sub_args.iter().zip(sup_args.iter()).enumerate() {
             match params.get(i).map_or(Variance::Invariant, |p| p.variance) {
                 Variance::Covariant => {
                     let r = rel(sub_arg.clone(), sup_arg.clone());
@@ -959,7 +967,10 @@ impl<'h> Check<'h> {
         let (sub, sup) = (&relation.sub_type, &relation.super_type);
         let mut all = AllBuilder::new(relation.any());
         let type_relation = rel(sub.ty.clone(), sup.ty.clone());
-        match self.expand_block_given(name, &rel(sub.block.clone(), sup.block.clone())) {
+        match self.expand_block_given(
+            name,
+            &rel(sub.block.as_deref().cloned(), sup.block.as_deref().cloned()),
+        ) {
             BlockGiven::Neither => {
                 all.add(type_relation.any(), |_| {
                     Some(self.check_function(name, &type_relation))
@@ -1057,7 +1068,10 @@ impl<'h> Check<'h> {
         {
             return Some(f);
         }
-        match self.expand_block_given(name, &rel(t1.block.clone(), t2.block.clone())) {
+        match self.expand_block_given(
+            name,
+            &rel(t1.block.as_deref().cloned(), t2.block.as_deref().cloned()),
+        ) {
             BlockGiven::Fail(f) => return Some(f),
             BlockGiven::Pair(r) => {
                 if let (Some(p1), Some(p2)) = (&r.sub_type.ty.params, &r.super_type.ty.params)

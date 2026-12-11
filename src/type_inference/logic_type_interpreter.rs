@@ -353,7 +353,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     let converted = self
                         .try_convert(rhs_type, "to_ary")
                         .or_else(|| self.try_convert(rhs_type, "to_a"))
-                        .unwrap_or_else(|| Ty::Tuple(vec![rhs_type.clone()]));
+                        .unwrap_or_else(|| Ty::Tuple(vec![rhs_type.clone()].into()));
                     multiple_assignment::expand(lhs, &converted, false)
                 });
                 let Some(assignments) = assignments else {
@@ -573,7 +573,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         };
         let mut truthy_types = Vec::new();
         let mut falsy_types = Vec::new();
-        for t in types {
+        for t in types.iter() {
             if let Some(shape) = self.hierarchy.shape(t, &self.config) {
                 let method = shape
                     .methods
@@ -657,7 +657,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             Ty::Union(types) => {
                 let mut ts = Vec::new();
                 let mut fs = Vec::new();
-                for t in types {
+                for t in types.iter() {
                     let (a, b) = self.literal_var_type_case_select(value_node, t, for_receiver)?;
                     ts.extend(a);
                     fs.extend(b);
@@ -726,7 +726,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             Ty::Union(types) => {
                 let mut ts = Vec::new();
                 let mut fs = Vec::new();
-                for t in types {
+                for t in types.iter() {
                     let (a, b) = self.type_case_select0(t, klass);
                     if a.is_empty() {
                         fs.push(t.clone());
@@ -801,9 +801,9 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
 /// The value of an `int`, `str`, or `sym` node as a literal type's value.
 fn node_literal(node: &Node) -> Option<Lit> {
     match (node.ty, node.children.first()?) {
-        ("int", Value::Int(s)) => Some(Lit::Integer(s.clone())),
-        ("str", Value::Str(b)) => Some(Lit::String(String::from_utf8_lossy(b).into_owned())),
-        ("sym", Value::Sym(s)) => Some(Lit::Symbol(s.clone())),
+        ("int", Value::Int(s)) => Some(Lit::Integer(s.as_str().into())),
+        ("str", Value::Str(b)) => Some(Lit::String(String::from_utf8_lossy(b).into_owned().into())),
+        ("sym", Value::Sym(s)) => Some(Lit::Symbol(s.as_str().into())),
         _ => None,
     }
 }

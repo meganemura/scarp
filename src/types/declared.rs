@@ -461,7 +461,7 @@ impl Hierarchy for Declared {
             Substitution::empty()
         } else {
             let vars: Vec<String> = info.params.iter().map(|p| p.name.clone()).collect();
-            Substitution::build(&vars, Some(args.clone()), None, None, None)
+            Substitution::build(&vars, Some(args.to_vec()), None, None, None)
         };
         let class_subst = |ty: &Ty| {
             let (module, instance) = match ty {
@@ -515,7 +515,7 @@ fn absolutize_decl(decl: &mut Decl) {
         } => {
             absolutize_params(type_params);
             if let Some(s) = super_class {
-                s.name.absolute = true;
+                s.name = s.name.absolute();
                 s.args.iter_mut().for_each(absolutize);
             }
             members.iter_mut().for_each(absolutize_member);
@@ -528,7 +528,7 @@ fn absolutize_decl(decl: &mut Decl) {
         } => {
             absolutize_params(type_params);
             for s in self_types {
-                s.name.absolute = true;
+                s.name = s.name.absolute();
                 s.args.iter_mut().for_each(absolutize);
             }
             members.iter_mut().for_each(absolutize_member);
@@ -556,18 +556,18 @@ fn absolutize_member(m: &mut Member) {
     match m {
         Member::MethodDefinition { overloads, .. } => {
             for o in overloads {
-                absolutize_method_type(std::rc::Rc::make_mut(&mut o.method_type));
+                absolutize_method_type(std::sync::Arc::make_mut(&mut o.method_type));
             }
         }
         Member::InstanceVariable { ty, .. }
         | Member::ClassInstanceVariable { ty, .. }
-        | Member::ClassVariable { ty, .. }
-        | Member::Attribute { ty, .. } => absolutize(ty),
+        | Member::ClassVariable { ty, .. } => absolutize(ty),
+        Member::Attribute { ty, .. } => absolutize(ty),
         Member::Mixin { name, args, .. } => {
-            name.absolute = true;
+            *name = name.absolute();
             args.iter_mut().for_each(absolutize);
         }
-        Member::Decl(d) => absolutize_decl(std::rc::Rc::make_mut(d)),
+        Member::Decl(d) => absolutize_decl(std::sync::Arc::make_mut(d)),
         _ => {}
     }
 }
@@ -599,7 +599,7 @@ fn absolutize(t: &mut RbsType) {
         TypeKind::ClassInstance { name, .. }
         | TypeKind::Interface { name, .. }
         | TypeKind::Alias { name, .. }
-        | TypeKind::ClassSingleton { name, .. } => name.absolute = true,
+        | TypeKind::ClassSingleton { name, .. } => *name = name.absolute(),
         _ => {}
     }
     for c in t.children_mut() {

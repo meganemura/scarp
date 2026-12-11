@@ -102,8 +102,8 @@ impl Corpus<'_> {
                         self.methods.push(line);
                     }
                 }
-                Member::Attribute { ty, .. }
-                | Member::InstanceVariable { ty, .. }
+                Member::Attribute { ty, .. } => self.ty(&vars, ty),
+                Member::InstanceVariable { ty, .. }
                 | Member::ClassInstanceVariable { ty, .. }
                 | Member::ClassVariable { ty, .. } => self.ty(&vars, ty),
                 Member::Decl(inner) => self.decl(&[], inner),

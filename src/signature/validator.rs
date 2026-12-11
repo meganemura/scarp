@@ -492,7 +492,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
         definition: &Definition,
     ) -> Rescued {
         self.validate_parent_variables(definition, (None, None, None));
-        let ancestors: std::rc::Rc<OneAncestors> = self
+        let ancestors: std::sync::Arc<OneAncestors> = self
             .builder
             .ancestor_builder()
             .one_instance_ancestors(name)?;

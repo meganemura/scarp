@@ -20,42 +20,72 @@ pub struct TypeNameData {
     pub name: String,
 }
 
-/// A type name, shared rather than copied: the type checker copies types far more often than
-/// it builds them, and a name copied by value costs an allocation for each of its parts.
+/// A type name, interned: every name with the same parts is the one value, kept for the
+/// life of the process. The type checker copies and compares names far more often than it
+/// builds them, so a name is a pointer that copies without a count and compares by
+/// address; and a name read from a signature is the same value on every worker thread,
+/// which shares the environment those signatures load into.
+// Not `Copy`, though a copy is a pointer: the code that copies names says so with `clone`,
+// as it did when a name was counted.
 #[derive(Clone)]
-pub struct TypeName(std::rc::Rc<TypeNameData>);
+pub struct TypeName(&'static TypeNameData);
 
 impl TypeName {
     pub fn from_data(data: TypeNameData) -> TypeName {
-        TypeName(std::rc::Rc::new(data))
+        TypeName(intern(data))
     }
+}
+
+type InternTable = std::collections::HashSet<&'static TypeNameData>;
+
+/// The names of every thread; a thread looks in its own table first, so the lock is taken
+/// once per name a thread meets, not once per name it builds.
+static INTERNED: std::sync::LazyLock<std::sync::Mutex<InternTable>> =
+    std::sync::LazyLock::new(Default::default);
+
+thread_local! {
+    static SEEN: std::cell::RefCell<InternTable> = std::cell::RefCell::default();
+}
+
+fn intern(data: TypeNameData) -> &'static TypeNameData {
+    if let Some(found) = SEEN.with(|s| s.borrow().get(&data).copied()) {
+        return found;
+    }
+    let found = {
+        let mut table = INTERNED.lock().unwrap_or_else(|e| e.into_inner());
+        match table.get(&data) {
+            Some(found) => *found,
+            None => {
+                let leaked: &'static TypeNameData = Box::leak(Box::new(data));
+                table.insert(leaked);
+                leaked
+            }
+        }
+    };
+    SEEN.with(|s| s.borrow_mut().insert(found));
+    found
 }
 
 impl std::ops::Deref for TypeName {
     type Target = TypeNameData;
     fn deref(&self) -> &TypeNameData {
-        &self.0
-    }
-}
-
-/// Writing through a shared name copies it first, so a name keeps value semantics.
-impl std::ops::DerefMut for TypeName {
-    fn deref_mut(&mut self) -> &mut TypeNameData {
-        std::rc::Rc::make_mut(&mut self.0)
+        self.0
     }
 }
 
 impl PartialEq for TypeName {
     fn eq(&self, other: &TypeName) -> bool {
-        std::rc::Rc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        std::ptr::eq(self.0, other.0)
     }
 }
 
 impl Eq for TypeName {}
 
+/// By address, which interning makes one per name. No table of names is read in the order
+/// of its hashes where that order would reach the output.
 impl std::hash::Hash for TypeName {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.hash(state)
+        std::ptr::hash(self.0, state)
     }
 }
 
@@ -67,7 +97,7 @@ impl PartialOrd for TypeName {
 
 impl Ord for TypeName {
     fn cmp(&self, other: &TypeName) -> std::cmp::Ordering {
-        self.0.cmp(&other.0)
+        self.0.cmp(other.0)
     }
 }
 
@@ -143,8 +173,10 @@ pub enum TypeKind {
     },
     Tuple(Vec<Type>),
     Record(Vec<(Literal, RecordField)>),
+    /// The function boxed: a proc type is rare, and its function inline made every type
+    /// larger by a third.
     Proc {
-        func: Function,
+        func: Box<Function>,
         block: Option<Box<Block>>,
         self_type: Option<Box<Type>>,
     },
@@ -170,11 +202,13 @@ pub struct Param {
 pub struct Params {
     pub required: Vec<Param>,
     pub optional: Vec<Param>,
-    pub rest: Option<Param>,
+    /// Boxed, as `rest_keywords` is: most functions have neither, and a `Param` inline made
+    /// every function's parameters nearly three times as large.
+    pub rest: Option<Box<Param>>,
     pub trailing: Vec<Param>,
     pub required_keywords: Vec<(String, Param)>,
     pub optional_keywords: Vec<(String, Param)>,
-    pub rest_keywords: Option<Param>,
+    pub rest_keywords: Option<Box<Param>>,
     pub forwarding: bool,
 }
 
@@ -229,7 +263,8 @@ pub struct TypeParam {
 pub struct MethodType {
     pub type_params: Vec<TypeParam>,
     pub func: Function,
-    pub block: Option<Block>,
+    /// Boxed: most method types take no block, and a block inline more than doubled them.
+    pub block: Option<Box<Block>>,
     pub loc: Loc,
 }
 
@@ -241,7 +276,7 @@ pub struct Annotation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comment {
-    pub string: String,
+    pub string: std::sync::Arc<str>,
     pub loc: Loc,
 }
 
@@ -263,7 +298,7 @@ pub enum Visibility {
 pub struct Overload {
     pub annotations: Vec<Annotation>,
     /// Shared with the definitions that take the overload as it is.
-    pub method_type: std::rc::Rc<MethodType>,
+    pub method_type: std::sync::Arc<MethodType>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,7 +329,7 @@ pub enum Member {
         kind: MethodKind,
         overloads: Vec<Overload>,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         overloading: bool,
         visibility: Visibility,
         loc: Loc,
@@ -303,19 +338,19 @@ pub enum Member {
     InstanceVariable {
         name: String,
         ty: Type,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
     ClassInstanceVariable {
         name: String,
         ty: Type,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
     ClassVariable {
         name: String,
         ty: Type,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
     Mixin {
@@ -323,18 +358,19 @@ pub enum Member {
         name: TypeName,
         args: Vec<Type>,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         name_loc: Loc,
     },
     Attribute {
         attr: AttrKind,
         name: String,
-        ty: Type,
+        /// Boxed: inline, it made every member larger.
+        ty: Box<Type>,
         ivar_name: IvarName,
         kind: MethodKind,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         visibility: Visibility,
         loc: Loc,
     },
@@ -345,12 +381,11 @@ pub enum Member {
         old_name: String,
         kind: MethodKind,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
-    /// Shared, so the environment's entry for a declaration without nested ones is the
-    /// declaration itself rather than a copy.
-    Decl(std::rc::Rc<Decl>),
+    /// Shared, so the declaration that holds it and the environment's entry for it hold one.
+    Decl(std::sync::Arc<Decl>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -375,7 +410,7 @@ pub enum Decl {
         super_class: Option<Super>,
         members: Vec<Member>,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         name_loc: Loc,
     },
@@ -385,7 +420,7 @@ pub enum Decl {
         self_types: Vec<ModuleSelf>,
         members: Vec<Member>,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         name_loc: Loc,
     },
@@ -394,7 +429,7 @@ pub enum Decl {
         type_params: Vec<TypeParam>,
         members: Vec<Member>,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         name_loc: Loc,
     },
@@ -403,7 +438,7 @@ pub enum Decl {
         type_params: Vec<TypeParam>,
         ty: Type,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         name_loc: Loc,
     },
@@ -411,21 +446,21 @@ pub enum Decl {
         name: TypeName,
         ty: Type,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
     Global {
         name: String,
         ty: Type,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
     },
     ClassAlias {
         new_name: TypeName,
         old_name: TypeName,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         new_name_loc: Loc,
         old_name_loc: Loc,
@@ -434,7 +469,7 @@ pub enum Decl {
         new_name: TypeName,
         old_name: TypeName,
         annotations: Vec<Annotation>,
-        comment: Option<Comment>,
+        comment: Option<Box<Comment>>,
         loc: Loc,
         new_name_loc: Loc,
         old_name_loc: Loc,
