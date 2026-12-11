@@ -439,7 +439,11 @@ fn timing(what: &str, since: std::time::Instant) {
 
 /// Where libraries come from when `steep` runs in the working directory: the rbs gem 4.2.0
 /// and the gems Ruby has installed, seen through the bundle when there is one.
-/// `SCARP_GEM_PATH` (directories joined with `:`) stands for `Gem.path`.
+/// `SCARP_GEM_PATH` (directories joined with `:`) stands for `Gem.path`. With
+/// `SCARP_RUBY_VERSION` (`RbConfig::CONFIG["ruby_version"]`) beside it, the path is taken as a
+/// Ruby without Bundler prints it, as the one scarp would start: the gem's `exe/scarp` passes
+/// both from the Ruby it runs in, so the binary starts no Ruby of its own and asks the Ruby the
+/// person ran.
 pub fn library_sources() -> Result<LibrarySources, String> {
     let cannot = |e: std::io::Error| {
         format!("cannot run ruby to find the gem paths (set SCARP_GEM_PATH): {e}")
@@ -461,10 +465,17 @@ pub fn library_sources() -> Result<LibrarySources, String> {
         ),
     };
     let rbs_dir = rbs_dir()?;
-    // A given `Gem.path` stands for the one `bundle exec` shows, so the bundle's own path is
-    // not added to it; the one Ruby prints without Bundler lacks that path.
+    // A given `Gem.path` without a Ruby version stands for the one `bundle exec` shows, so the
+    // bundle's own path is not added to it; the one Ruby prints without Bundler lacks that path.
+    // Under `bundle exec` the gem passes a version too, and the bundle's path is then added
+    // twice, which finds the same gems.
     let (paths, ruby_version): (Vec<PathBuf>, Option<String>) = match (given, gem_path_ruby) {
-        (Some(p), _) => (std::env::split_paths(&p).collect(), None),
+        (Some(p), _) => (
+            std::env::split_paths(&p).collect(),
+            std::env::var("SCARP_RUBY_VERSION")
+                .ok()
+                .filter(|v| !v.is_empty()),
+        ),
         (None, Some(ruby)) => {
             let out = ruby.wait_with_output().map_err(cannot)?;
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
