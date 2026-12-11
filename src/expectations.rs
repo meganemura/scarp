@@ -35,8 +35,11 @@ pub fn sort(diagnostics: &mut [Diagnostic]) {
 /// The YAML document for `files`, each a path and its diagnostics; files without diagnostics
 /// are left out, as Steep leaves them out.
 pub fn to_yaml(files: &[(String, Vec<Diagnostic>)]) -> String {
-    let files: Vec<(String, Vec<Diagnostic>)> =
-        files.iter().filter(|(_, ds)| !ds.is_empty()).cloned().collect();
+    let files: Vec<(String, Vec<Diagnostic>)> = files
+        .iter()
+        .filter(|(_, ds)| !ds.is_empty())
+        .cloned()
+        .collect();
     entries_to_yaml(files)
 }
 
@@ -51,7 +54,10 @@ fn entries_to_yaml(mut files: Vec<(String, Vec<Diagnostic>)>) -> String {
     for (path, mut ds) in files {
         sort(&mut ds);
         if ds.is_empty() {
-            out.push_str(&format!("- file: {}\n  diagnostics: []\n", scalar(&path, 2)));
+            out.push_str(&format!(
+                "- file: {}\n  diagnostics: []\n",
+                scalar(&path, 2)
+            ));
             continue;
         }
         out.push_str(&format!("- file: {}\n  diagnostics:\n", scalar(&path, 2)));
@@ -152,11 +158,7 @@ fn read(text: &str) -> Result<Vec<(String, Vec<Diagnostic>)>, String> {
 
 /// `Pathname#<=>`: the paths' bytes compared with `/` below every other byte.
 pub fn pathname_cmp(a: &str, b: &str) -> Ordering {
-    let key = |s: &str| -> Vec<u8> {
-        s.bytes()
-            .map(|c| if c == b'/' { 0 } else { c })
-            .collect()
-    };
+    let key = |s: &str| -> Vec<u8> { s.bytes().map(|c| if c == b'/' { 0 } else { c }).collect() };
     key(a).cmp(&key(b))
 }
 
@@ -304,7 +306,10 @@ mod tests {
             assert_eq!(ds.len(), 1, "{path}");
             assert_eq!(ds[0].message, m, "{path}");
             assert_eq!(ds[0].severity, Level::Hint);
-            assert_eq!((ds[0].start, ds[0].end), (diagnostic(m).start, diagnostic(m).end));
+            assert_eq!(
+                (ds[0].start, ds[0].end),
+                (diagnostic(m).start, diagnostic(m).end)
+            );
         }
     }
 

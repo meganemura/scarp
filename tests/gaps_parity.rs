@@ -28,7 +28,12 @@ fn compat(fixture: &str) -> Option<usize> {
         std::env::temp_dir().join(format!("scarp-gaps-{fixture}-{}", std::process::id()));
     let out = Command::new("bundle")
         .args(["exec", "ruby", "test/compat/run.rb", "--refresh", "--show"])
-        .args(["--severity-level", "hint", "--scarp", env!("CARGO_BIN_EXE_scarp")])
+        .args([
+            "--severity-level",
+            "hint",
+            "--scarp",
+            env!("CARGO_BIN_EXE_scarp"),
+        ])
         .arg(root.join("test/fixtures").join(fixture))
         .env("SCARP_COMPAT_TMP", &tmp)
         .env("BUNDLE_GEMFILE", root.join("Gemfile"))
@@ -119,7 +124,10 @@ fn save(command: &[&str], dir: &Path, file: &Path, args: &[&str]) {
         .arg("check")
         .args(args)
         .arg(format!("--save-expectations={}", file.display()))
-        .env("BUNDLE_GEMFILE", concat!(env!("CARGO_MANIFEST_DIR"), "/Gemfile"))
+        .env(
+            "BUNDLE_GEMFILE",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/Gemfile"),
+        )
         .current_dir(dir)
         .output()
         .unwrap();
@@ -148,7 +156,10 @@ fn save_expectations_merges_into_an_existing_file() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
     copy_dir(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/save_expectations")),
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test/fixtures/save_expectations"
+        )),
         &dir,
     );
     let steep = ["bundle", "exec", "steep"];
@@ -156,7 +167,10 @@ fn save_expectations_merges_into_an_existing_file() {
     let seed = dir.join("seed.yml");
     save(&steep, &dir, &seed, &["--severity-level=hint"]);
     let seed_text = std::fs::read_to_string(&seed).unwrap();
-    assert!(seed_text.contains("lib/gone.rb") && seed_text.contains("|"), "{seed_text}");
+    assert!(
+        seed_text.contains("lib/gone.rb") && seed_text.contains("|"),
+        "{seed_text}"
+    );
 
     std::fs::remove_file(dir.join("lib/gone.rb")).unwrap();
     std::fs::write(dir.join("lib/fixed.rb"), "1 + 1\n").unwrap();
