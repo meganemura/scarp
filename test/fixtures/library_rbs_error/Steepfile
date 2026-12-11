@@ -1,0 +1,49 @@
+D = Steep::Diagnostic
+
+# A library that does not parse, and no signature file to load after it.
+target :broken_alone do
+  repo_path "vendor/rbs"
+  library "broken"
+  check "lib/broken_alone"
+end
+
+# The same library, with signature files that load after it on the core alone.
+target :broken_with_sig do
+  unreferenced!
+  repo_path "vendor/rbs"
+  library "broken"
+  signature "sig/with_broken"
+  check "lib/broken_with_sig"
+end
+
+# A library whose class names a superclass nobody declares.
+target :orphan_with_sig do
+  unreferenced!
+  repo_path "vendor/rbs"
+  library "orphan"
+  signature "sig/with_orphan"
+  check "lib/orphan_with_sig"
+end
+
+# The same library without signature files: its ancestors are never built up front.
+target :orphan_alone do
+  repo_path "vendor/rbs"
+  library "orphan"
+  check "lib/orphan_alone"
+end
+
+target :silent do
+  repo_path "vendor/rbs"
+  library "broken"
+  check "lib/silent"
+  configure_code_diagnostics(D::Ruby.silent)
+end
+
+# The library's class is a superclass in the project: on the core alone it is missing.
+target :broken_with_sub do
+  unreferenced!
+  repo_path "vendor/rbs"
+  library "broken"
+  signature "sig/with_broken_sub"
+  check "lib/broken_with_sub"
+end

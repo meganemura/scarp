@@ -1,0 +1,4 @@
+class Mine
+  def y: () -> Integer
+  def b: () -> Broken
+end

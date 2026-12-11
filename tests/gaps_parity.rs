@@ -98,3 +98,13 @@ fn resolve_type_names_directive_tree() {
         );
     }
 }
+
+/// A library that does not parse, or whose classes' ancestors fail, makes each Ruby file of
+/// the target report `Ruby::LibraryRBSError` where Steep's signature status says so, and
+/// leaves the target on the core alone where the project's signature files load after it.
+#[test]
+fn library_rbs_errors() {
+    if let Some(n) = compat("library_rbs_error") {
+        assert!(n >= 12, "Steep reports {n} diagnostics");
+    }
+}

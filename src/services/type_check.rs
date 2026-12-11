@@ -332,6 +332,37 @@ pub fn format(d: &RubyDiagnostic, config: &RubyConfig, text: &SourceText) -> Opt
     })
 }
 
+/// `TypeCheckService#typecheck_source` of a target whose signatures did not load for errors
+/// in library files: one `Ruby::LibraryRBSError` for each, on the whole file as read. Steep
+/// reads the file only as text here, so a file that does not parse gets them too.
+pub fn library_rbs_errors(code: &[u8], errors: &[Kind], config: &RubyConfig) -> Vec<Diagnostic> {
+    let text = SourceText::new(code);
+    // `RBS::Location.new(buffer:, start_pos: 0, end_pos: text.size)`, characters of the text
+    // as read.
+    let size = String::from_utf8_lossy(code).chars().count();
+    let (start, end) = (text.rbs_position(0), text.rbs_position(size));
+    errors
+        .iter()
+        .filter_map(|kind| {
+            let d = RubyDiagnostic {
+                kind: kind.clone(),
+                node_type: None,
+                location: None,
+                node_id: None,
+                call: None,
+            };
+            Some(Diagnostic {
+                start,
+                end,
+                severity: severity_for(config, &d)?,
+                message: d.full_message(),
+                code: d.diagnostic_code(),
+                call: None,
+            })
+        })
+        .collect()
+}
+
 /// `DriverHelper#keep_diagnostic?`: whether `steep check --severity-level` keeps a diagnostic;
 /// `None` is the `hint` level, which keeps everything.
 pub fn keep_diagnostic(d: &Diagnostic, severity_level: Option<Level>) -> bool {

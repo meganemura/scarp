@@ -135,7 +135,8 @@ pub fn worker_jobs(project: &Steepfile, workers: usize) -> Vec<Vec<Job>> {
 /// A target's Ruby file (its text and path) checked with a worker's subtyping cache.
 type CheckRuby<'x> = Box<dyn FnMut(&[u8], &str, &mut Cache) -> Vec<Diagnostic> + 'x>;
 /// A target's signature file validated with a worker's subtyping cache.
-type Validate<'x> = Box<dyn Fn(&str, &mut Cache) -> Vec<Diagnostic> + 'x>;
+/// `None` for a target whose status leaves the file's diagnostics to `check_target`.
+type Validate<'x> = Box<dyn Fn(&str, &mut Cache) -> Option<Vec<Diagnostic>> + 'x>;
 
 /// What one target offers the workers: its Ruby files checked against its signatures, its
 /// signature files validated, and its shapes forgotten when a new worker starts. `None` in its
@@ -277,7 +278,9 @@ fn load_targets(
                             target.ruby_config_for(path),
                         )
                     }),
-                    validate: Box::new(move |path, cache| loaded.validate_signature(path, cache)),
+                    validate: Box::new(move |path, cache| {
+                        Some(loaded.validate_signature(path, cache))
+                    }),
                     forget_shapes: Box::new(move || hierarchy.builder().clear()),
                 }));
                 inner = Some(load_targets(
@@ -290,8 +293,22 @@ fn load_targets(
                     &mut found_inner,
                 ));
             }
-            Signatures::Failed => {
-                list.push(None);
+            Signatures::Failed { library_errors } => {
+                if library_errors.is_empty() {
+                    list.push(None);
+                } else {
+                    list.push(Some(TargetWork {
+                        check_ruby: Box::new(move |code, path, _| {
+                            type_check::library_rbs_errors(
+                                code,
+                                &library_errors,
+                                target.ruby_config_for(path),
+                            )
+                        }),
+                        validate: Box::new(|_, _| None),
+                        forget_shapes: Box::new(|| {}),
+                    }));
+                }
                 inner = Some(load_targets(
                     project,
                     sources,
@@ -348,8 +365,9 @@ fn run_workers(
                     continue;
                 };
                 if job.signature {
-                    let ds = (w.validate)(&job.path, cache);
-                    found.signatures.insert(job.path.clone(), ds);
+                    if let Some(ds) = (w.validate)(&job.path, cache) {
+                        found.signatures.insert(job.path.clone(), ds);
+                    }
                 } else {
                     let full = project.base_dir.join(&job.path);
                     let code = std::fs::read(&full)

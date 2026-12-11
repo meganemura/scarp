@@ -289,7 +289,15 @@ impl Loader {
         }
     }
 
-    /// Steep's `Target.construct_env_loader`: the repository and the core of a target's
+/// `EnvironmentLoader.new(core_root: loader.core_root)`: the core this loader reads and
+/// nothing else, which Steep falls back to when a library does not parse.
+pub fn core_only(&self, rbs_dir: &Path) -> Loader {
+    let mut loader = Loader::new(rbs_dir);
+    loader.core_root = self.core_root.clone();
+    loader
+}
+
+/// Steep's `Target.construct_env_loader`: the repository and the core of a target's
     /// library options (paths absolute already), its libraries, and its collection.
     pub fn for_target(
         rbs_dir: &Path,

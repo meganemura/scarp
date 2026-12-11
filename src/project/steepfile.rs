@@ -128,9 +128,17 @@ impl Steepfile {
         target.options.as_ref().unwrap_or(&self.global_options)
     }
 
-    /// `Project#absolute_path`.
+    /// `Project#absolute_path`. Steep's `base_dir` is absolute, and the path names a library
+    /// file in messages (`Ruby::LibraryRBSError`), so a relative one is made absolute too.
     pub fn absolute_path(&self, path: &Path) -> PathBuf {
-        clean(&self.base_dir.join(path))
+        let base = if self.base_dir.is_absolute() {
+            self.base_dir.clone()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&self.base_dir))
+                .unwrap_or_else(|_| self.base_dir.clone())
+        };
+        clean(&base.join(path))
     }
 }
 

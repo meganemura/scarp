@@ -1,0 +1,6 @@
+class Orphan < Missing
+  def x: () -> Integer
+end
+
+class Lonely < Nowhere
+end

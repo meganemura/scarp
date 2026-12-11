@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use super::validator::Validator;
 use crate::diagnostic::Diagnostic;
+use crate::diagnostic::ruby::Kind as RubyKind;
 use crate::diagnostic::signature::{SignatureDiagnostic, from_rbs_error, syntax_error};
 use crate::interface::EnvHierarchy;
 use crate::project::Steepfile;
@@ -60,7 +61,11 @@ pub enum Signatures<'a, 'e> {
     /// what validating one of the target's signature files needs.
     Loaded(LoadedTarget<'a, 'e>),
     /// A syntax or ancestor error left no subtyping: Steep checks no Ruby file of the target.
-    Failed,
+    /// The errors among them that are in library files, not the project's, each become a
+    /// `Ruby::LibraryRBSError` on every Ruby file of the target.
+    Failed {
+        library_errors: Vec<RubyKind>,
+    },
 }
 
 /// A target in `LoadedStatus`.
@@ -238,9 +243,9 @@ pub fn check_target(
     sources: &LibrarySources,
     mut ruby: Option<OnSignatures<'_>>,
 ) -> Result<HashMap<String, Vec<Diagnostic>>, String> {
-    let failed = |ruby: &mut Option<OnSignatures<'_>>| {
+    let failed = |ruby: &mut Option<OnSignatures<'_>>, library_errors: Vec<RubyKind>| {
         if let Some(f) = ruby.as_mut() {
-            f(Signatures::Failed);
+            f(Signatures::Failed { library_errors });
         }
     };
     let target = &project.targets[index];
@@ -267,12 +272,28 @@ pub fn check_target(
     let mut loader = target_loader(project, target, sources)?;
     let mut env = match resolved_libraries(&mut loader) {
         Ok(Some(env)) => env,
-        // A library that does not parse leaves Steep with only the core and
-        // a diagnostic on the library's own file, which is no project file.
-        // Steep would also report `Ruby::LibraryRBSError` on each Ruby file then; not ported.
-        Err(LoadError::Parse { .. }) => {
-            failed(&mut ruby);
-            return Ok(out);
+        // `SignatureService.load_from` rescues a library that does not parse: the service
+        // starts from the core alone, in `SyntaxErrorStatus` with the library's error. The
+        // project's signature files, when the target loads any, are then added to the core as
+        // to any environment, and the error is gone with that status. Without them the status
+        // stays, and every Ruby file reports the library's error.
+        Err(LoadError::Parse { path, error }) => {
+            if loaded.is_empty() {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let index = LineIndex::new(&text);
+                let name = path.display().to_string();
+                let d = syntax_error(&name, &text, &index, &error);
+                let (line, column) = index.line_col(error.token.start);
+                failed(
+                    &mut ruby,
+                    vec![library_rbs_error(&d, format!("{name}:{line}:{column}"))],
+                );
+                return Ok(out);
+            }
+            match resolved_libraries(&mut loader.core_only(&sources.rbs_dir)) {
+                Ok(Some(env)) => env,
+                _ => return Err("cannot load the core signatures".to_string()),
+            }
         }
         Err(e) => {
             return Err(format!(
@@ -324,7 +345,7 @@ pub fn check_target(
         for (i, d) in &syntax_errors {
             report(&mut out, *i, d, &files[*i].2);
         }
-        failed(&mut ruby);
+        failed(&mut ruby, Vec::new());
         return Ok(out);
     }
 
@@ -335,19 +356,35 @@ pub fn check_target(
             errors.push(e);
         }
     }
-    if let Err(e) = env.validate_type_params() {
+    if !loaded.is_empty()
+        && let Err(e) = env.validate_type_params()
+    {
         errors.push(e);
     }
     let file_of = |d: &SignatureDiagnostic| d.file().and_then(|f| f.checked_sub(base));
+    // `typecheck_source`'s `library_errors`: the diagnostics located in a file the
+    // environment loaded before the project's.
+    let library_error_of = |d: &SignatureDiagnostic, env: &Environment| {
+        let file = d.file().filter(|f| *f < base)?;
+        let source = env.file(file);
+        let (line, column) = source.line_index().line_col(d.location?.start);
+        Some(library_rbs_error(
+            d,
+            format!("{}:{line}:{column}", source.path.display()),
+        ))
+    };
     if !errors.is_empty() {
+        let mut library_errors = Vec::new();
         for e in &errors {
-            if let Some(d) = from_rbs_error(e)
-                && let Some(i) = file_of(&d)
-            {
-                report(&mut out, i, &d, &files[i].2);
+            if let Some(d) = from_rbs_error(e) {
+                if let Some(i) = file_of(&d) {
+                    report(&mut out, i, &d, &files[i].2);
+                } else if let Some(k) = library_error_of(&d, &env) {
+                    library_errors.push(k);
+                }
             }
         }
-        failed(&mut ruby);
+        failed(&mut ruby, library_errors);
         return Ok(out);
     }
     let unresolved_env = env;
@@ -356,35 +393,41 @@ pub fn check_target(
         .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
     let builder = DefinitionBuilder::new(&env);
 
-    // "Pre-loading one ancestors" of every class and interface.
+    // "Pre-loading one ancestors" of every class and interface. A target that loads
+    // no signature file is never updated, so its library's ancestors are not built up front.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
     let ab = builder.ancestor_builder();
-    for name in env.class_decls.keys() {
-        if let Err(e) = ab.one_instance_ancestors(name) {
-            errors.push(e);
+    if !loaded.is_empty() {
+        for name in env.class_decls.keys() {
+            if let Err(e) = ab.one_instance_ancestors(name) {
+                errors.push(e);
+            }
+            if let Err(e) = ab.one_singleton_ancestors(name) {
+                errors.push(e);
+            }
         }
-        if let Err(e) = ab.one_singleton_ancestors(name) {
-            errors.push(e);
-        }
-    }
-    for name in env.interface_decls.keys() {
-        if let Err(e) = ab.one_interface_ancestors(name) {
-            errors.push(e);
+        for name in env.interface_decls.keys() {
+            if let Err(e) = ab.one_interface_ancestors(name) {
+                errors.push(e);
+            }
         }
     }
     if !errors.is_empty() {
         let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+        let mut library_errors = Vec::new();
         for e in &errors {
             if !seen.insert((e.class_name(), e.message(&env))) {
                 continue;
             }
-            if let Some(d) = from_rbs_error(e)
-                && let Some(i) = file_of(&d)
-            {
-                report(&mut out, i, &d, &files[i].2);
+            if let Some(d) = from_rbs_error(e) {
+                if let Some(i) = file_of(&d) {
+                    report(&mut out, i, &d, &files[i].2);
+                } else if let Some(k) = library_error_of(&d, &env) {
+                    library_errors.push(k);
+                }
             }
         }
-        failed(&mut ruby);
+        failed(&mut ruby, library_errors);
         return Ok(out);
     }
 
@@ -420,6 +463,16 @@ pub fn check_target(
         }
     }
     Ok(out)
+}
+
+/// `Diagnostic::Ruby::LibraryRBSError` of a signature diagnostic in a library file, whose
+/// position is `path:line:column` of its start. Signature diagnostics have no detail lines.
+fn library_rbs_error(d: &SignatureDiagnostic, position: String) -> RubyKind {
+    RubyKind::LibraryRbsError {
+        header_line: d.header_line(),
+        position: Some(position),
+        detail: None,
+    }
 }
 
 fn files_path(files: &[(String, String, LineIndex)], i: usize) -> String {
