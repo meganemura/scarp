@@ -67,13 +67,20 @@ if projects.empty?
     .map { Project.new(dir: _1, name: File.join("smoke", File.basename(_1)), real: false) }
 end
 
+# `Ruby::UnexpectedError` carries the Ruby backtrace of the exception Steep rescued, which names
+# Steep's own files and lines; scarp has no Ruby stack to print, so only the first line (the
+# exception and its message) is compared.
+def comparable_message(code, message)
+  code == "Ruby::UnexpectedError" ? message.lines.first.chomp : message
+end
+
 def diagnostics_of(path)
   return [] unless File.file?(path)
   (YAML.load_file(path) || []).flat_map do |entry|
     entry.fetch("diagnostics").map do |d|
       r = d.fetch("range")
       [entry.fetch("file"), r["start"]["line"], r["start"]["character"], r["end"]["line"], r["end"]["character"],
-       d.fetch("severity"), d.fetch("code"), d.fetch("message")]
+       d.fetch("severity"), d.fetch("code"), comparable_message(d.fetch("code"), d.fetch("message"))]
     end
   end
 end
