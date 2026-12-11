@@ -4,7 +4,7 @@ A release publishes the gems to RubyGems, then creates the `v<version>` tag and 
 `.github/workflows/release.yml` does all three.
 Nobody pushes a `v*` tag or runs `gem push` by hand.
 
-A release is seven gems of one version: one per platform with a binary (see [gem.md](gem.md)), and the gem of the `ruby` platform.
+A release is four gems of one version: one per platform with a binary (see [gem.md](gem.md)), and the gem of the `ruby` platform.
 CI builds and tests them on the release commit; the release pushes those same files.
 
 ## Cut a release
@@ -18,7 +18,7 @@ CI builds and tests them on the release commit; the release pushes those same fi
    Its `native` jobs build the binary of each platform on a runner of that platform, build the gem around it, and run the installed gem; its `ruby-platform` job builds the gem with no binary.
    Each keeps its gem as an artifact of the run.
 4. Approve the `release` environment when the `publish` job asks for it.
-   The job downloads the seven gems, checks that each is there, and pushes them to RubyGems with trusted publishing: the platform gems first, the `ruby` gem last, so a supported platform never meets a version that has only the gem with no binary.
+   The job downloads the four gems, checks that each is there, and pushes them to RubyGems with trusted publishing: the platform gems first, the `ruby` gem last, so a supported platform never meets a version that has only the gem with no binary.
 5. The `release` job creates the tag on the released commit and a GitHub Release whose notes are the `CHANGELOG.md` section.
 
 The first version is the one `lib/scarp/version.rb` already holds, 0.1.0.

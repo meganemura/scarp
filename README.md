@@ -27,7 +27,7 @@ Known gaps: RBS inline declarations in Ruby files, and Ruby source with non-ASCI
 
 ## Install
 
-scarp is a gem with a prebuilt binary for macOS (arm64, x86_64) and Linux (x86_64, aarch64; glibc and musl):
+scarp is a gem with a prebuilt binary for macOS on Apple silicon and Linux (x86_64, aarch64, glibc 2.35 or later):
 
 ```ruby
 # Gemfile

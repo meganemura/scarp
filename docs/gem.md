@@ -10,14 +10,11 @@ There is no C extension: Ruby talks to scarp through a process.
 | Gem platform | Rust target | Built on |
 | --- | --- | --- |
 | `arm64-darwin` | `aarch64-apple-darwin` | `macos-15` |
-| `x86_64-darwin` | `x86_64-apple-darwin` | `macos-15-intel` |
 | `x86_64-linux-gnu` | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` (glibc 2.35) |
 | `aarch64-linux-gnu` | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` (glibc 2.35) |
-| `x86_64-linux-musl` | `x86_64-unknown-linux-musl` | `ubuntu-24.04`, static, with `musl-gcc` |
-| `aarch64-linux-musl` | `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm`, static, with `musl-gcc` |
 
 Each binary is built on a runner of its platform, not with a cross toolchain, so the C parsers of `ruby-prism-sys` and `ruby-rbs-sys` are compiled by the platform's own compiler.
-Windows has no build.
+Only macOS on Apple silicon and Linux with glibc have a build: Intel macOS, musl Linux (such as Alpine), and Windows do not.
 RubyGems picks the gem of the local platform; on any other platform it installs the `ruby` gem, whose `scarp` stops with exit status 127 and names the platforms that have a binary.
 
 `script/build-platform-gem PLATFORM BINARY` builds one platform gem into `pkg/`, and `script/build-platform-gem ruby` the `ruby` gem.

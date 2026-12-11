@@ -10,11 +10,8 @@ module Scarp
   # The platforms a gem with a binary is built for, by Gem::Platform name.
   NATIVE_PLATFORMS = %w[
     arm64-darwin
-    x86_64-darwin
     x86_64-linux-gnu
     aarch64-linux-gnu
-    x86_64-linux-musl
-    aarch64-linux-musl
   ].freeze
 
   class Error < StandardError

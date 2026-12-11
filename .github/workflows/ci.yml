@@ -64,10 +64,6 @@ jobs:
           - platform: arm64-darwin
             runner: macos-15
             target: aarch64-apple-darwin
-          # GitHub's last Intel macOS image; macos-13 is retired.
-          - platform: x86_64-darwin
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
           # Ubuntu 22.04's glibc 2.35 is the oldest the binary then needs, so it runs on
           # Debian 12 and Ubuntu 22.04 too.
           - platform: x86_64-linux-gnu
@@ -76,15 +72,6 @@ jobs:
           - platform: aarch64-linux-gnu
             runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-          # A static binary, for Alpine and other musl systems.
-          - platform: x86_64-linux-musl
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-            musl: true
-          - platform: aarch64-linux-musl
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            musl: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
@@ -103,37 +90,15 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target "${{ matrix.target }}"
           rustup default "$RUST_VERSION"
-      - name: Install musl-gcc
-        if: matrix.musl
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
       - name: Build the binary
-        run: |
-          if [ "${{ matrix.musl }}" = true ]; then
-            target_env=$(echo "${{ matrix.target }}" | tr - _)
-            export "CC_${target_env}=musl-gcc"
-          fi
-          cargo build --release --locked --target "${{ matrix.target }}"
+        run: cargo build --release --locked --target "${{ matrix.target }}"
       - name: Build the gem
         run: script/build-platform-gem "${{ matrix.platform }}" "target/${{ matrix.target }}/release/scarp"
       # The fixture loads the core signatures of the rbs gem 4.2.0, which the gem leaves to the
       # person's Ruby.
       - run: gem install rbs --version 4.2.0 --no-document
       - name: Run the installed gem
-        if: ${{ !matrix.musl }}
         run: script/smoke-gem pkg/scarp-*-${{ matrix.platform }}.gem
-      # This Ruby is built for glibc, so RubyGems will not install a musl gem; the binary is
-      # static and runs here as it is.
-      - name: Run the musl binary
-        if: matrix.musl
-        working-directory: test/fixtures/json_output
-        run: |
-          set +e
-          "$GITHUB_WORKSPACE/target/${{ matrix.target }}/release/scarp" check
-          status=$?
-          set -e
-          test "$status" = 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gem-${{ matrix.platform }}

@@ -102,7 +102,7 @@ jobs:
           TAG: ${{ needs.check.outputs.tag }}
         run: |
           version="${TAG#v}"
-          for platform in arm64-darwin x86_64-darwin x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-musl aarch64-linux-musl; do
+          for platform in arm64-darwin x86_64-linux-gnu aarch64-linux-gnu; do
             test -f "pkg/scarp-$version-$platform.gem"
           done
           test -f "pkg/scarp-$version.gem"

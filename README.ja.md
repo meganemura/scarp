@@ -30,7 +30,7 @@ Rust で書いた Ruby の型検査器です。
 
 ## インストール
 
-scarp は、macOS(arm64、x86_64)と Linux(x86_64、aarch64。glibc と musl)向けにビルド済みのバイナリを入れた gem です。
+scarp は、Apple シリコンの macOS と Linux(x86_64、aarch64。glibc 2.35 以降)向けにビルド済みのバイナリを入れた gem です。
 
 ```ruby
 # Gemfile
