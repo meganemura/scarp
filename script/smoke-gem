@@ -7,6 +7,8 @@
 set -eu
 gem_file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 root=$(cd "$(dirname "$0")/.." && pwd)
+# On macOS the temporary folder is behind a symlink (/var is /private/var), so the paths are
+# compared after they are resolved.
 home=$(mktemp -d)
 trap 'rm -rf "$home"' EXIT
 
@@ -29,7 +31,7 @@ fi
 ruby -e '
   require "scarp"
   result = Scarp.check(calls: true)
-  abort "Scarp.check ran #{Scarp.executable}, which is not the installed gem binary" unless Scarp.executable.start_with?(ENV.fetch("GEM_HOME"))
+  abort "Scarp.check ran #{Scarp.executable}, which is not the installed gem binary" unless File.realpath(Scarp.executable).start_with?(File.realpath(ENV.fetch("GEM_HOME")))
   abort "Scarp.check found no diagnostics" if result.diagnostics.empty?
   abort "Scarp.check found no calls" if result.files.filter_map(&:calls).flatten.empty?
   puts "Scarp.check: #{result.diagnostics.size} diagnostics in #{result.files.size} files from #{Scarp.executable}"
