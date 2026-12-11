@@ -54,6 +54,8 @@ pub struct Diagnostic {
     pub message: String,
     /// `Ruby::NoMethod`, `RBS::DuplicatedMethodDefinition`, and so on.
     pub code: String,
+    /// The call a Ruby diagnostic sits on, kept only for `scarp check --format=json`.
+    pub call: Option<Box<crate::json_output::CallInfo>>,
 }
 
 /// The Ruby diagnostics configuration of a target: a severity, or none to hide it, per

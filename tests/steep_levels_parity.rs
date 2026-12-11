@@ -128,6 +128,7 @@ fn ours(path: &str, file: &Path) -> String {
                         },
                         severity,
                         message: String::new(),
+                        call: None,
                         code: format!("Ruby::{diagnostic}"),
                     };
                     levels

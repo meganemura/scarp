@@ -34,7 +34,11 @@ Rust で書いた Ruby の型検査器です。
 scarp check                       # `steep check` と同じ
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
 scarp check --jobs=2              # Steep を 2 ワーカーで動かしたときと同じ番号で型変数を付ける
+scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
 ```
+
+`--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
+形式は [docs/json-output.md](docs/json-output.md) にあります。
 
 core と stdlib のシグネチャは、入っている rbs 4.2.0 gem から読みます(`SCARP_RBS_DIR` で場所を変えられます)。
 

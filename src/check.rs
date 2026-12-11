@@ -28,6 +28,10 @@ pub struct Options {
     /// `--jobs`, and the `CI` environment variable's cap: how many type check workers Steep
     /// would start, which decides how fresh type variables are numbered.
     pub jobs: JobsOption,
+    /// `--format=json`: write `json_output::document` instead of the console report.
+    pub json: bool,
+    /// `--output PATH`: where the JSON document goes; standard output without it.
+    pub output: Option<PathBuf>,
 }
 
 /// One file a target checks, with what scarp found in it.
@@ -461,6 +465,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     timing("steepfile loaded", started);
     let sources = library_sources()?;
     timing("library sources found", started);
+    crate::json_output::set_recording(options.json);
     let mut checked = check(
         &project,
         &sources,
@@ -482,9 +487,14 @@ pub fn run(options: &Options) -> Result<i32, String> {
             .map(|c| (c.path.clone(), c.diagnostics.clone()))
             .collect();
         std::fs::write(path, crate::expectations::to_yaml(&files)).map_err(|e| e.to_string())?;
-        println!("Saved expectations in {}...", display(path));
         timing("saved", started);
-        return Ok(0);
+        if !options.json {
+            println!("Saved expectations in {}...", display(path));
+            return Ok(0);
+        }
+    }
+    if options.json {
+        return write_json(&project, &checked, options.output.as_deref());
     }
     let total: usize = checked.iter().map(|c| c.diagnostics.len()).sum();
     if total == 0 {
@@ -506,6 +516,44 @@ pub fn run(options: &Options) -> Result<i32, String> {
         );
         Ok(1)
     }
+}
+
+/// `--format=json`: the files `--save-expectations` writes, each with every diagnostic kept,
+/// and the exit status of the console report (1 when anything is reported).
+fn write_json(
+    project: &Steepfile,
+    checked: &[Checked],
+    output: Option<&Path>,
+) -> Result<i32, String> {
+    let saved = expectation_files(project);
+    let signatures: std::collections::HashSet<String> =
+        crate::signature::service::signature_paths(project)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+    let mut seen = std::collections::HashSet::new();
+    let files: Vec<crate::json_output::File<'_>> = checked
+        .iter()
+        // A file two targets list is checked once; the first entry carries its diagnostics.
+        .filter(|c| saved.contains(&c.path) && seen.insert(c.path.as_str()))
+        .map(|c| crate::json_output::File {
+            path: &c.path,
+            signature: signatures.contains(&c.path),
+            diagnostics: &c.diagnostics,
+        })
+        .collect();
+    let text = crate::json_output::document(&files);
+    match output {
+        Some(path) => std::fs::write(path, text)
+            .map_err(|e| format!("cannot write {}: {e}", display(path)))?,
+        None => {
+            use std::io::Write;
+            std::io::stdout()
+                .write_all(text.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(i32::from(checked.iter().any(|c| !c.diagnostics.is_empty())))
 }
 
 /// `DiagnosticPrinter::CodeFormatter#print` without colors, as Rainbow prints when the output
