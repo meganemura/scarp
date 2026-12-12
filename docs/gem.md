@@ -1,11 +1,11 @@
-# The scarp gem
+# The Scarp gem
 
-scarp is an experiment, not ready for real use; see the warning at the top of the [README](../README.md).
+Scarp is an experiment, not ready for real use; see the warning at the top of the [README](../README.md).
 
-scarp ships as a Ruby gem with a prebuilt binary, in the shape of tailwindcss-ruby: one gem per platform, each with the binary for that platform, and one gem of the `ruby` platform with no binary.
+Scarp ships as a Ruby gem with a prebuilt binary, in the shape of tailwindcss-ruby: one gem per platform, each with the binary for that platform, and one gem of the `ruby` platform with no binary.
 Parsing, type checking, and diagnostics stay in the binary.
 The gem's Ruby code finds and runs the binary, and reads its JSON.
-There is no C extension: Ruby talks to scarp through a process.
+There is no C extension: Ruby talks to Scarp through a process.
 
 ## Platforms
 
@@ -27,14 +27,14 @@ CI's `native` jobs run both for each platform, and keep the gems as artifacts th
 
 - `exe/scarp` finds the binary (`Scarp.executable`) and replaces itself with it, passing every argument.
 - `Scarp.check` runs `scarp check --format=json` and returns `Scarp::Result`, built from the document of [json-output.md](json-output.md) as `Data` values. It needs only the `json`, `open3`, and `tempfile` libraries of Ruby.
-- `sig/scarp.rbs` types that API. CI checks `lib/` against it with Steep (`bundle exec steep check`, with the `Steepfile` at the root) and with scarp.
+- `sig/scarp.rbs` types that API. CI checks `lib/` against it with Steep (`bundle exec steep check`, with the `Steepfile` at the root) and with Scarp.
 - `Scarp.command_env` passes the binary what this Ruby knows about installed gems.
 
 `SCARP_EXECUTABLE` names another binary, such as one built with `cargo build --release`.
 
 ## What the gem passes to the binary
 
-scarp reads library signatures from installed gems: the core and stdlib signatures of the rbs gem 4.2.0, and the `sig/` directory of each gem a Steepfile's `library` names (`src/rbs/gems.rs`).
+Scarp reads library signatures from installed gems: the core and stdlib signatures of the rbs gem 4.2.0, and the `sig/` directory of each gem a Steepfile's `library` names (`src/rbs/gems.rs`).
 Run alone, the binary starts a `ruby` to ask for `Gem.path` and the rbs gem's directory (`src/check.rs`, `library_sources` and `rbs_dir`).
 Run from the gem, it would ask the `ruby` on `PATH`, which may not be the Ruby the person runs.
 So `exe/scarp` and `Scarp.check` set these, unless they are set already:

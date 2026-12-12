@@ -1,4 +1,4 @@
-# A hybrid of Steep and scarp
+# A hybrid of Steep and Scarp
 
 The question: instead of replacing `steep check` with `scarp check`, can Steep be patched so that only its slowest part runs in scarp?
 This note measures where `steep check` spends its time, weighs four cut points, and reports a prototype of the most promising one.
@@ -8,7 +8,7 @@ It is a prototype: it has no automated test, and its protocol and options can ch
 
 ## How it was measured
 
-- Project: Steep v2.1.0's own repository (215 Ruby files, 226 signature files, three targets), a copy of the compatibility corpus, with `BUNDLE_GEMFILE` set to scarp's Gemfile (steep 2.1.0, rbs 4.2.0) and `LANG=C.UTF-8`.
+- Project: Steep v2.1.0's own repository (215 Ruby files, 226 signature files, three targets), a copy of the compatibility corpus, with `BUNDLE_GEMFILE` set to Scarp's Gemfile (steep 2.1.0, rbs 4.2.0) and `LANG=C.UTF-8`.
 - Command: `bundle exec steep check --severity-level=hint --save-expectations=...`, which writes 3117 diagnostics.
 - Machine: 4 vCPUs (Xeon 2.1 GHz), Ruby 3.3.6. Other jobs shared the machine during every run: the one-minute load average was 3 to 8 before each run. Wall times therefore vary by 20 % or more between runs of the same command; each comparison below was run in alternation, and CPU times are given where they are steadier.
 - No profiler gem is installed, and none was added. `prototype/hybrid-steep/profile.rb`, loaded with `-r` through `RUBYOPT`, prepends timing wrappers onto Steep and RBS methods once `require "steep"` returns. It charges thread CPU time to the innermost wrapped method (exclusive), so the rows of one process add up to its CPU time, and it also keeps the time of the outermost call of each category (inclusive). Each process, the master and every forked worker, writes one JSON file at exit; `report.rb` prints them.
@@ -74,18 +74,18 @@ Warm caches save only 21 %: an editor's re-check of one file costs about what th
 
 ## 2. The cut points
 
-### (a) All of `steep check` in scarp
+### (a) All of `steep check` in Scarp
 
 Exists: `scarp check` writes the same YAML. 1.7 to 2.0 s wall in the runs below, against 52 to 87 s for Steep under the same load.
 Cost: none of Steep's runtime remains, so the LSP, `steep stats`, `steep annotations`, and the rest are not covered, and every behavior has to be ported.
 
-### (b) Per file: the worker asks scarp for a file's diagnostics
+### (b) Per file: the worker asks Scarp for a file's diagnostics
 
 Patch `Steep::Services::TypeCheckService#typecheck_source` (and optionally `#validate_signature`) in each worker so that it sends the file's current text to a resident `scarp serve` and builds Steep diagnostic objects from the answer. Steep keeps its master, Steepfile, job assignment, LSP messages, severity configuration, formatter, and output.
 
 What crosses per file: the path, the target name, and the text (one write), and the diagnostics as JSON (one line). That is 441 round trips per run, against tens of thousands of type check calls inside each file.
 
-What it cannot hand back: the `Typing` (the type of every node, the contexts, the method call records). Steep's language server reads the typing for hover, completion, signature help, and go-to. In Steep those requests go to the interaction worker, which type checks the file again itself, and the definition, implementation, and type definition requests read the typecheck worker's signature service, not the Ruby typing. With only the Ruby type check patched, all of these keep working at Steep's speed. A thin worker that no longer loads Steep's environment (the `worker` level below) answers diagnostics only; definition queries on such a worker would need Steep's environment back, or scarp answers.
+What it cannot hand back: the `Typing` (the type of every node, the contexts, the method call records). Steep's language server reads the typing for hover, completion, signature help, and go-to. In Steep those requests go to the interaction worker, which type checks the file again itself, and the definition, implementation, and type definition requests read the typecheck worker's signature service, not the Ruby typing. With only the Ruby type check patched, all of these keep working at Steep's speed. A thin worker that no longer loads Steep's environment (the `worker` level below) answers diagnostics only; definition queries on such a worker would need Steep's environment back, or Scarp answers.
 
 The fresh type variables (`T(356)` in a message) are numbered per worker process in the order its jobs run. One `scarp serve` per worker, fed that worker's files in that worker's order, numbers them the same way; that is the reason the server is started after the fork.
 
@@ -104,7 +104,7 @@ The cost of one crossing, measured:
 
 So one subtyping crossing costs about 120 µs on the Ruby side alone, more than the 93 µs the check costs in Ruby now. A shape answer is larger still: method types with overloads, each read back at the cost above. A Factory conversion is cheaper in Ruby (2.8 µs) than the bare round trip.
 
-A native extension would remove the pipe (17 µs to well under 1 µs), but not the conversion: each call would still walk a Steep type into scarp's types and the answer back into Ruby objects. It also needs a Ruby C API binding crate (such as `magnus` or `rb-sys`), a new dependency that needs the owner's approval; none was added.
+A native extension would remove the pipe (17 µs to well under 1 µs), but not the conversion: each call would still walk a Steep type into Scarp's types and the answer back into Ruby objects. It also needs a Ruby C API binding crate (such as `magnus` or `rb-sys`), a new dependency that needs the owner's approval; none was added.
 
 State also has to agree on both sides at this grain: the fresh variable counter (the constraint solver makes fresh variables during subtyping, and the counter decides printed names), the subtyping cache and the shape caches (keyed by Steep objects, compared by identity in places), and the substitutions a check returns. Each would be kept twice and synchronized per call.
 
@@ -113,13 +113,13 @@ Verdict: no gain at this grain; it is slower than Ruby before any of the synchro
 ### (d) Environment only: load, resolve, definitions from a cache
 
 The bound of the gain: with one worker, environment and definitions are 3.1 + 4.0 + 1.1 + 7.0 = 15 % of the CPU (master and worker); with four workers about 49 s of the 143 s of CPU, and 18 s of wall before the first file is checked on this loaded machine.
-But Steep needs the environment as Ruby objects: a cache would still materialize every declaration in Ruby, and `Marshal.dump` of a resolved `RBS::Environment` fails (`no _dump_data is defined for class RBS::Location`; `RBS::Location` is a C extension type). Building it from scarp's output means parsing RBS text again in Ruby, which is most of what the load costs now.
+But Steep needs the environment as Ruby objects: a cache would still materialize every declaration in Ruby, and `Marshal.dump` of a resolved `RBS::Environment` fails (`no _dump_data is defined for class RBS::Location`; `RBS::Location` is a C extension type). Building it from Scarp's output means parsing RBS text again in Ruby, which is most of what the load costs now.
 A cheaper fix for the same waste stays inside Steep: load the environment once and fork the workers after it, as `steep langserver --refork` does; `steep check` does not.
 Verdict: at most 15 % (one worker) to roughly a third (four workers) of the CPU, with no clear way to deliver it; not worth a bridge on its own.
 
-### How scarp would be called
+### How Scarp would be called
 
-- A subprocess per file: each start would load the environment again (scarp loads all three targets in about 1 s), 441 times. Rejected.
+- A subprocess per file: each start would load the environment again (Scarp loads all three targets in about 1 s), 441 times. Rejected.
 - A resident process speaking a line protocol over its standard input and output: one environment load per worker, 17 µs per round trip, no new dependency. Used by the prototype.
 - A native extension: the only way to make (c) cheap enough to consider, and it needs a new dependency; for (b), with 441 crossings per run, it would save about 7 ms.
 
@@ -128,10 +128,10 @@ Verdict: at most 15 % (one worker) to roughly a third (four workers) of the CPU,
 ### Pieces
 
 - `scarp serve [--steepfile=PATH]` (`src/serve.rs`): loads every target of the Steepfile once, then answers requests on standard input until it closes. A request is `ruby <target> <path> <bytes>` followed by the text, `signature <target> <path>`, or `ping`; each answer is one JSON line, `{"diagnostics":[{"code":..,"message":..,"start":{..},"end":{..}}]}`. One server numbers fresh variables from 0 and keeps one definition table, shape cache, and subtyping cache per target, as one worker process does.
-- `prototype/hybrid-steep/scarp_typecheck.rb`, loaded with `RUBYOPT=-r...`: once `require "steep"` returns, it prepends onto `TypeCheckService` (and, at the `master` level, onto `TypeCheckController#load`). Each worker starts its server when it builds its `TypeCheckService`, after the fork. The answer becomes instances of Steep's own diagnostic classes (allocated, with the message and range scarp computed), so Steep's `LSPFormatter` applies the target's severity configuration and tags as before.
+- `prototype/hybrid-steep/scarp_typecheck.rb`, loaded with `RUBYOPT=-r...`: once `require "steep"` returns, it prepends onto `TypeCheckService` (and, at the `master` level, onto `TypeCheckController#load`). Each worker starts its server when it builds its `TypeCheckService`, after the fork. The answer becomes instances of Steep's own diagnostic classes (allocated, with the message and range Scarp computed), so Steep's `LSPFormatter` applies the target's severity configuration and tags as before.
 - Levels:
-  - default: Ruby files go to scarp; the worker still loads Steep's environment, and signature files stay with Steep unless `SCARP_SIGNATURES=1`.
-  - `SCARP_LEVEL=worker`: signature files go to scarp too, and the worker does not load Steep's environment at all.
+  - default: Ruby files go to Scarp; the worker still loads Steep's environment, and signature files stay with Steep unless `SCARP_SIGNATURES=1`.
+  - `SCARP_LEVEL=worker`: signature files go to Scarp too, and the worker does not load Steep's environment at all.
   - `SCARP_LEVEL=master`: as `worker`, and the master skips the three environment loads it makes only to list library signature files, which `steep check` does not validate.
 
 ### `steep check` on Steep's repository
@@ -145,7 +145,7 @@ Wall seconds, `--severity-level=hint --save-expectations`, two runs in alternati
 | hybrid, Ruby and signature files (`SCARP_SIGNATURES=1`) | 17.7, 16.9; 25.7, 17.1 | yes, 4 of 4 |
 | hybrid, `SCARP_LEVEL=worker` | 7.9, 10.1 | yes, 2 of 2 |
 | hybrid, `SCARP_LEVEL=master` | 5.6, 7.1, 5.8 | yes, 3 of 3 |
-| `scarp check` | 2.0, 1.7 | (scarp's own) |
+| `scarp check` | 2.0, 1.7 | (Scarp's own) |
 
 "Identical" is `cmp` of the YAML file against the one plain Steep wrote with its default four workers: the same diagnostics, messages (including the fresh variable numbers), and order.
 
@@ -171,7 +171,7 @@ The diagnostic counts agreed (12 and 6). Hover and completion were not measured;
 ### What the prototype does not do
 
 - It never tells `scarp serve` that a signature file changed: the server checks against the signatures it loaded at start. A language server session that edits an `.rbs` file reports stale diagnostics. An `update` request that reloads the changed files is the missing piece.
-- Inline RBS declarations in Ruby files (`TypeCheckInlineCodeJob`) stay with Steep at the default level and are not handled at the `worker` and `master` levels; scarp does not support them.
+- Inline RBS declarations in Ruby files (`TypeCheckInlineCodeJob`) stay with Steep at the default level and are not handled at the `worker` and `master` levels; Scarp does not support them.
 - Library signature files are not validated at the `worker` and `master` levels (`steep check` validates none by default).
 - A target whose signatures fail to load keeps Steep's own report only at the default level.
 - Each worker's server loads the environment again; one server with a session per worker would load it once.
@@ -183,4 +183,4 @@ Cut (b), whole files, through a resident `scarp serve` per worker, is the one hy
 
 Cuts (c) and (d) are not worth building: a per-call crossing costs more than the Ruby work it would replace, and the environment share cannot be handed to Ruby more cheaply than Ruby builds it.
 
-The `master` level is within 4 to 5 s of `scarp check` on the same machine, and most of that gap is four servers loading the same environment; for the command line alone, `scarp check` (cut a) stays the fastest. The hybrid is the way to keep Steep's language server and its other commands while taking scarp's speed for diagnostics; making it a product needs the signature update request, one shared server, and a fallback to Steep for what scarp does not support.
+The `master` level is within 4 to 5 s of `scarp check` on the same machine, and most of that gap is four servers loading the same environment; for the command line alone, `scarp check` (cut a) stays the fastest. The hybrid is the way to keep Steep's language server and its other commands while taking Scarp's speed for diagnostics; making it a product needs the signature update request, one shared server, and a fallback to Steep for what Scarp does not support.

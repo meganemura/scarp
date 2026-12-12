@@ -1,7 +1,7 @@
-# scarp
+# Scarp
 
 > [!WARNING]
-> scarp is an experiment. It is not ready for real use: keep running Steep for the checks your project depends on.
+> Scarp is an experiment. It is not ready for real use: keep running Steep for the checks your project depends on.
 > Its behavior, command-line options, JSON output, and Ruby API can change or break in any release, and the project may stop at any time.
 
 A Ruby type checker, written in Rust, that aims to report exactly what [Steep](https://github.com/soutaro/steep) 2.1.0 reports.
@@ -12,7 +12,7 @@ A Ruby type checker, written in Rust, that aims to report exactly what [Steep](h
 
 Every number below compares `scarp check` with `steep check` run on the same checkout.
 
-| Corpus | Steep's diagnostics | scarp matches | scarp reports extra |
+| Corpus | Steep's diagnostics | Scarp matches | Scarp reports extra |
 | --- | --- | --- | --- |
 | Steep's 44 smoke projects (v2.1.0) | 303 | 303 | 0 |
 | Steep's own repository (v2.1.0), default level | 11 | 11 | 0 |
@@ -31,7 +31,7 @@ Known gaps: RBS inline declarations in Ruby files, and Ruby source with non-ASCI
 
 ## Install
 
-scarp is a gem with a prebuilt binary for macOS on Apple silicon and Linux (x86_64, aarch64, glibc 2.35 or later):
+Scarp is a gem with a prebuilt binary for macOS on Apple silicon and Linux (x86_64, aarch64, glibc 2.35 or later):
 
 ```ruby
 # Gemfile
@@ -39,8 +39,8 @@ gem "scarp", require: false, group: :development
 ```
 
 or `gem install scarp`.
-scarp reads the core and stdlib signatures of the rbs gem 4.2.0, the one Steep 2.1.0 uses, so that gem must be installed too (`gem install rbs -v 4.2.0`, or `gem "rbs", "4.2.0"` in the Gemfile).
-On another platform the gem installs, and `scarp` says which platforms have a binary; set `SCARP_EXECUTABLE` to a scarp built with `cargo build --release`.
+Scarp reads the core and stdlib signatures of the rbs gem 4.2.0, the one Steep 2.1.0 uses, so that gem must be installed too (`gem install rbs -v 4.2.0`, or `gem "rbs", "4.2.0"` in the Gemfile).
+On another platform the gem installs, and `scarp` says which platforms have a binary; set `SCARP_EXECUTABLE` to a Scarp built with `cargo build --release`.
 See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 
 ## Usage
@@ -56,10 +56,10 @@ scarp stats                       # like `steep stats --format=csv`
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 
-scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
-The libraries a target loads (core, stdlib, gems, and an rbs collection), once parsed and resolved, are kept in `~/.cache/scarp` (`$XDG_CACHE_HOME/scarp`, or `SCARP_CACHE_DIR`), keyed by the text of their files, so the next run that loads the same files skips that work. `SCARP_CACHE=0` turns the cache off. Nothing it keeps changes what scarp reports.
+Scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
+The libraries a target loads (core, stdlib, gems, and an rbs collection), once parsed and resolved, are kept in `~/.cache/scarp` (`$XDG_CACHE_HOME/scarp`, or `SCARP_CACHE_DIR`), keyed by the text of their files, so the next run that loads the same files skips that work. `SCARP_CACHE=0` turns the cache off. Nothing it keeps changes what Scarp reports.
 
-scarp reads a Steepfile without running Ruby, so it reads the Ruby that Steepfiles use and stops with a message on anything else: see [docs/steepfile.md](docs/steepfile.md).
+Scarp reads a Steepfile without running Ruby, so it reads the Ruby that Steepfiles use and stops with a message on anything else: see [docs/steepfile.md](docs/steepfile.md).
 
 ## Ruby API
 
@@ -80,7 +80,7 @@ result.files.select(&:calls).each do |file|      # the Ruby files with a typing
 end
 ```
 
-`Scarp.check` raises `Scarp::CheckFailed` when the check cannot run (exit status 2), with what scarp printed.
+`Scarp.check` raises `Scarp::CheckFailed` when the check cannot run (exit status 2), with what Scarp printed.
 `Scarp.executable` is the path of the binary, for a tool that runs it itself, and `Scarp.command_env` the environment to run it with.
 
 ## Development
@@ -95,6 +95,6 @@ cargo build --release && bundle exec ruby test/compat/run.rb   # the smoke numbe
 bundle exec ruby test/compat/run.rb --real --severity-level hint   # Steep's own repository
 ```
 
-See [docs/design.md](docs/design.md) for how scarp is built and how compatibility is measured, and [docs/releasing.md](docs/releasing.md) for how the gems are released.
+See [docs/design.md](docs/design.md) for how Scarp is built and how compatibility is measured, and [docs/releasing.md](docs/releasing.md) for how the gems are released.
 
 [日本語](README.ja.md)

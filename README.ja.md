@@ -1,7 +1,7 @@
-# scarp
+# Scarp
 
 > [!WARNING]
-> scarp は実験的なプロジェクトです。
+> Scarp は実験的なプロジェクトです。
 > 本番の運用に使える段階ではありません。
 > プロジェクトが頼りにする検査には、引き続き Steep を使ってください。
 > 動き、コマンドのオプション、JSON の出力、Ruby の API は、どのリリースでも変わったり壊れたりすることがあり、プロジェクト自体も止まることがあります。
@@ -17,7 +17,7 @@ Rust で書いた Ruby の型検査器です。
 
 下の数字は、同じチェックアウトで `scarp check` と `steep check` を走らせて比べたものです。
 
-| 題材 | Steep の診断 | scarp が一致 | scarp の余分 |
+| 題材 | Steep の診断 | Scarp が一致 | Scarp の余分 |
 | --- | --- | --- | --- |
 | Steep の smoke 44 件(v2.1.0) | 303 | 303 | 0 |
 | Steep 本体のリポジトリ(v2.1.0)、既定の重大度 | 11 | 11 | 0 |
@@ -36,7 +36,7 @@ Rust で書いた Ruby の型検査器です。
 
 ## インストール
 
-scarp は、Apple シリコンの macOS と Linux(x86_64、aarch64。glibc 2.35 以降)向けにビルド済みのバイナリを入れた gem です。
+Scarp は、Apple シリコンの macOS と Linux(x86_64、aarch64。glibc 2.35 以降)向けにビルド済みのバイナリを入れた gem です。
 
 ```ruby
 # Gemfile
@@ -44,10 +44,10 @@ gem "scarp", require: false, group: :development
 ```
 
 `gem install scarp` でも入ります。
-scarp は、Steep 2.1.0 が使う rbs 4.2.0 gem の core と stdlib のシグネチャを読みます。
+Scarp は、Steep 2.1.0 が使う rbs 4.2.0 gem の core と stdlib のシグネチャを読みます。
 そのため rbs 4.2.0 gem も入れておいてください(`gem install rbs -v 4.2.0`、または Gemfile に `gem "rbs", "4.2.0"`)。
 ほかのプラットフォームでも gem は入りますが、`scarp` はバイナリのあるプラットフォームを示して止まります。
-そのときは `cargo build --release` でビルドした scarp を `SCARP_EXECUTABLE` で指定します。
+そのときは `cargo build --release` でビルドした Scarp を `SCARP_EXECUTABLE` で指定します。
 gem の作りは [docs/gem.md](docs/gem.md) にあります。
 
 ## 使い方
@@ -68,9 +68,9 @@ core と stdlib のシグネチャは、入っている rbs 4.2.0 gem から読�
 ターゲットが読むライブラリ(core、stdlib、gem、rbs collection)は、解析と名前解決のあとに `~/.cache/scarp`(`$XDG_CACHE_HOME/scarp`、または `SCARP_CACHE_DIR`)へ置きます。
 鍵はファイルの中身なので、同じファイルを読む次の実行はその作業を飛ばせます。
 `SCARP_CACHE=0` でキャッシュを使わなくなります。
-キャッシュがあってもなくても、scarp の出力は変わりません。
+キャッシュがあってもなくても、Scarp の出力は変わりません。
 
-scarp は Ruby を動かさずに Steepfile を読みます。
+Scarp は Ruby を動かさずに Steepfile を読みます。
 Steepfile でよく使う Ruby だけを読み、それ以外があればメッセージを出して止まります。
 読める範囲は [docs/steepfile.md](docs/steepfile.md) にあります。
 
@@ -94,7 +94,7 @@ result.files.select(&:calls).each do |file|      # 型付けのある Ruby フ�
 end
 ```
 
-検査が走れないとき(終了ステータス 2)、`Scarp.check` は scarp の出したメッセージを持つ `Scarp::CheckFailed` を投げます。
+検査が走れないとき(終了ステータス 2)、`Scarp.check` は Scarp の出したメッセージを持つ `Scarp::CheckFailed` を投げます。
 バイナリを自分で動かす道具は、`Scarp.executable` でバイナリの場所を、`Scarp.command_env` で渡す環境変数を得られます。
 
 ## 開発

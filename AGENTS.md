@@ -4,8 +4,8 @@ Context for agents that work in this repository.
 
 ## What this is
 
-scarp is a Ruby type checker written in Rust. Its goal is full compatibility with Steep 2.1.0: on the same project, `scarp check` reports the same diagnostics as `steep check`, with the same files, ranges, severities, codes, and messages.
-Steep is the specification. When scarp and Steep disagree, scarp is wrong, even where Steep's answer looks odd.
+Scarp is a Ruby type checker written in Rust. Its goal is full compatibility with Steep 2.1.0: on the same project, `scarp check` reports the same diagnostics as `steep check`, with the same files, ranges, severities, codes, and messages.
+Steep is the specification. When Scarp and Steep disagree, Scarp is wrong, even where Steep's answer looks odd.
 The design is in [docs/design.md](docs/design.md). Read it before you change the shape.
 
 ## Visibility
@@ -17,7 +17,7 @@ Do not reference private tools, private repositories, or internal working docume
 
 ## Rules
 
-- Ruby source is parsed by `ruby-prism`, and RBS by `ruby-rbs`, the official crate of the rbs gem. Where the crate stops short of what the gem does, scarp fills the gap in `src/rbs/convert.rs` and says why; it does not fork the parser.
+- Ruby source is parsed by `ruby-prism`, and RBS by `ruby-rbs`, the official crate of the rbs gem. Where the crate stops short of what the gem does, Scarp fills the gap in `src/rbs/convert.rs` and says why; it does not fork the parser.
 - Dependencies are pinned exactly (`=x.y.z`), at least 7 days past release. Add one only with the owner's approval.
 - Compatibility is measured, not argued. A change to the checker states the before and after numbers of `test/compat` in its commit message.
 - Tests run the real binary on real files. A test that compares with Steep or the rbs gem runs them; it never copies their output into the test by hand.

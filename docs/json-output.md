@@ -173,7 +173,7 @@ The states of a collection:
 | `config_missing` | ``rbs-collection configuration is missing: `<config>` `` |
 | `lockfile_missing` | ``Run `rbs collection install` to generate missing lockfile: `<lockfile>` `` |
 | `broken` | `rbs-collection setup is broken:` (the lockfile does not parse) |
-| `not_installed` | ``Run `rbs collection install` to set up RBS files for gems``. `steep check` installs the collection then; scarp does not reach the network. |
+| `not_installed` | ``Run `rbs collection install` to set up RBS files for gems``. `steep check` installs the collection then; Scarp does not reach the network. |
 
 A target whose collection is not `installed` loads no collection library, as Steep does.
 
@@ -188,8 +188,8 @@ Rows come in the order `steep stats` collects them from its workers, so `--jobs`
 `test/support/steep_json.rb` drives Steep 2.1.0 the way an embedding tool does: `TypeCheckService.new(project:)`, `update(changes:)` with every file, `typecheck_source(path:, target:)` for each Ruby file and `validate_signature(path:, target:)` for each signature file, then `call_of`, `type_of`, `method_calls`, and a second `type_check` with a cursor for each context and self type; the targets come from `Project::Target`.
 It prints the same document.
 `tests/json_output_parity.rs` compares it, line by line, with `scarp check --format=json --calls --jobs=1 --severity-level=hint` on Steep's smoke projects and `test/fixtures/json_output`.
-The backtrace of a `Ruby::UnexpectedError` is one known difference: Steep's `message` lists the frames of the Ruby exception it rescued, which are lines of Steep's own source files, and scarp's `message` is the header line alone. The test compares the header lines of those messages.
-`Logic::Env` types inside another type are the other known difference: Steep prints such a type as `(nil | #<Steep::AST::Types::Env @type=bool, @truthy=..., @falsy=...>)` (the type of `a && (b == c)`), and scarp, which keeps a test's environment only at the top of a node's type, prints `(nil | bool)`.
+The backtrace of a `Ruby::UnexpectedError` is one known difference: Steep's `message` lists the frames of the Ruby exception it rescued, which are lines of Steep's own source files, and Scarp's `message` is the header line alone. The test compares the header lines of those messages.
+`Logic::Env` types inside another type are the other known difference: Steep prints such a type as `(nil | #<Steep::AST::Types::Env @type=bool, @truthy=..., @falsy=...>)` (the type of `a && (b == c)`), and Scarp, which keeps a test's environment only at the top of a node's type, prints `(nil | bool)`.
 `tests/stats_parity.rs` compares `scarp stats --jobs=2` with `steep stats --format=csv --jobs=2` on the same projects.
 
 Fresh type variables (`T(12)`) are numbered as one `steep check` worker numbers them.
@@ -204,7 +204,7 @@ Steep builds some nodes around the nodes of the tree, and types them as calls of
 | `a.b += 1` | `a.b + 1`, and `a.b=(...)` | `+`, `b=` | the right-hand side's, the left-hand side's |
 | `a.b \|\|= v`, `a.b &&= v` | `a.b=(v)` | `b=` | the whole assignment's |
 
-The built node shares the tree's nodes; scarp's built node holds copies of them.
+The built node shares the tree's nodes; Scarp's built node holds copies of them.
 So the typing holds the copies, and `--calls` and `stats` find a tree node's call and type through a copy that is equal to it, range included, and count a call recorded on two copies once, as Steep counts it on the one shared node.
 A recorded node equal to no node of the tree is a built node, a call of its own.
 
