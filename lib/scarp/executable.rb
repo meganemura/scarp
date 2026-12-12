@@ -46,9 +46,11 @@ module Scarp
     # bundle, as Steep does. A variable that is already set is left to the caller.
     def command_env
       env = {} #: Hash[String, String]
-      unless ENV["SCARP_RBS_DIR"]
+      # The binary resolves the checked project's lockfile after changing
+      # directory. The gem dependency is a fallback, never a user override.
+      unless ENV["SCARP_RBS_DIR"] || ENV["SCARP_DEFAULT_RBS_DIR"]
         rbs = rbs_dir
-        env["SCARP_RBS_DIR"] = rbs if rbs
+        env["SCARP_DEFAULT_RBS_DIR"] = rbs if rbs
       end
       unless ENV["SCARP_GEM_PATH"]
         env["SCARP_GEM_PATH"] = Gem.path.join(File::PATH_SEPARATOR)
@@ -61,8 +63,7 @@ module Scarp
 
     private
 
-    # scarp reads core and stdlib signatures from the rbs gem 4.2.0, the one Steep 2.1.0
-    # uses. nil when this Ruby cannot see it; the binary then says so.
+    # The reference version for a project without a locked rbs.
     def rbs_dir
       Gem::Specification.find_by_name("rbs", "4.2.0").full_gem_path
     rescue Gem::MissingSpecError

@@ -245,6 +245,30 @@ impl Gems {
         }
     }
 
+    /// A lock on rbs covers core and stdlib as well as the gem's own sig/.
+    /// Only the absence of a lock allows the reference signatures to be used.
+    pub fn locked_rbs_dir(&self) -> Result<Option<PathBuf>, String> {
+        let Some(spec) = self
+            .lockfile
+            .as_ref()
+            .and_then(|lock| lock.specs.iter().find(|s| s.name == "rbs"))
+        else {
+            return Ok(None);
+        };
+        let version = &spec.version;
+        if !matches!(version.as_str(), "4.2.0" | "4.3.0") {
+            return Err(format!(
+                "the bundle locks rbs {version}; scarp supports 4.2.0 and 4.3.0 (set SCARP_RBS_DIR to choose signatures explicitly)"
+            ));
+        }
+        self.find_by_name("rbs", Some(version))
+            .filter(|gem| gem.dir.join("core").is_dir() && gem.dir.join("stdlib").is_dir())
+            .map(|gem| Some(gem.dir))
+            .ok_or_else(|| format!(
+                "cannot find core and stdlib for locked rbs {version} (run bundle install or set SCARP_RBS_DIR)"
+            ))
+    }
+
     fn locked_dir(&self, lock: &Lockfile, spec: &LockedSpec) -> Option<PathBuf> {
         match &spec.source {
             LockedSource::Path(remote) => Some(lock.dir.join(remote)),

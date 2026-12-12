@@ -437,7 +437,7 @@ fn timing(what: &str, since: std::time::Instant) {
     }
 }
 
-/// Where libraries come from when `steep` runs in the working directory: the rbs gem 4.2.0
+/// Where libraries come from when `steep` runs in the working directory: the project's rbs
 /// and the gems Ruby has installed, seen through the bundle when there is one.
 /// `SCARP_GEM_PATH` (directories joined with `:`) stands for `Gem.path`. With
 /// `SCARP_RUBY_VERSION` (`RbConfig::CONFIG["ruby_version"]`) beside it, the path is taken as a
@@ -448,54 +448,51 @@ pub fn library_sources() -> Result<LibrarySources, String> {
     let cannot = |e: std::io::Error| {
         format!("cannot run ruby to find the gem paths (set SCARP_GEM_PATH): {e}")
     };
-    let given = std::env::var_os("SCARP_GEM_PATH");
-    // A Ruby takes about 60 ms to start, so the one that prints the gem paths runs while
-    // `rbs_dir` runs the other.
-    let gem_path_ruby = match given {
-        Some(_) => None,
-        None => Some(
-            std::process::Command::new("ruby")
-                .args([
-                    "-e",
-                    "print [RbConfig::CONFIG[%q(ruby_version)], *Gem.path].join(%q(\n))",
-                ])
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .map_err(cannot)?,
-        ),
-    };
-    let rbs_dir = rbs_dir()?;
     // A given `Gem.path` without a Ruby version stands for the one `bundle exec` shows, so the
     // bundle's own path is not added to it; the one Ruby prints without Bundler lacks that path.
     // Under `bundle exec` the gem passes a version too, and the bundle's path is then added
     // twice, which finds the same gems.
-    let (paths, ruby_version): (Vec<PathBuf>, Option<String>) = match (given, gem_path_ruby) {
-        (Some(p), _) => (
+    let given = std::env::var_os("SCARP_GEM_PATH");
+    let (paths, ruby_version): (Vec<PathBuf>, Option<String>) = match given {
+        Some(p) => (
             std::env::split_paths(&p).collect(),
             std::env::var("SCARP_RUBY_VERSION")
                 .ok()
                 .filter(|v| !v.is_empty()),
         ),
-        (None, Some(ruby)) => {
-            let out = ruby.wait_with_output().map_err(cannot)?;
+        None => {
+            let out = std::process::Command::new("ruby")
+                .args([
+                    "-e",
+                    "print [RbConfig::CONFIG[%q(ruby_version)], *Gem.path].join(%q(\n))",
+                ])
+                .output()
+                .map_err(cannot)?;
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             let mut lines = text.lines();
             let version = lines.next().map(str::to_string);
             (lines.map(PathBuf::from).collect(), version)
         }
-        (None, None) => unreachable!("started above"),
     };
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    Ok(LibrarySources {
-        rbs_dir,
-        gems: Gems::discover(paths, &cwd, ruby_version.as_deref()),
-    })
+    let gems = Gems::discover(paths, &cwd, ruby_version.as_deref());
+    let rbs_dir = match std::env::var_os("SCARP_RBS_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => match gems.locked_rbs_dir()? {
+            Some(dir) => dir,
+            None => default_rbs_dir()?,
+        },
+    };
+    Ok(LibrarySources { rbs_dir, gems })
 }
 
-/// The rbs gem 4.2.0 whose `core/` and `stdlib/` Steep loads: `SCARP_RBS_DIR`,
-/// or the gem Ruby finds. scarp does not ship the signatures itself yet.
+/// The same core and stdlib used by a check in this directory.
 pub fn rbs_dir() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("SCARP_RBS_DIR") {
+    library_sources().map(|sources| sources.rbs_dir)
+}
+
+fn default_rbs_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("SCARP_DEFAULT_RBS_DIR") {
         return Ok(PathBuf::from(dir));
     }
     let out = std::process::Command::new("ruby")

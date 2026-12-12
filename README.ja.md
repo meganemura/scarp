@@ -45,8 +45,8 @@ gem "scarp", require: false, group: :development
 ```
 
 `gem install scarp` でも入ります。
-この gem は、Steep 2.1.0 が使う rbs 4.2.0 gem に依存します。
-Scarp はその core と stdlib のシグネチャを読みます。
+この gem は rbs 4.2.0 に依存します。
+rbs 4.3.0 に固定しているプロジェクトでは、bundle の外に Scarp をインストールし、プロジェクトのディレクトリで `scarp check` を実行します。
 ほかのプラットフォームでも gem は入りますが、`scarp` はバイナリのあるプラットフォームを示して止まります。
 そのときは `cargo build --release` でビルドした Scarp を `SCARP_EXECUTABLE` で指定します。
 gem の作りは [docs/gem.md](docs/gem.md) にあります。
@@ -65,7 +65,10 @@ scarp stats                       # `steep stats --format=csv` と同じ
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
 形式は [docs/json-output.md](docs/json-output.md) にあります。
 
-core と stdlib のシグネチャは、入っている rbs 4.2.0 gem から読みます(`SCARP_RBS_DIR` で場所を変えられます)。
+core と stdlib のシグネチャは、プロジェクトのロックファイルで指定した rbs gem (4.2.0 または 4.3.0) から読みます。
+rbs の指定がなければ 4.2.0 を使います。
+指定されたバージョンが未インストールか未対応の場合は検査を止めます。
+いずれの場合も `SCARP_RBS_DIR` で読み込み先を指定できます。
 ターゲットが読むライブラリ(core、stdlib、gem、rbs collection)は、解析と名前解決のあとに `~/.cache/scarp`(`$XDG_CACHE_HOME/scarp`、または `SCARP_CACHE_DIR`)へ置きます。
 鍵はファイルの中身なので、同じファイルを読む次の実行はその作業を飛ばせます。
 `SCARP_CACHE=0` でキャッシュを使わなくなります。

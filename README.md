@@ -39,7 +39,7 @@ gem "scarp", require: false, group: :development
 ```
 
 or `gem install scarp`.
-The gem depends on the rbs gem 4.2.0, the one Steep 2.1.0 uses: Scarp reads its core and stdlib signatures.
+The gem pins rbs 4.2.0. For a project locked to rbs 4.3.0, install Scarp outside the bundle and run `scarp check` from the project directory.
 On another platform the gem installs, and `scarp` says which platforms have a binary; set `SCARP_EXECUTABLE` to a Scarp built with `cargo build --release`.
 See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 
@@ -56,7 +56,9 @@ scarp stats                       # like `steep stats --format=csv`
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 
-Scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
+Scarp reads core and stdlib signatures from the project's locked rbs gem (4.2.0 or 4.3.0).
+Without a lock on rbs it uses 4.2.0. A missing or unsupported locked version stops the check.
+`SCARP_RBS_DIR` overrides the directory in either case.
 The libraries a target loads (core, stdlib, gems, and an rbs collection), once parsed and resolved, are kept in `~/.cache/scarp` (`$XDG_CACHE_HOME/scarp`, or `SCARP_CACHE_DIR`), keyed by the text of their files, so the next run that loads the same files skips that work. `SCARP_CACHE=0` turns the cache off. Nothing it keeps changes what Scarp reports.
 
 Scarp reads a Steepfile without running Ruby, so it reads the Ruby that Steepfiles use and stops with a message on anything else: see [docs/steepfile.md](docs/steepfile.md).

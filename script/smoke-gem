@@ -15,7 +15,7 @@ trap 'rm -rf "$home"' EXIT
 GEM_PATH="$home$(ruby -e 'print Gem.path.map { ":" + _1 }.join')"
 GEM_HOME=$home
 export GEM_HOME GEM_PATH
-unset SCARP_EXECUTABLE SCARP_RBS_DIR SCARP_GEM_PATH SCARP_RUBY_VERSION
+unset SCARP_EXECUTABLE SCARP_RBS_DIR SCARP_DEFAULT_RBS_DIR SCARP_GEM_PATH SCARP_RUBY_VERSION
 gem install --local --no-document "$gem_file"
 
 cd "$root/test/fixtures/json_output"
