@@ -1,5 +1,7 @@
 # The scarp gem
 
+scarp is an experiment, not ready for real use; see the warning at the top of the [README](../README.md).
+
 scarp ships as a Ruby gem with a prebuilt binary, in the shape of tailwindcss-ruby: one gem per platform, each with the binary for that platform, and one gem of the `ruby` platform with no binary.
 Parsing, type checking, and diagnostics stay in the binary.
 The gem's Ruby code finds and runs the binary, and reads its JSON.

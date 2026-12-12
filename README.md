@@ -1,5 +1,9 @@
 # scarp
 
+> [!WARNING]
+> scarp is an experiment. It is not ready for real use: keep running Steep for the checks your project depends on.
+> Its behavior, command-line options, JSON output, and Ruby API can change or break in any release, and the project may stop at any time.
+
 A Ruby type checker, written in Rust, that aims to report exactly what [Steep](https://github.com/soutaro/steep) 2.1.0 reports.
 
 `scarp check` reads the same `Steepfile` and signatures as `steep check` and reports the same diagnostics: the same files, ranges, severities, codes, and messages. `--save-expectations` writes the same YAML as Steep's.

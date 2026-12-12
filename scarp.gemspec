@@ -9,8 +9,8 @@ Gem::Specification.new do |spec|
   spec.name = "scarp"
   spec.version = Scarp::VERSION
   spec.authors = ["meganemura"]
-  spec.summary = "A Ruby type checker in Rust that reports what Steep 2.1.0 reports."
-  spec.description = "scarp reads a Steepfile and RBS signatures and reports the same diagnostics as `steep check`. " \
+  spec.summary = "Experimental: a Ruby type checker in Rust that reports what Steep 2.1.0 reports."
+  spec.description = "An experiment, not ready for real use. scarp reads a Steepfile and RBS signatures and reports the same diagnostics as `steep check`. " \
     "The gem ships the prebuilt scarp binary for each platform and a Ruby API that runs `scarp check --format=json`."
   spec.homepage = "https://github.com/meganemura/scarp"
   spec.metadata = {
