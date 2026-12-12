@@ -26,7 +26,7 @@ module Scarp
 
   def self.command_env: () -> Hash[String, String]
 
-  def self.check: (?dir: String | _ToS, ?steepfile: String?, ?severity_level: String | Symbol | nil, ?calls: bool, ?jobs: Integer?) -> Result
+  def self.check: (?dir: String | _ToS, ?steepfile: String?, ?severity_level: String | Symbol | nil, ?calls: bool, ?jobs: Integer | String | nil) -> Result
 
   private def self.rbs_dir: () -> String?
 

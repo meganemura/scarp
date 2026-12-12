@@ -36,6 +36,7 @@ module Scarp
     # severity_level: which diagnostics are kept, "warning" by default.
     # calls: also every call of every Ruby file (Call), which is large on a real application.
     # jobs: the number of workers whose fresh type variable numbering scarp reproduces.
+    #   An integer or a string accepted by Integer(). Nil uses the default.
     def check(dir: Dir.pwd, steepfile: nil, severity_level: nil, calls: false, jobs: nil)
       args = ["check", "--format=json"]
       args << "--steepfile=#{steepfile}" if steepfile

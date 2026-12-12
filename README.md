@@ -83,6 +83,9 @@ result.files.select(&:calls).each do |file|      # the Ruby files with a typing
 end
 ```
 
+The `jobs:` keyword accepts an integer or a string that Ruby's `Integer()` can parse, so `jobs: "2"` and `jobs: 2` give the same result.
+Omit it or pass `nil` for the default. An invalid string raises `ArgumentError` before the binary starts.
+
 `Scarp.check` raises `Scarp::CheckFailed` when the check cannot run (exit status 2), with what Scarp printed.
 `Scarp.executable` is the path of the binary, for a tool that runs it itself, and `Scarp.command_env` the environment to run it with.
 

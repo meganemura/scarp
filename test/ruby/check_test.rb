@@ -180,6 +180,27 @@ class CheckTest < Minitest::Test
     assert_raises(ArgumentError) { check(severity_level: "loud") }
   end
 
+  def test_jobs_accepts_an_integer_string_and_rejects_invalid_text_before_launch
+    assert_equal check(jobs: 2), check(jobs: "2")
+    assert_raises(ArgumentError) { check(jobs: "oops") }
+  end
+
+  def test_the_gem_signature_accepts_the_jobs_values_of_the_ruby_api
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "lib"))
+      FileUtils.mkdir_p(File.join(dir, "sig"))
+      File.write(File.join(dir, "Steepfile"), "target :app do\n  check \"lib\"\n  signature \"sig\"\nend\n")
+      FileUtils.cp(File.join(ScarpTestSupport::ROOT, "sig/scarp.rbs"), File.join(dir, "sig"))
+      File.write(File.join(dir, "lib/client.rb"), <<~RUBY)
+        Scarp.check(jobs: 2)
+        Scarp.check(jobs: "2")
+        Scarp.check(jobs: nil)
+      RUBY
+      result = ScarpTestSupport.with_binary(self) { Scarp.check(dir: dir) }
+      assert_empty result.diagnostics
+    end
+  end
+
   def test_a_check_that_cannot_run_raises_with_what_scarp_printed
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "Steepfile"), "target :app do\n  check \"app\"\nend\nsystem(\"true\")\n")

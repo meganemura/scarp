@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- The RBS signature of `Scarp.check` now accepts strings for `jobs:`, matching the Ruby API's existing integer conversion.
 - Scarp reads core and stdlib signatures from the project's locked rbs 4.3.0 when run outside its bundle, fixing spurious diagnostics on calls such as `File.expand_path("..", __dir__)`.
 - A condition that reads a back reference (`$&`, `` $` ``, `$'`, `$+`) reports Steep's `UnexpectedError` message, `Unknown node for type: s(:back_ref, :$&)(Steep::Typing::UnknownNodeError)`, where Scarp named only the node type and `RuntimeError`.
 

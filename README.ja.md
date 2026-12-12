@@ -99,6 +99,11 @@ result.files.select(&:calls).each do |file|      # 型付けのある Ruby フ�
 end
 ```
 
+`jobs:` には整数か Ruby の `Integer()` で変換できる文字列を渡せます。
+`jobs: "2"` と `jobs: 2` の検査結果は同じです。
+省略するか `nil` を渡すと既定値を使います。
+変換できない文字列を渡すと、バイナリを起動する前に `ArgumentError` が発生します。
+
 検査が走れないとき(終了ステータス 2)、`Scarp.check` は Scarp の出したメッセージを持つ `Scarp::CheckFailed` を投げます。
 バイナリを自分で動かす道具は、`Scarp.executable` でバイナリの場所を、`Scarp.command_env` で渡す環境変数を得られます。
 
