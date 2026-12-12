@@ -9,6 +9,7 @@ pub mod definition;
 pub mod definitions_dump;
 pub mod dump;
 pub mod env;
+pub mod env_cache;
 pub mod errors;
 pub mod gems;
 pub mod loader;

@@ -53,6 +53,7 @@ scarp stats                       # like `steep stats --format=csv`
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 
 scarp reads the rbs gem's core and stdlib signatures from an installed rbs 4.2.0 gem (`SCARP_RBS_DIR` overrides the directory).
+The libraries a target loads (core, stdlib, gems, and an rbs collection), once parsed and resolved, are kept in `~/.cache/scarp` (`$XDG_CACHE_HOME/scarp`, or `SCARP_CACHE_DIR`), keyed by the text of their files, so the next run that loads the same files skips that work. `SCARP_CACHE=0` turns the cache off. Nothing it keeps changes what scarp reports.
 
 scarp reads a Steepfile without running Ruby, so it reads the Ruby that Steepfiles use and stops with a message on anything else: see [docs/steepfile.md](docs/steepfile.md).
 

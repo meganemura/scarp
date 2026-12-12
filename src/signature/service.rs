@@ -196,17 +196,56 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     if kept.is_some() {
         return Ok(kept);
     }
-    let mut library_env = Environment::new();
-    Loader::load_files(&paths, &mut library_env)?;
-    let Ok(env) = library_env.resolve_type_names() else {
-        return Ok(None);
-    };
+let env = match cached_libraries(&paths)? {
+    Cached::Resolved(env) => env,
+    Cached::Unresolved => return Ok(None),
+    Cached::Off => {
+        let mut library_env = Environment::new();
+        Loader::load_files(&paths, &mut library_env)?;
+        let Ok(env) = library_env.resolve_type_names() else {
+            return Ok(None);
+        };
+        env
+    }
+};
     LIBRARIES.with(|c| {
         if let Some(kept) = c.borrow_mut().as_mut() {
             kept.push((paths, env.clone()));
         }
     });
     Ok(Some(env))
+}
+
+enum Cached {
+    Resolved(Environment),
+    /// The files parse and load, and do not resolve.
+    Unresolved,
+    /// No cache directory, or a file that does not read: loaded as without a cache.
+    Off,
+}
+
+/// The resolved environment of `paths` from the cache on disk (`env_cache`), or resolved
+/// here and kept there for the next run that loads the same files.
+fn cached_libraries(paths: &[PathBuf]) -> Result<Cached, LoadError> {
+    use crate::rbs::env_cache;
+    let Some(dir) = env_cache::cache_dir() else {
+        return Ok(Cached::Off);
+    };
+// A file that does not read leaves the error to `load_files`, which reports the first
+// failing file in order, as without a cache.
+let Some((texts, key)) = env_cache::read_and_key(paths) else {
+    return Ok(Cached::Off);
+};
+    if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
+        return Ok(Cached::Resolved(env));
+    }
+    let mut library_env = Environment::new();
+    Loader::load_texts(paths, &texts, &mut library_env)?;
+    let Ok(env) = library_env.resolve_type_names() else {
+        return Ok(Cached::Unresolved);
+    };
+    env_cache::store(&dir, key, &env);
+    Ok(Cached::Resolved(env))
 }
 
 /// Set by a command that exits once the check is done: `check_target` then leaves a loaded

@@ -59,6 +59,10 @@ scarp stats                       # `steep stats --format=csv` と同じ
 形式は [docs/json-output.md](docs/json-output.md) にあります。
 
 core と stdlib のシグネチャは、入っている rbs 4.2.0 gem から読みます(`SCARP_RBS_DIR` で場所を変えられます)。
+ターゲットが読むライブラリ(core、stdlib、gem、rbs collection)は、解析と名前解決のあとに `~/.cache/scarp`(`$XDG_CACHE_HOME/scarp`、または `SCARP_CACHE_DIR`)へ置きます。
+鍵はファイルの中身なので、同じファイルを読む次の実行はその作業を飛ばせます。
+`SCARP_CACHE=0` でキャッシュを使わなくなります。
+キャッシュがあってもなくても、scarp の出力は変わりません。
 
 scarp は Ruby を動かさずに Steepfile を読みます。
 Steepfile でよく使う Ruby だけを読み、それ以外があればメッセージを出して止まります。

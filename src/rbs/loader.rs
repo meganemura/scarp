@@ -453,7 +453,26 @@ impl Loader {
     }
 
     /// The second half of `load`: reads `paths`, which `signature_files` listed, into `env`.
-    pub fn load_files(paths: &[PathBuf], env: &mut Environment) -> Result<(), LoadError> {
+/// `load_files` with each file's text already read.
+pub fn load_texts(
+    paths: &[PathBuf],
+    texts: &[String],
+    env: &mut Environment,
+) -> Result<(), LoadError> {
+    for (path, text) in paths.iter().zip(texts) {
+        let sig = parse_signature_in(text, env.files.len() as u32).map_err(|error| {
+            LoadError::Parse {
+                path: path.clone(),
+                error,
+            }
+        })?;
+        env.add_source(SourceFile::new(path.clone(), text.clone()), sig)
+            .map_err(LoadError::Environment)?;
+    }
+    Ok(())
+}
+
+pub fn load_files(paths: &[PathBuf], env: &mut Environment) -> Result<(), LoadError> {
         for path in paths {
             let (file, sig) = read_signature(path, env.files.len())?;
             env.add_source(file, sig).map_err(LoadError::Environment)?;

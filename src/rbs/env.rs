@@ -586,7 +586,23 @@ impl Environment {
     /// Adds a file, as `add_source` adds a `Source::RBS`: its declarations
     /// are entered one by one, and the first duplicate stops it, leaving
     /// the ones before it in place.
-    pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
+/// The environment resolution builds from `files`, given what it resolved of each: the
+/// same `add_source_in` calls, in the same order. `env_cache` reads such sources back.
+pub(crate) fn from_resolved_sources(
+    files: Vec<Arc<SourceFile>>,
+    sources: Vec<(FileId, Vec<Vec<UseClause>>, Vec<Decl>, bool)>,
+) -> Result<Environment, Box<RbsError>> {
+    let mut env = Environment {
+        files,
+        ..Environment::default()
+    };
+    for (file, uses, decls, resolve) in sources {
+        env.add_source_in(file, uses, decls, resolve)?;
+    }
+    Ok(env)
+}
+
+pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
         let id = self.files.len();
         self.files.push(Arc::new(file));
         let resolve = sig.resolve_type_names.unwrap_or(true);
