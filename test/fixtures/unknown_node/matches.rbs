@@ -1,0 +1,5 @@
+class Matches
+  def first: (String text) -> untyped
+  def fallback: (String text) -> untyped
+  def nested: (String text) -> untyped
+end

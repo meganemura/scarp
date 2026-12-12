@@ -93,7 +93,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
     /// `typing.type_of(node:)`. Steep raises `UnknownNodeError` on a node
     /// that was not typed, which is a bug in the caller; so does this.
     fn type_of(&self, node: &Node) -> Ty {
-        self.typing.type_of(node).unwrap_or_else(|e| panic!("{e}"))
+        self.typing.type_of(node).unwrap_or_else(|e| e.raise())
     }
 
     /// `guess_type_from_method(node)`.
@@ -126,7 +126,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         let ty = ty.unwrap_or_else(|| {
             self.typing
                 .node_type_of(node)
-                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_else(|e| e.raise())
         });
         let mut ty = match ty {
             NodeType::Env { truthy, falsy, ty } => {

@@ -149,6 +149,32 @@ pub enum Value {
     TypeComment(TypeComment),
 }
 
+impl Value {
+    /// `inspect` of a child that is not a node, as Ruby prints the parser gem's value.
+    pub fn inspect(&self) -> String {
+        match self {
+            Value::Nil => "nil".to_string(),
+            Value::Node(n) => n.inspect(),
+            Value::Sym(s) => crate::types::inspect::symbol(s),
+            Value::Str(bytes) => match std::str::from_utf8(bytes) {
+                Ok(s) => crate::types::inspect::string(s),
+                Err(_) => crate::ruby::dump::inspect_bytes(bytes),
+            },
+            Value::Int(s) => s.clone(),
+            Value::Float(f) => {
+                if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e16 {
+                    format!("{f:.1}")
+                } else {
+                    format!("{f}")
+                }
+            }
+            Value::Rational(n, d) => format!("({n}/{d})"),
+            Value::Complex(re, im) => format!("({}+{}i)", re.inspect(), im.inspect()),
+            Value::TypeComment(_) => "#<type comment>".to_string(),
+        }
+    }
+}
+
 /// Which Steep object a `TypeComment` stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeCommentKind {
@@ -209,6 +235,33 @@ pub struct Node {
 impl Node {
     pub fn new(ty: &'static str, children: Vec<Value>, loc: Map) -> Node {
         Node { ty, children, loc }
+    }
+
+    /// `AST::Node#inspect`: `s(:type, child, ...)`, each child node on a line of its own and
+    /// indented two spaces a level. Steep's `UnknownNodeError` puts it in its message.
+    pub fn inspect(&self) -> String {
+        let mut out = String::new();
+        self.inspect_into(&mut out, 0);
+        out
+    }
+
+    fn inspect_into(&self, out: &mut String, indent: usize) {
+        out.push_str(&"  ".repeat(indent));
+        out.push_str("s(:");
+        out.push_str(self.ty);
+        for child in &self.children {
+            match child {
+                Value::Node(n) => {
+                    out.push_str(",\n");
+                    n.inspect_into(out, indent + 1);
+                }
+                v => {
+                    out.push_str(", ");
+                    out.push_str(&v.inspect());
+                }
+            }
+        }
+        out.push(')');
     }
 
     pub fn expression(&self) -> Option<Range> {

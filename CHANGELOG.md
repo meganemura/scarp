@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A condition that reads a back reference (`$&`, `` $` ``, `$'`, `$+`) reports Steep's `UnexpectedError` message, `Unknown node for type: s(:back_ref, :$&)(Steep::Typing::UnknownNodeError)`, where Scarp named only the node type and `RuntimeError`.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

@@ -49,12 +49,25 @@ impl NodeType<'_> {
 #[derive(Clone, Debug)]
 pub struct UnknownNodeError {
     pub op: &'static str,
-    pub node_type: &'static str,
+    /// `node.inspect`.
+    pub node: String,
 }
 
 impl fmt::Display for UnknownNodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Unknown node for {}: {}", self.op, self.node_type)
+        write!(f, "Unknown node for {}: {}", self.op, self.node)
+    }
+}
+
+impl UnknownNodeError {
+    /// Raises it inside the type checker, where the nearest `synthesize` reports it as an
+    /// `UnexpectedError` with Steep's class name.
+    pub fn raise(&self) -> ! {
+        crate::interface::Unexpected {
+            message: self.to_string(),
+            class: "Steep::Typing::UnknownNodeError".to_string(),
+        }
+        .raise()
     }
 }
 
@@ -359,7 +372,7 @@ impl<'a> Typing<'a> {
             Some(p) => p.node_type_of(node),
             None => Err(UnknownNodeError {
                 op: "type",
-                node_type: node.ty,
+                node: node.inspect(),
             }),
         }
     }
@@ -373,7 +386,7 @@ impl<'a> Typing<'a> {
             Some(p) => p.call_of(node),
             None => Err(UnknownNodeError {
                 op: "call",
-                node_type: node.ty,
+                node: node.inspect(),
             }),
         }
     }

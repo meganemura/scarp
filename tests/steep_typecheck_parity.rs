@@ -306,3 +306,28 @@ fn super_outside_a_method_raises_where_steep_raises() {
         "scarp and Steep differ"
     );
 }
+
+/// A back reference (`$&`, `` $` ``, `$'`, `$+`) is typed as a global variable of its own name,
+/// which keeps no type for the `back_ref` node itself; a condition that reads it then asks the
+/// typing for it, and Steep's `UnknownNodeError` names the node with `AST::Node#inspect`. The
+/// port raises the same error with the same message.
+#[test]
+fn an_untyped_back_reference_raises_as_steep_raises() {
+    let Some(dirs) = gem_dirs(&["rbs"]) else {
+        eprintln!("skipped: Steep is not installed (run `bundle install`)");
+        return;
+    };
+    let dir = Path::new("test/fixtures/unknown_node");
+    let args = sig_args(&[dir.join("matches.rbs")]);
+    let count = compare(&dirs[0], &args, &[dir.join("matches.rb")]);
+    eprintln!(
+        "unknown node: {}/{} extra {}",
+        count.matched, count.total, count.extra
+    );
+    assert!(count.total >= 3, "Steep reported {} lines", count.total);
+    assert_eq!(
+        (count.matched, count.extra),
+        (count.total, 0),
+        "scarp and Steep differ"
+    );
+}
