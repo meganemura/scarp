@@ -44,14 +44,12 @@ jobs:
       # read them skip.
       - run: test/support/fetch-corpora
       - run: cargo build --release --locked
+      - name: Check the Ruby API against its signatures with Scarp
+        run: target/release/scarp check
       - run: cargo test --release --locked
       - run: cargo clippy --release --all-targets --locked
       - name: Test the Ruby API
         run: script/test-ruby
-      - name: Check the Ruby API against its signatures with Steep
-        run: bundle exec steep check
-      - name: Check it with scarp, which must agree
-        run: target/release/scarp check
 
   # The binary of each platform gem, built on a runner of that platform rather than with a
   # cross toolchain, and the gem around it.
@@ -136,3 +134,16 @@ jobs:
           name: gem-ruby
           path: pkg/*.gem
           if-no-files-found: error
+
+  steep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
+        with:
+          ruby-version: "3.3"
+      - run: bundle install --jobs 4
+      - run: bundle exec steep check
