@@ -3,7 +3,7 @@
 The question: instead of replacing `steep check` with `scarp check`, can Steep be patched so that only its slowest part runs in scarp?
 This note measures where `steep check` spends its time, weighs four cut points, and reports a prototype of the most promising one.
 
-The prototype is in `prototype/hybrid-steep/` and `src/serve.rs` (`scarp serve`).
+The prototype is `src/serve.rs` (`scarp serve`) and the Ruby scripts named below, which were removed after the study; they are in the history at commit f3c3a51bf290, under ``.
 It is a prototype: it has no automated test, and its protocol and options can change or go away.
 
 ## How it was measured
@@ -11,8 +11,8 @@ It is a prototype: it has no automated test, and its protocol and options can ch
 - Project: Steep v2.1.0's own repository (215 Ruby files, 226 signature files, three targets), a copy of the compatibility corpus, with `BUNDLE_GEMFILE` set to Scarp's Gemfile (steep 2.1.0, rbs 4.2.0) and `LANG=C.UTF-8`.
 - Command: `bundle exec steep check --severity-level=hint --save-expectations=...`, which writes 3117 diagnostics.
 - Machine: 4 vCPUs (Xeon 2.1 GHz), Ruby 3.3.6. Other jobs shared the machine during every run: the one-minute load average was 3 to 8 before each run. Wall times therefore vary by 20 % or more between runs of the same command; each comparison below was run in alternation, and CPU times are given where they are steadier.
-- No profiler gem is installed, and none was added. `prototype/hybrid-steep/profile.rb`, loaded with `-r` through `RUBYOPT`, prepends timing wrappers onto Steep and RBS methods once `require "steep"` returns. It charges thread CPU time to the innermost wrapped method (exclusive), so the rows of one process add up to its CPU time, and it also keeps the time of the outermost call of each category (inclusive). Each process, the master and every forked worker, writes one JSON file at exit; `report.rb` prints them.
-- `prototype/hybrid-steep/inprocess.rb` runs what a worker does through `Steep::Services::TypeCheckService` in one process.
+- No profiler gem is installed, and none was added. `profile.rb`, loaded with `-r` through `RUBYOPT`, prepends timing wrappers onto Steep and RBS methods once `require "steep"` returns. It charges thread CPU time to the innermost wrapped method (exclusive), so the rows of one process add up to its CPU time, and it also keeps the time of the outermost call of each category (inclusive). Each process, the master and every forked worker, writes one JSON file at exit; `report.rb` prints them.
+- `inprocess.rb` runs what a worker does through `Steep::Services::TypeCheckService` in one process.
 
 The wrappers cost about 10 % in the fine mode, which also wraps the hot calls inside the type construction (a `--jobs=1` run took 72.3 s plain, 80.5 s fine, 82.5 s coarse; the coarse run being slower than the fine one shows the noise is as large as the overhead).
 
@@ -128,7 +128,7 @@ Verdict: at most 15 % (one worker) to roughly a third (four workers) of the CPU,
 ### Pieces
 
 - `scarp serve [--steepfile=PATH]` (`src/serve.rs`): loads every target of the Steepfile once, then answers requests on standard input until it closes. A request is `ruby <target> <path> <bytes>` followed by the text, `signature <target> <path>`, or `ping`; each answer is one JSON line, `{"diagnostics":[{"code":..,"message":..,"start":{..},"end":{..}}]}`. One server numbers fresh variables from 0 and keeps one definition table, shape cache, and subtyping cache per target, as one worker process does.
-- `prototype/hybrid-steep/scarp_typecheck.rb`, loaded with `RUBYOPT=-r...`: once `require "steep"` returns, it prepends onto `TypeCheckService` (and, at the `master` level, onto `TypeCheckController#load`). Each worker starts its server when it builds its `TypeCheckService`, after the fork. The answer becomes instances of Steep's own diagnostic classes (allocated, with the message and range Scarp computed), so Steep's `LSPFormatter` applies the target's severity configuration and tags as before.
+- `scarp_typecheck.rb`, loaded with `RUBYOPT=-r...`: once `require "steep"` returns, it prepends onto `TypeCheckService` (and, at the `master` level, onto `TypeCheckController#load`). Each worker starts its server when it builds its `TypeCheckService`, after the fork. The answer becomes instances of Steep's own diagnostic classes (allocated, with the message and range Scarp computed), so Steep's `LSPFormatter` applies the target's severity configuration and tags as before.
 - Levels:
   - default: Ruby files go to Scarp; the worker still loads Steep's environment, and signature files stay with Steep unless `SCARP_SIGNATURES=1`.
   - `SCARP_LEVEL=worker`: signature files go to Scarp too, and the worker does not load Steep's environment at all.
@@ -156,7 +156,7 @@ Where the time goes in the hybrid (profiled):
 
 ### `steep langserver`, time to diagnostics
 
-`prototype/hybrid-steep/lsp_bench.rb` starts `steep langserver --jobs=4`, opens one file, waits for its diagnostics, then appends a comment line three times and waits for the new diagnostics each time.
+`lsp_bench.rb` starts `steep langserver --jobs=4`, opens one file, waits for its diagnostics, then appends a comment line three times and waits for the new diagnostics each time.
 
 | File | Server | First diagnostics after start | After each edit |
 | --- | --- | --- | --- |

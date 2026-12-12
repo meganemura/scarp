@@ -1,7 +1,7 @@
 //! `scarp serve`: a resident type checker that one Steep worker process talks to, so the
 //! worker keeps its master, its Steepfile, its LSP plumbing, and its output, and hands only the
 //! type check of each Ruby file to scarp. PROTOTYPE, for the study in `docs/hybrid-steep.md`;
-//! the Ruby side is `prototype/hybrid-steep/scarp_typecheck.rb`.
+//! the Ruby side of the study, `scarp_typecheck.rb`, is described in `docs/hybrid-steep.md`.
 //!
 //! One server stands for one Steep worker: it numbers fresh type variables from 0 and keeps
 //! one definition table, shape cache, and subtyping cache per target for its whole life, as a
