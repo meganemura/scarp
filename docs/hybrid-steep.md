@@ -3,7 +3,7 @@
 The question: instead of replacing `steep check` with `scarp check`, can Steep be patched so that only its slowest part runs in scarp?
 This note measures where `steep check` spends its time, weighs four cut points, and reports a prototype of the most promising one.
 
-The prototype is `src/serve.rs` (`scarp serve`) and the Ruby scripts named below, which were removed after the study; they are in the history at commit f3c3a51bf290, under ``.
+The prototype is `src/serve.rs` (`scarp serve`) and the Ruby scripts named below, which were removed after the study; they are in the history at commit f3c3a51bf290, under `prototype/hybrid-steep/`.
 It is a prototype: it has no automated test, and its protocol and options can change or go away.
 
 ## How it was measured
