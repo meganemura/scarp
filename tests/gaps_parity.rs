@@ -311,3 +311,81 @@ fn nested_logical_operands() {
         assert!(n > 0, "the unreachable branch must still be diagnosed");
     }
 }
+
+/// Project-wide checks can validate signatures alone or check Ruby against those signatures
+/// without reporting their validation diagnostics. Explicit files override those switches.
+#[test]
+fn check_code_and_signatures_separately() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("scarp-file-kinds-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("sig")).unwrap();
+    std::fs::write(
+        dir.join("Steepfile"),
+        "target :app do\n  signature 'sig'\n  check 'lib'\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sig/desk.rbs"),
+        "class Desk\n  def lamp: () -> Lamp\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sig/table.rbs"),
+        "class Table\n  def height: () -> Integer\nend\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/a.rb"), "Table.new.height.unknown\n").unwrap();
+    for (args, ruby, signature) in [
+        (&["--no-type-check"][..], false, true),
+        (&["--validate=skip"][..], true, false),
+        (
+            &[
+                "--no-type-check",
+                "--type-check",
+                "--validate=skip",
+                "--validate",
+                "group",
+            ][..],
+            true,
+            true,
+        ),
+        (&["--validate=project"][..], true, true),
+        (&["--no-type-check", "--validate=skip"][..], false, false),
+        (
+            &[
+                "--no-type-check",
+                "--validate=skip",
+                "lib/a.rb",
+                "sig/desk.rbs",
+            ][..],
+            true,
+            true,
+        ),
+    ] {
+        let mut flags = vec!["--jobs=1", "--severity-level=hint"];
+        flags.extend_from_slice(args);
+        let theirs = dir.join("steep.yml");
+        let ours = dir.join("scarp.yml");
+        save(&["bundle", "exec", "steep"], &dir, &theirs, &flags);
+        save(&[env!("CARGO_BIN_EXE_scarp")], &dir, &ours, &flags);
+        let expected = std::fs::read_to_string(&theirs).unwrap();
+        assert_eq!(expected.contains("lib/a.rb"), ruby, "{args:?}: {expected}");
+        assert_eq!(
+            expected.contains("sig/desk.rbs"),
+            signature,
+            "{args:?}: {expected}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&ours).unwrap(),
+            expected,
+            "{args:?}"
+        );
+        std::fs::remove_file(theirs).unwrap();
+        std::fs::remove_file(ours).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

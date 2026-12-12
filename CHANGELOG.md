@@ -5,6 +5,7 @@
 ### Added
 
 - `scarp check` accepts Ruby and RBS file paths relative to the Steepfile. It still loads the target's signatures, and `--save-expectations` keeps entries for files outside the selection.
+- `scarp check --no-type-check` validates only project signatures. With `--validate=skip`, Scarp checks Ruby against the signatures without validating them.
 
 ### Fixed
 

@@ -34,7 +34,15 @@ pub struct Options {
     pub output: Option<PathBuf>,
     /// `--calls`: every call of every Ruby file in the JSON document.
     pub calls: bool,
-    /// Explicit files, relative to the Steepfile. An empty list checks all targets.
+    pub selection: FileSelection,
+}
+
+/// Steep applies the file-kind switches only when no explicit paths are given.
+#[derive(Default)]
+pub struct FileSelection {
+    pub skip_code: bool,
+    pub skip_validation: bool,
+    /// Explicit files, relative to the Steepfile.
     pub paths: Vec<PathBuf>,
 }
 
@@ -178,7 +186,7 @@ pub fn check(
     ruby: &dyn RubyChecker,
     workers: usize,
 ) -> Result<Vec<Checked>, String> {
-    check_paths(project, sources, ruby, workers, &[])
+    check_paths(project, sources, ruby, workers, &FileSelection::default())
 }
 
 fn check_paths(
@@ -186,26 +194,32 @@ fn check_paths(
     sources: &LibrarySources,
     ruby: &dyn RubyChecker,
     workers: usize,
-    paths: &[PathBuf],
+    selection: &FileSelection,
 ) -> Result<Vec<Checked>, String> {
     let started = std::time::Instant::now();
     let mut jobs = worker_jobs(project, workers);
     // Drivers::Check#build_typecheck_params limits the jobs, not the signature
     // environment. The order of the arguments decides the fresh variable numbers.
     let base = project.absolute_path(Path::new("."));
-    let selected: HashMap<PathBuf, usize> = paths
+    let selected: HashMap<PathBuf, usize> = selection
+        .paths
         .iter()
         .enumerate()
         .map(|(index, path)| (project.absolute_path(path), index))
         .collect();
-    let position = |path: &str| {
-        selected
-            .get(&steepfile::clean(&base.join(path)))
-            .copied()
+    let position = |path: &str| selected.get(&steepfile::clean(&base.join(path))).copied();
+    let include = |path: &str, signature: bool| {
+        if !selected.is_empty() {
+            position(path).is_some()
+        } else if signature {
+            !selection.skip_validation
+        } else {
+            !selection.skip_code
+        }
     };
-    if !paths.is_empty() {
-        for worker in &mut jobs {
-            worker.retain(|job| position(&job.path).is_some());
+    for worker in &mut jobs {
+        worker.retain(|job| include(&job.path, job.signature));
+        if !selected.is_empty() {
             worker.sort_by_cached_key(|job| (job.signature, position(&job.path)));
         }
     }
@@ -271,7 +285,7 @@ fn check_paths(
     let ruby_owners: HashMap<String, usize> = ruby_paths(project).into_iter().collect();
     Ok(files(project)
         .into_iter()
-        .filter(|(_, path, _)| paths.is_empty() || position(path).is_some())
+        .filter(|(_, path, signature)| include(path, *signature))
         .map(|(target, path, signature)| {
             let (owner, table) = if signature {
                 (owners.get(&path), &found.signatures)
@@ -559,7 +573,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
         &sources,
         &crate::construction::checker::Checker,
         options.jobs.jobs_count_value(),
-        &options.paths,
+        &options.selection,
     )?;
     timing("checked", started);
     // `Drivers::Check#run` drops what the severity level does not keep before anything is

@@ -56,12 +56,16 @@ gem の作りは [docs/gem.md](docs/gem.md) にあります。
 ```sh
 scarp check                       # `steep check` と同じ
 scarp check lib/shop.rb sig/shop.rbs # プロジェクトの型定義を読み、指定したファイルだけを検査する
+scarp check --no-type-check       # プロジェクトの型定義だけを検査する
+scarp check --validate=skip       # 型定義を読み込み、Ruby ファイルだけを検査する
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
 scarp check --jobs=2              # Steep を 2 ワーカーで動かしたときと同じ番号で型変数を付ける
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
 scarp check --format=json --calls # すべての Ruby ファイルのすべてのメソッド呼び出しと型も出す
 scarp stats                       # `steep stats --format=csv` と同じ
 ```
+
+Steep と同様に、ファイルを明示すると `--no-type-check` や `--validate=skip` よりもファイルの指定が優先されます。
 
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
 形式は [docs/json-output.md](docs/json-output.md) にあります。

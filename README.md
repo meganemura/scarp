@@ -48,12 +48,16 @@ See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 ```sh
 scarp check                       # like `steep check`
 scarp check lib/shop.rb sig/shop.rbs # check just these files with all project signatures
+scarp check --no-type-check       # validate only the project signatures
+scarp check --validate=skip       # check Ruby without validating the signatures
 scarp check --save-expectations   # like `steep check --save-expectations`
 scarp check --jobs=2              # number fresh type variables as Steep does with 2 workers
 scarp check --format=json         # the diagnostics, with the call each sits on, as JSON
 scarp check --format=json --calls # and every call of every Ruby file with its types
 scarp stats                       # like `steep stats --format=csv`
 ```
+
+As in Steep, explicit file paths take precedence over `--no-type-check` and `--validate=skip`.
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 
