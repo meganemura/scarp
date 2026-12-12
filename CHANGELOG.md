@@ -4,11 +4,13 @@
 
 ### Added
 
+- `scarp check --group` selects targets and groups as in Steep, including wildcard and repeated selections.
 - `scarp check` accepts Ruby and RBS file paths relative to the Steepfile. It still loads the target's signatures, and `--save-expectations` keeps entries for files outside the selection.
 - `scarp check --no-type-check` validates only project signatures. With `--validate=skip`, Scarp checks Ruby against the signatures without validating them.
 
 ### Fixed
 
+- Without explicit file paths, `--save-expectations` now clears stale entries for files in target patterns skipped by group or file-kind filters.
 - Scarp now agrees with Steep on reachability when the right operand of `&&` or `||` is itself a logical condition.
 - The RBS signature of `Scarp.check` now accepts strings for `jobs:`, matching the Ruby API's existing integer conversion.
 - Scarp reads core and stdlib signatures from the project's locked rbs 4.3.0 when run outside its bundle, fixing spurious diagnostics on calls such as `File.expand_path("..", __dir__)`.

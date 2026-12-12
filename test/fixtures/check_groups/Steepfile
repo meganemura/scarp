@@ -1,0 +1,11 @@
+target :app do
+  signature "sig"
+  check "lib"
+  group :tests do
+    check "test"
+    signature "spec-sig"
+  end
+end
+target :other do
+  signature "more"
+end

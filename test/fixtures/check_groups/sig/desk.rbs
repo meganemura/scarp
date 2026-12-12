@@ -1,0 +1,3 @@
+class Desk
+  def lamp: () -> Lamp
+end

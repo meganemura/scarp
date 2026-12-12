@@ -325,7 +325,7 @@ fn check_code_and_signatures_separately() {
     std::fs::create_dir_all(dir.join("sig")).unwrap();
     std::fs::write(
         dir.join("Steepfile"),
-        "target :app do\n  signature 'sig'\n  check 'lib'\nend\n",
+        "target :app do\n  signature 'sig'\n  check 'lib'\n  group :typed do\n    check 'lib/a.rb'\n  end\nend\n",
     )
     .unwrap();
     std::fs::write(
@@ -339,7 +339,10 @@ fn check_code_and_signatures_separately() {
     )
     .unwrap();
     std::fs::write(dir.join("lib/a.rb"), "Table.new.height.unknown\n").unwrap();
+    // Reuse the save file to catch stale entries when switching between groups or file kinds.
     for (args, ruby, signature) in [
+        (&["--group=app.typed"][..], true, false),
+        (&["--group=app"][..], false, true),
         (&["--no-type-check"][..], false, true),
         (&["--validate=skip"][..], true, false),
         (
@@ -384,8 +387,56 @@ fn check_code_and_signatures_separately() {
             expected,
             "{args:?}"
         );
-        std::fs::remove_file(theirs).unwrap();
-        std::fs::remove_file(ours).unwrap();
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Group files can be absent from saved expectations even when the console reports them.
+/// Compare the diagnostic blocks directly, ignoring the order in which workers finish.
+#[test]
+fn check_groups() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let run = |command: &[&str], args: &[&str]| {
+        let output = Command::new(command[0])
+            .args(&command[1..])
+            .args(["check", "-j1", "--severity-level=hint"])
+            .args(args)
+            .current_dir(root.join("test/fixtures/check_groups"))
+            .env("BUNDLE_GEMFILE", root.join("Gemfile"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut diagnostics = text
+            .split("\n\n")
+            .filter(|block| block.contains("Diagnostic ID:"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        diagnostics.sort();
+        (output.status.code(), diagnostics)
+    };
+    for (args, count) in [
+        (&["--group=app.tests"][..], 2),
+        (&["--group=app"][..], 2),
+        (&["--group=app.*"][..], 4),
+        (&["--group", "app.tests", "--group=other"][..], 3),
+        (&["--group=app.tests", "--validate=project"][..], 4),
+        (&["--group=app", "--validate=project"][..], 3),
+        (&["--group=missing", "--validate=project"][..], 0),
+        (&["--group=app.tests", "--validate=skip"][..], 1),
+        (&["--group=app.tests", "--no-type-check"][..], 1),
+        (&["--group=app", "test/b.rb", "spec-sig/box.rbs"][..], 2),
+    ] {
+        let expected = run(&["bundle", "exec", "steep"], args);
+        assert_eq!(expected.0, Some(i32::from(count > 0)), "{args:?}");
+        assert_eq!(expected.1.len(), count, "{args:?}: {expected:?}");
+        assert_eq!(
+            run(&[env!("CARGO_BIN_EXE_scarp")], args),
+            expected,
+            "{args:?}"
+        );
+    }
 }

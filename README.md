@@ -48,6 +48,7 @@ See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 ```sh
 scarp check                       # like `steep check`
 scarp check lib/shop.rb sig/shop.rbs # check just these files with all project signatures
+scarp check --group=app.tests     # check the tests group of the app target
 scarp check --no-type-check       # validate only the project signatures
 scarp check --validate=skip       # check Ruby without validating the signatures
 scarp check --save-expectations   # like `steep check --save-expectations`
@@ -57,7 +58,10 @@ scarp check --format=json --calls # and every call of every Ruby file with its t
 scarp stats                       # like `steep stats --format=csv`
 ```
 
-As in Steep, explicit file paths take precedence over `--no-type-check` and `--validate=skip`.
+Use `--group=app` for files owned directly by the target or `'--group=app.*'` to include its groups.
+Repeat `--group` to select multiple groups.
+As in Steep, explicit file paths take precedence over `--group`, `--no-type-check`, and `--validate`.
+Without explicit paths, `--save-expectations` clears entries for files in the target patterns that these filters skip.
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 

@@ -41,9 +41,47 @@ pub struct Options {
 #[derive(Default)]
 pub struct FileSelection {
     pub skip_code: bool,
-    pub skip_validation: bool,
+    pub validation: Validation,
+    pub groups: Vec<String>,
     /// Explicit files, relative to the Steepfile.
     pub paths: Vec<PathBuf>,
+}
+
+#[derive(Default, PartialEq)]
+pub enum Validation {
+    Skip,
+    #[default]
+    Group,
+    Project,
+}
+
+impl FileSelection {
+    /// Resolve selectors against declared groups so an unknown name cannot activate
+    /// signature validation in other targets through `--validate=project`.
+    fn active_groups(&self, project: &Steepfile) -> Vec<(usize, Option<usize>)> {
+        let mut active = Vec::new();
+        for selector in &self.groups {
+            let mut names = selector.trim_end_matches('.').split('.');
+            let target = names.next().unwrap_or_default();
+            let group = names.next();
+            for (i, t) in project
+                .targets
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.name == target)
+            {
+                if matches!(group, None | Some("*")) {
+                    active.push((i, None));
+                }
+                for (j, g) in t.groups.iter().enumerate() {
+                    if group == Some("*") || group == Some(g.name.as_str()) {
+                        active.push((i, Some(j)));
+                    }
+                }
+            }
+        }
+        active
+    }
 }
 
 /// One file a target checks, with what scarp found in it.
@@ -208,17 +246,36 @@ fn check_paths(
         .map(|(index, path)| (project.absolute_path(path), index))
         .collect();
     let position = |path: &str| selected.get(&steepfile::clean(&base.join(path))).copied();
-    let include = |path: &str, signature: bool| {
+    let active = selection.active_groups(project);
+    let include = |target: usize, path: &str, signature: bool| {
         if !selected.is_empty() {
-            position(path).is_some()
-        } else if signature {
-            !selection.skip_validation
-        } else {
-            !selection.skip_code
+            return position(path).is_some();
         }
+        if (signature && selection.validation == Validation::Skip)
+            || (!signature && selection.skip_code)
+        {
+            return false;
+        }
+        if selection.groups.is_empty() {
+            return true;
+        }
+        // The first matching group owns a path even when the target matches it too.
+        let group = project.targets[target].groups.iter().position(|g| {
+            if signature {
+                g.signature_pattern().matches(path)
+            } else {
+                g.source_pattern().matches(path)
+            }
+        });
+        // Drivers::Check#load_files adds other targets' signatures for a project
+        // validation. Only an active subgroup also adds its siblings and parent.
+        active.contains(&(target, group))
+            || (signature
+                && selection.validation == Validation::Project
+                && active.iter().any(|(t, g)| *t != target || g.is_some()))
     };
     for worker in &mut jobs {
-        worker.retain(|job| include(&job.path, job.signature));
+        worker.retain(|job| include(job.target, &job.path, job.signature));
         if !selected.is_empty() {
             worker.sort_by_cached_key(|job| (job.signature, position(&job.path)));
         }
@@ -285,7 +342,7 @@ fn check_paths(
     let ruby_owners: HashMap<String, usize> = ruby_paths(project).into_iter().collect();
     Ok(files(project)
         .into_iter()
-        .filter(|(_, path, signature)| include(path, *signature))
+        .filter(|(target, path, signature)| include(*target, path, *signature))
         .map(|(target, path, signature)| {
             let (owner, table) = if signature {
                 (owners.get(&path), &found.signatures)
@@ -583,15 +640,22 @@ pub fn run(options: &Options) -> Result<i32, String> {
             .retain(|d| type_check::keep_diagnostic(d, options.severity_level));
     }
     if let Some(path) = &options.save_expectations {
-        let saved = expectation_files(&project);
-        let files: Vec<(String, Vec<Diagnostic>)> = checked
+        let mut saved = expectation_files(&project);
+        let mut files: Vec<(String, Vec<Diagnostic>)> = checked
             .iter()
             .filter(|c| saved.contains(&c.path))
             .map(|c| (c.path.clone(), c.diagnostics.clone()))
             .collect();
-        // `save_expectations` starts from the file when there is one: the entries of files
-        // this run did not check stay.
         let yaml = if path.is_file() {
+            // Steep computes all_files from target patterns and explicit paths alone.
+            // With no paths, a group or file-kind filter clears the other entries in
+            // those patterns, while entries for deleted files stay in the document.
+            if options.selection.paths.is_empty() {
+                for (file, _) in &files {
+                    saved.remove(file);
+                }
+                files.extend(saved.into_iter().map(|file| (file, Vec::new())));
+            }
             let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
             crate::expectations::merge(&existing, &files)
                 .map_err(|e| format!("cannot read {}: {e}", display(path)))?

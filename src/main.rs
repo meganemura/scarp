@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--[no-]type-check] [--validate=skip|group|project] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]] [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]] [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -57,16 +57,26 @@ fn main() -> ExitCode {
                     break;
                 } else if !arg.starts_with('-') {
                     options.selection.paths.push(PathBuf::from(arg));
+                } else if arg == "--group" || arg.starts_with("--group=") {
+                    let group = arg
+                        .strip_prefix("--group=")
+                        .or_else(|| rest.next().map(String::as_str));
+                    let Some(group) = group.filter(|s| !s.trim_end_matches('.').is_empty()) else {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    };
+                    options.selection.groups.push(group.to_owned());
                 } else if arg == "--no-type-check" || arg == "--type-check" {
                     options.selection.skip_code = arg == "--no-type-check";
                 } else if arg == "--validate" || arg.starts_with("--validate=") {
                     let level = arg
                         .strip_prefix("--validate=")
                         .or_else(|| rest.next().map(String::as_str));
-                    options.selection.skip_validation = match level {
-                        Some("skip") => true,
-                        // All groups are active in a project-wide check.
-                        Some("group" | "project") => false,
+                    use scarp::check::Validation;
+                    options.selection.validation = match level {
+                        Some("skip") => Validation::Skip,
+                        Some("group") => Validation::Group,
+                        Some("project") => Validation::Project,
                         _ => {
                             eprintln!("{USAGE}");
                             return ExitCode::from(2);
