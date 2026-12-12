@@ -29,19 +29,8 @@ impl Unexpected {
         error: &crate::rbs::errors::RbsError,
         env: &crate::rbs::env::Environment,
     ) -> Unexpected {
-        let mut message = error.message(env);
-        if let Some(l) = error.location() {
-            let short = crate::rbs::errors::location_to_s(&l, env);
-            if let Some(rest) = message.strip_prefix(&short) {
-                let f = env.file(l.file as crate::rbs::env::FileId);
-                let idx = f.line_index();
-                let (sl, sc) = idx.line_col(l.start);
-                let (el, ec) = idx.line_col(l.end);
-                message = format!("{}:{sl}:{sc}...{el}:{ec}{rest}", f.path.display());
-            }
-        }
         Unexpected {
-            message,
+            message: error.message_with_paths(env),
             class: error.class_name().to_string(),
         }
     }

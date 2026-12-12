@@ -76,12 +76,17 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let (message, class) = match payload.downcast::<super::Unexpected>() {
                     Ok(u) => (u.message, u.class),
                     Err(payload) => {
-                        let message = payload
-                            .downcast_ref::<String>()
-                            .cloned()
-                            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-                            .unwrap_or_default();
-                        (message, "RuntimeError".to_string())
+                        if let Some(error) = payload.downcast_ref::<crate::rbs::errors::RbsError>() {
+                            let u = super::Unexpected::of_rbs(error, self.hierarchy().env);
+                            (u.message, u.class)
+                        } else {
+                            let message = payload
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                                .unwrap_or_default();
+                            (message, "RuntimeError".to_string())
+                        }
                     }
                 };
                 self.add_error(RubyDiagnostic::new(

@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Signature validation recovers from RBS definition errors during mixin checks and continues with later declarations. Duplicate method diagnostics include the paths of both definitions, and `--format=json --calls` still returns the call records.
 - Without explicit file paths, `--save-expectations` now clears stale entries for files in target patterns skipped by group or file-kind filters.
 - Scarp now agrees with Steep on reachability when the right operand of `&&` or `||` is itself a logical condition.
 - The RBS signature of `Scarp.check` now accepts strings for `jobs:`, matching the Ruby API's existing integer conversion.

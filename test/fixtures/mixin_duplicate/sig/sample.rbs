@@ -1,0 +1,11 @@
+class Hash[unchecked out K, unchecked out V]
+  def self.try_convert: (Hash[untyped, untyped]) -> bool
+end
+class Basket
+  include Enumerable[Integer]
+  def self.wrap: () -> void
+  def self.wrap: () -> String
+end
+class Later
+  def bad: () -> Unknown
+end

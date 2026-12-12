@@ -594,22 +594,24 @@ fn validate_file(validator: &mut Validator, env: &Environment, file: FileId) {
         }
     }
     for name in &names {
-        if name.is_class() {
-            validator.validate_one_class(name);
-        } else if name.is_interface() {
-            validator.validate_one_interface(name);
-        } else if name.is_alias() {
-            validator.validate_one_alias(name);
-        }
+        validator.validate_declaration(|v| {
+            if name.is_class() {
+                v.validate_one_class(name);
+            } else if name.is_interface() {
+                v.validate_one_interface(name);
+            } else if name.is_alias() {
+                v.validate_one_alias(name);
+            }
+        });
     }
     for entry in env.constant_decls.values() {
         if entry.file == file {
-            validator.validate_one_constant(entry);
+            validator.validate_declaration(|v| v.validate_one_constant(entry));
         }
     }
     for entry in env.global_decls.values() {
         if entry.file == file {
-            validator.validate_one_global(entry);
+            validator.validate_declaration(|v| v.validate_one_global(entry));
         }
     }
 }

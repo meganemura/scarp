@@ -302,3 +302,19 @@ fn json_output_reads_as_steeps_typing() {
         count.differences.join("\n")
     );
 }
+
+/// A definition error during mixin validation must leave the call records available.
+#[test]
+fn mixin_duplicate_calls() {
+    if !bundle_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let mut count = Count::default();
+    let project = Path::new(ROOT).join("test/fixtures/mixin_duplicate");
+    let text = compare(&project, &mut count);
+    assert!(text.contains("\"method_name\":\"succ\""));
+    assert!(text.contains("RBS::DuplicatedMethodDefinition"));
+    assert!(text.contains("RBS::UnknownTypeName"));
+    assert!(count.differences.is_empty(), "{:?}", count.differences);
+}

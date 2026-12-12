@@ -12,23 +12,21 @@ pub type Location = Loc;
 
 /// `Location#to_s` with the file's base name: `name:line:col...line:col`.
 pub fn location_to_s(l: &Location, env: &Environment) -> String {
+    format_location(l, env, false)
+}
+
+fn format_location(l: &Location, env: &Environment, full_path: bool) -> String {
     let f = env.file(l.file as FileId);
     let idx = f.line_index();
     let (sl, sc) = idx.line_col(l.start);
     let (el, ec) = idx.line_col(l.end);
-    let name = f
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = if full_path {
+        f.path.as_os_str()
+    } else {
+        f.path.file_name().unwrap_or_default()
+    };
+    let name = name.to_string_lossy();
     format!("{name}:{sl}:{sc}...{el}:{ec}")
-}
-
-fn loc_s(l: &Option<Location>, env: &Environment) -> String {
-    match l {
-        Some(l) => location_to_s(l, env),
-        None => "*:*:*...*:*".to_string(),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,7 +254,22 @@ impl RbsError {
 
     /// The gem's message, with each file written by its base name.
     pub fn message(&self, env: &Environment) -> String {
+        self.format_message(env, false)
+    }
+
+    /// Steep prints the loaded path at every location, including subsequent
+    /// declarations in a duplicated method error.
+    pub(crate) fn message_with_paths(&self, env: &Environment) -> String {
+        self.format_message(env, true)
+    }
+
+    fn format_message(&self, env: &Environment, full_path: bool) -> String {
         use RbsError::*;
+        let location_to_s = |l: &Location, env: &Environment| format_location(l, env, full_path);
+        let loc_s = |l: &Option<Location>, env: &Environment| match l {
+            Some(l) => location_to_s(l, env),
+            None => "*:*:*...*:*".to_string(),
+        };
         let ts = |t: &[Type]| {
             t.iter()
                 .map(|t| types::type_to_s(t, 0))

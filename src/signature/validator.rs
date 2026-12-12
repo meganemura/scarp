@@ -88,6 +88,24 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             .collect()
     }
 
+    /// Building a shape during subtyping can raise an RBS error through the
+    /// hierarchy. Steep rescues it at the declaration, keeping later declarations
+    /// independent of the unfinished check's type bounds and assumptions.
+    pub(super) fn validate_declaration(&mut self, validate: impl FnOnce(&mut Self)) {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(self)));
+        if let Err(payload) = result {
+            let error = match payload.downcast::<RbsError>() {
+                Ok(error) => error,
+                Err(other) => std::panic::resume_unwind(other),
+            };
+            self.context.clear();
+            let cache = std::mem::take(&mut self.checker.cache);
+            *self.checker = Check::new(self.checker.factory.hierarchy);
+            self.checker.cache = cache;
+            self.rescue(Err(error));
+        }
+    }
+
     /// `rescue_validation_errors`: an rbs error stops the rest of one
     /// declaration's validation and becomes its diagnostic.
     fn rescue(&mut self, r: Rescued) {

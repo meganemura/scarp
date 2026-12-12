@@ -440,3 +440,15 @@ fn check_groups() {
         );
     }
 }
+
+/// Checking Enumerable's self type needs a singleton definition. Its duplicate method
+/// can belong to the core or the project. A later declaration must still be checked.
+#[test]
+fn mixin_duplicate() {
+    if let Some(n) = compat("mixin_duplicate") {
+        assert_eq!(
+            n, 3,
+            "the Ruby call, the project duplicate and the later missing type"
+        );
+    }
+}

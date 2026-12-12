@@ -82,9 +82,11 @@ fn one_ancestors(a: &RbsOneAncestors) -> OneAncestors {
 }
 
 impl Hierarchy for EnvHierarchy<'_> {
+    // Keep the RBS error and its location intact until the caller knows whether
+    // to report a Ruby node error or a signature diagnostic.
     fn build_singleton_or_raise(&self, name: &TypeName) {
         if let Err(e) = self.definitions.build_singleton(name) {
-            super::Unexpected::of_rbs(&e, self.env).raise();
+            std::panic::resume_unwind(e);
         }
     }
 
@@ -153,7 +155,7 @@ impl Hierarchy for EnvHierarchy<'_> {
         if shape.is_none()
             && let Some(e) = self.builder.shape_error(self, ty, config)
         {
-            super::Unexpected::of_rbs(&e, self.env).raise();
+            std::panic::resume_unwind(e);
         }
         shape
     }
