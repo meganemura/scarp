@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 ### Added
 
 - A cache of resolved library signatures on disk (`~/.cache/scarp`, `SCARP_CACHE_DIR`, `SCARP_CACHE=0` to turn it off), keyed by the text of the library files: a run that loads the same core, stdlib, gem, and collection signatures as an earlier one reads them back instead of parsing and resolving them again.

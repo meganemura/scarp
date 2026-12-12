@@ -44,8 +44,8 @@ gem "scarp", require: false, group: :development
 ```
 
 `gem install scarp` でも入ります。
-Scarp は、Steep 2.1.0 が使う rbs 4.2.0 gem の core と stdlib のシグネチャを読みます。
-そのため rbs 4.2.0 gem も入れておいてください(`gem install rbs -v 4.2.0`、または Gemfile に `gem "rbs", "4.2.0"`)。
+この gem は、Steep 2.1.0 が使う rbs 4.2.0 gem に依存します。
+Scarp はその core と stdlib のシグネチャを読みます。
 ほかのプラットフォームでも gem は入りますが、`scarp` はバイナリのあるプラットフォームを示して止まります。
 そのときは `cargo build --release` でビルドした Scarp を `SCARP_EXECUTABLE` で指定します。
 gem の作りは [docs/gem.md](docs/gem.md) にあります。

@@ -48,8 +48,8 @@ So `exe/scarp` and `Scarp.check` set these, unless they are set already:
 Under `bundle exec`, this Ruby sees the bundle, as Steep does.
 The lockfile itself is still read by the binary.
 
-The rbs gem 4.2.0 is not a dependency of the gem: the person's Ruby must have it installed (`gem install rbs -v 4.2.0`, or in the bundle).
-A check without it stops with exit status 2 and says so.
+The gem depends on the rbs gem 4.2.0, pinned exactly, so a bundle that has Scarp has that rbs.
+A binary run without it (`SCARP_EXECUTABLE`, or outside a bundle that has it) stops with exit status 2 and says so.
 
 ## The Steepfile
 

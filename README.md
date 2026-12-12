@@ -39,7 +39,7 @@ gem "scarp", require: false, group: :development
 ```
 
 or `gem install scarp`.
-Scarp reads the core and stdlib signatures of the rbs gem 4.2.0, the one Steep 2.1.0 uses, so that gem must be installed too (`gem install rbs -v 4.2.0`, or `gem "rbs", "4.2.0"` in the Gemfile).
+The gem depends on the rbs gem 4.2.0, the one Steep 2.1.0 uses: Scarp reads its core and stdlib signatures.
 On another platform the gem installs, and `scarp` says which platforms have a binary; set `SCARP_EXECUTABLE` to a Scarp built with `cargo build --release`.
 See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 
