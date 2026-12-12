@@ -34,6 +34,8 @@ pub struct Options {
     pub output: Option<PathBuf>,
     /// `--calls`: every call of every Ruby file in the JSON document.
     pub calls: bool,
+    /// Explicit files, relative to the Steepfile. An empty list checks all targets.
+    pub paths: Vec<PathBuf>,
 }
 
 /// One file a target checks, with what scarp found in it.
@@ -176,8 +178,37 @@ pub fn check(
     ruby: &dyn RubyChecker,
     workers: usize,
 ) -> Result<Vec<Checked>, String> {
+    check_paths(project, sources, ruby, workers, &[])
+}
+
+fn check_paths(
+    project: &Steepfile,
+    sources: &LibrarySources,
+    ruby: &dyn RubyChecker,
+    workers: usize,
+    paths: &[PathBuf],
+) -> Result<Vec<Checked>, String> {
     let started = std::time::Instant::now();
-    let jobs = worker_jobs(project, workers);
+    let mut jobs = worker_jobs(project, workers);
+    // Drivers::Check#build_typecheck_params limits the jobs, not the signature
+    // environment. The order of the arguments decides the fresh variable numbers.
+    let base = project.absolute_path(Path::new("."));
+    let selected: HashMap<PathBuf, usize> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (project.absolute_path(path), index))
+        .collect();
+    let position = |path: &str| {
+        selected
+            .get(&steepfile::clean(&base.join(path)))
+            .copied()
+    };
+    if !paths.is_empty() {
+        for worker in &mut jobs {
+            worker.retain(|job| position(&job.path).is_some());
+            worker.sort_by_cached_key(|job| (job.signature, position(&job.path)));
+        }
+    }
     timing("jobs assigned", started);
     let mut found = Found::default();
     let loaded = load_targets(project, sources, &jobs)?;
@@ -240,6 +271,7 @@ pub fn check(
     let ruby_owners: HashMap<String, usize> = ruby_paths(project).into_iter().collect();
     Ok(files(project)
         .into_iter()
+        .filter(|(_, path, _)| paths.is_empty() || position(path).is_some())
         .map(|(target, path, signature)| {
             let (owner, table) = if signature {
                 (owners.get(&path), &found.signatures)
@@ -522,11 +554,12 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_output::set_recording(options.json);
     crate::json_facts::set_recording(options.json);
     crate::json_facts::set_call_sites(options.json && options.calls);
-    let mut checked = check(
+    let mut checked = check_paths(
         &project,
         &sources,
         &crate::construction::checker::Checker,
         options.jobs.jobs_count_value(),
+        &options.paths,
     )?;
     timing("checked", started);
     // `Drivers::Check#run` drops what the severity level does not keep before anything is

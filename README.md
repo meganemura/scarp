@@ -47,6 +47,7 @@ See [docs/gem.md](docs/gem.md) for how the gem is laid out.
 
 ```sh
 scarp check                       # like `steep check`
+scarp check lib/shop.rb sig/shop.rbs # check just these files with all project signatures
 scarp check --save-expectations   # like `steep check --save-expectations`
 scarp check --jobs=2              # number fresh type variables as Steep does with 2 workers
 scarp check --format=json         # the diagnostics, with the call each sits on, as JSON

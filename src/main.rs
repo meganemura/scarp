@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls]] [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -33,6 +33,7 @@ fn main() -> ExitCode {
                 json: false,
                 output: None,
                 calls: false,
+                paths: Vec::new(),
             };
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
@@ -51,7 +52,12 @@ fn main() -> ExitCode {
                     }
                     continue;
                 }
-                if arg == "--format=json" {
+                if arg == "--" {
+                    options.paths.extend(rest.map(PathBuf::from));
+                    break;
+                } else if !arg.starts_with('-') {
+                    options.paths.push(PathBuf::from(arg));
+                } else if arg == "--format=json" {
                     options.json = true;
                 } else if arg == "--calls" {
                     options.calls = true;

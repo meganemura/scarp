@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check` accepts Ruby and RBS file paths relative to the Steepfile. It still loads the target's signatures, and `--save-expectations` keeps entries for files outside the selection.
+
 ### Fixed
 
 - Scarp reads core and stdlib signatures from the project's locked rbs 4.3.0 when run outside its bundle, fixing spurious diagnostics on calls such as `File.expand_path("..", __dir__)`.

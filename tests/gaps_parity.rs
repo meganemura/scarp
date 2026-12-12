@@ -241,3 +241,64 @@ fn sources_in_other_encodings() {
         String::from_utf8_lossy(&gem.stdout)
     );
 }
+
+/// Selecting files limits both the jobs and the entries replaced in an existing baseline.
+/// The signatures not selected still define the methods the selected Ruby files call.
+#[test]
+fn check_selected_files() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("scarp-selected-files-{}", std::process::id()));
+    copy_dir(
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/test/fixtures/save_expectations"
+        )),
+        &dir,
+    );
+    std::fs::write(
+        dir.join("sig/book.rbs"),
+        "class Book\n  def title: () -> String\nend\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/a.rb"), "Book.new.title.missing\n").unwrap();
+    let ours = dir.join("scarp.yml");
+    let theirs = dir.join("steep.yml");
+    let steep = ["bundle", "exec", "steep"];
+    let scarp = [env!("CARGO_BIN_EXE_scarp")];
+    let args = [
+        "./lib/a.rb",
+        "lib/changed.rb",
+        "--jobs=1",
+        "sig/desk.rbs",
+        "--severity-level=hint",
+    ];
+    save(&steep, &dir, &theirs, &args);
+    save(&scarp, &dir, &ours, &args);
+    let expected = std::fs::read_to_string(&theirs).unwrap();
+    assert!(
+        expected.contains("::String") && expected.contains("sig/desk.rbs"),
+        "{expected}"
+    );
+    assert!(expected.contains("lib/changed.rb") && !expected.contains("lib/fixed.rb"));
+    assert_eq!(std::fs::read_to_string(&ours).unwrap(), expected);
+
+    std::fs::write(dir.join("lib/a.rb"), "Book.new.title\n").unwrap();
+    let args = [
+        "--jobs=1",
+        "lib/a.rb",
+        "sig/desk.rbs",
+        "--severity-level=hint",
+    ];
+    save(&steep, &dir, &theirs, &args);
+    save(&scarp, &dir, &ours, &args);
+    let expected = std::fs::read_to_string(&theirs).unwrap();
+    assert!(
+        !expected.contains("lib/a.rb") && expected.contains("lib/changed.rb"),
+        "{expected}"
+    );
+    assert_eq!(std::fs::read_to_string(&ours).unwrap(), expected);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

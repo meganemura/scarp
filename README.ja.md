@@ -55,6 +55,7 @@ gem の作りは [docs/gem.md](docs/gem.md) にあります。
 
 ```sh
 scarp check                       # `steep check` と同じ
+scarp check lib/shop.rb sig/shop.rbs # プロジェクトの型定義を読み、指定したファイルだけを検査する
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
 scarp check --jobs=2              # Steep を 2 ワーカーで動かしたときと同じ番号で型変数を付ける
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
