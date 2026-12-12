@@ -302,3 +302,12 @@ fn check_selected_files() {
     assert_eq!(std::fs::read_to_string(&ours).unwrap(), expected);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A logical expression on the right of another condition keeps its branch environments.
+/// A plain false operand must still leave the true branch unreachable.
+#[test]
+fn nested_logical_operands() {
+    if let Some(n) = compat("logical_operands") {
+        assert!(n > 0, "the unreachable branch must still be diagnosed");
+    }
+}

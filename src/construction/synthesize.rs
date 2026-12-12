@@ -27,6 +27,18 @@ fn sym(node: &Node, i: usize) -> Option<&str> {
     node.children.get(i).and_then(Value::sym)
 }
 
+/// Steep keeps a right-hand `Logic::Env` inside the outer condition's
+/// `Logic::Env`. Its union partition treats that nested logic type as
+/// both truthy and falsy, even when the wrapped value is only false.
+/// The branch environments come from the interpreter. Outside a
+/// condition the expression still needs its actual value type.
+fn logical_operand_type(right: &NodeType<'_>, condition: bool) -> Ty {
+    match right {
+        NodeType::Env { .. } if condition => Ty::Boolean,
+        _ => right.ty().clone(),
+    }
+}
+
 fn special(name: &str) -> bool {
     SPECIAL_LVAR_NAMES.contains(&name)
 }
@@ -1368,7 +1380,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .update_type_env(left_truthy.env.clone())
             .for_branch(right_node, None)
             .synthesize(right_node, hint, true);
-        let right_type = right.ty();
+        let right_type = logical_operand_type(&right.ty, condition);
         let constr = right.constr;
         let (right_truthy, right_falsy) = interpreter.eval(constr.type_env(), right_node);
 
@@ -1417,7 +1429,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .update_type_env(left_falsy.env.clone())
             .for_branch(right_node, None)
             .synthesize(right_node, Some(&left_truthy.ty), true);
-        let right_type = right.ty();
+        let right_type = logical_operand_type(&right.ty, condition);
         let constr = right.constr;
         let (right_truthy, right_falsy) = interpreter.eval(constr.type_env(), right_node);
 
