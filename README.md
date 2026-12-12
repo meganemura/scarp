@@ -100,4 +100,6 @@ bundle exec ruby test/compat/run.rb --real --severity-level hint   # Steep's own
 
 See [docs/design.md](docs/design.md) for how Scarp is built and how compatibility is measured, and [docs/releasing.md](docs/releasing.md) for how the gems are released.
 
-[日本語](README.ja.md)
+---
+
+[Japanese](README.ja.md)
