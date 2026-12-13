@@ -394,3 +394,46 @@ fn duplicate_keywords_and_hash_entries() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Redeclaring a core singleton method such as `Hash.ruby2_keywords_hash?` must not panic
+/// and must match Steep for both normal check and `--format=json --calls`.
+#[test]
+fn core_singleton_method_redeclaration_no_panic() {
+    if !bundle_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("scarp-redecl-hash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("sig")).unwrap();
+    std::fs::write(
+        dir.join("Steepfile"),
+        "target :lib do\n  signature \"sig\"\n  check \"lib\"\nend\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/example.rb"), "1\n").unwrap();
+    std::fs::write(
+        dir.join("sig/sample.rbs"),
+        "class Hash[unchecked out K, unchecked out V]\n  def self.ruby2_keywords_hash?: (Hash[untyped, untyped]) -> bool\nend\n",
+    )
+    .unwrap();
+
+    let check = Command::new(env!("CARGO_BIN_EXE_scarp"))
+        .args(["check", "-j1"])
+        .env("BUNDLE_GEMFILE", gemfile())
+        .current_dir(&dir)
+        .output()
+        .expect("run scarp check");
+    assert!(
+        check.status.success(),
+        "scarp check failed: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let mut count = Count::default();
+    let _text = compare(&dir, &mut count);
+    assert!(count.differences.is_empty(), "{:?}", count.differences);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
