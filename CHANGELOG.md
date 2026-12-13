@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Removed
+
+- The gem needs Ruby 3.4 or later. Ruby 3.3 is no longer supported.
+
 ### Added
 
 - `scarp check --group` selects targets and groups as in Steep, including wildcard and repeated selections.
