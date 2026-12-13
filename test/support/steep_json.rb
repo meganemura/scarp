@@ -218,7 +218,11 @@ def argument_list_json(arguments)
   end.join(",") + "]"
 end
 
-def pairs_json(pairs) = "{" + pairs.map { "#{json(_1)}:#{opt(_2)}" }.join(",") + "}"
+def pairs_json(pairs)
+  deduped = {}
+  pairs.each { |k, v| deduped[k] = v }
+  "{" + deduped.map { "#{json(_1)}:#{opt(_2)}" }.join(",") + "}"
+end
 
 def arguments_json(info)
   out = +"\"arguments\":" << argument_list_json(info[:arguments])

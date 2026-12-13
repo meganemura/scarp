@@ -649,9 +649,20 @@ pub fn write_arguments(out: &mut String, c: &Arguments) {
 }
 
 /// `{"name":type,...}`: symbol keys to the types of their values.
+/// Ruby accepts duplicate keys with last-write-wins semantics, whereas strict JSON parsers
+/// (such as Ruby's JSON 3.3+) reject duplicate object keys; keep the last value per key
+/// while preserving first-seen key order.
 fn write_pairs(out: &mut String, pairs: &[(String, Option<String>)]) {
+    let mut deduped: Vec<(&str, &Option<String>)> = Vec::with_capacity(pairs.len());
+    for (name, ty) in pairs {
+        if let Some(entry) = deduped.iter_mut().find(|(k, _)| *k == name.as_str()) {
+            entry.1 = ty;
+        } else {
+            deduped.push((name.as_str(), ty));
+        }
+    }
     out.push('{');
-    for (i, (name, ty)) in pairs.iter().enumerate() {
+    for (i, (name, ty)) in deduped.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }

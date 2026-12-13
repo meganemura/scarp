@@ -318,3 +318,79 @@ fn mixin_duplicate_calls() {
     assert!(text.contains("RBS::UnknownTypeName"));
     assert!(count.differences.is_empty(), "{:?}", count.differences);
 }
+
+/// Duplicate keyword arguments and duplicate hash literal keys must be deduplicated
+/// (last-write-wins, first-seen key order) so strict JSON parsers such as Ruby's JSON 3.3+
+/// can parse `--format=json --calls` without `JSON::ParserError: duplicate key`.
+#[test]
+fn duplicate_keywords_and_hash_entries() {
+    if !bundle_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("scarp-dup-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("sig")).unwrap();
+    std::fs::write(
+        dir.join("Steepfile"),
+        "target :lib do\n  signature \"sig\"\n  check \"lib\"\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/box.rb"),
+        "class Box\n\
+         \x20 def tag(tax: nil, fee: \"\") = tax\n\
+         \x20 def put(h) = h\n\
+         \x20 def run(extra)\n\
+         \x20   tag(tax: nil, fee: \"a\", tax: 1)\n\
+         \x20   tag(tax: nil, **extra, tax: 1)\n\
+         \x20   put({ a: nil, b: \"x\", a: 1 })\n\
+         \x20 end\n\
+         end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sig/box.rbs"),
+        "class Box\n\
+         \x20 def tag: (?tax: Integer?, ?fee: String) -> Integer?\n\
+         \x20 def put: (Hash[Symbol, untyped]) -> Hash[Symbol, untyped]\n\
+         \x20 def run: (Hash[Symbol, untyped]) -> Hash[Symbol, untyped]\n\
+         end\n",
+    )
+    .unwrap();
+
+    let mut count = Count::default();
+    let text = compare(&dir, &mut count);
+    assert!(
+        text.contains("\"keywords\":{\"tax\":\"::Integer\",\"fee\":\"::String\"}"),
+        "expected deduplicated keywords in:\n{text}"
+    );
+    assert!(
+        text.contains("\"keywords\":{\"tax\":\"::Integer\"},\"keyword_splats\":[\"::Hash[::Symbol, untyped]\"]"),
+        "expected deduplicated keywords with splat in:\n{text}"
+    );
+    assert!(
+        text.contains("\"entries\":{\"a\":\"::Integer\",\"b\":\"::String\"}"),
+        "expected deduplicated hash entries in:\n{text}"
+    );
+    assert!(count.differences.is_empty(), "{:?}", count.differences);
+
+    let parse = Command::new("ruby")
+        .args(["-rjson", "-e", "JSON.parse(STDIN.read)"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.as_mut().unwrap().write_all(text.as_bytes())?;
+            child.wait_with_output()
+        })
+        .expect("run ruby JSON.parse");
+    assert!(
+        parse.status.success(),
+        "Ruby JSON.parse failed: {}",
+        String::from_utf8_lossy(&parse.stderr)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

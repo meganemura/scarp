@@ -14,6 +14,8 @@
 
 ### Fixed
 
+- `--format=json --calls` deduplicates repeated keyword argument keys and hash literal keys (last-write-wins, preserving first-seen key order) so strict JSON parsers such as Ruby's JSON 3.3+ can parse the output.
+
 - Signature validation recovers from RBS definition errors during mixin checks and continues with later declarations. Duplicate method diagnostics include the paths of both definitions, and `--format=json --calls` still returns the call records.
 - Without explicit file paths, `--save-expectations` now clears stale entries for files in target patterns skipped by group or file-kind filters.
 - Scarp now agrees with Steep on reachability when the right operand of `&&` or `||` is itself a logical condition.
