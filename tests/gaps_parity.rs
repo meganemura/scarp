@@ -452,3 +452,113 @@ fn mixin_duplicate() {
         );
     }
 }
+
+/// `--validate=library` validates external library signatures alongside project code and
+/// signatures, matching Steep for `--no-type-check`, multi-target runs, path display, and
+/// `--save-expectations`.
+#[test]
+fn validate_library_parity() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let gemfile = Path::new(env!("CARGO_MANIFEST_DIR")).join("Gemfile");
+    let dir = std::env::temp_dir().join(format!("scarp-validate-lib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for sub in ["lib", "test", "app", "vendor/foo/1.0"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::write(
+        dir.join("Steepfile"),
+        "target :app do\n\
+         \x20 repo_path \"vendor\"\n\
+         \x20 library \"foo\"\n\
+         \x20 check \"lib\"\n\
+         \x20 group :tests do\n\
+         \x20   check \"test\"\n\
+         \x20 end\n\
+         end\n\
+         target :extra do\n\
+         \x20 repo_path \"vendor\"\n\
+         \x20 library \"foo\"\n\
+         \x20 check \"app\"\n\
+         end\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/a.rb"), "1.unknown\n").unwrap();
+    std::fs::write(dir.join("test/b.rb"), "\"x\".unknown\n").unwrap();
+    std::fs::write(dir.join("app/c.rb"), "2\n").unwrap();
+    std::fs::write(
+        dir.join("vendor/foo/1.0/foo.rbs"),
+        "class Widget\n  def foo: () -> Missing\nend\n",
+    )
+    .unwrap();
+
+    let run = |command: &[&str], args: &[&str]| {
+        let output = Command::new(command[0])
+            .args(&command[1..])
+            .args(["check", "-j1", "--severity-level=hint"])
+            .args(args)
+            .env("BUNDLE_GEMFILE", &gemfile)
+            .env("LANG", "C.UTF-8")
+            .env("LC_ALL", "C.UTF-8")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut diagnostics = text
+            .split("\n\n")
+            .filter(|block| block.contains("Diagnostic ID:"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        diagnostics.sort();
+        (output.status.code(), diagnostics)
+    };
+
+    for (args, count) in [
+        (&["--validate=library"][..], 4),
+        (&["--no-type-check", "--validate=library"][..], 2),
+        (&["--group=app", "--validate=library"][..], 2),
+        (&["--group=app", "--no-type-check", "--validate=library"][..], 1),
+    ] {
+        let expected = run(&["bundle", "exec", "steep"], args);
+        assert_eq!(expected.0, Some(1), "{args:?}");
+        assert_eq!(expected.1.len(), count, "{args:?}: {expected:?}");
+        assert_eq!(
+            run(&[env!("CARGO_BIN_EXE_scarp")], args),
+            expected,
+            "{args:?}"
+        );
+    }
+
+    // `--save-expectations` must exclude external library diagnostics, matching Steep.
+    let steep_exp = dir.join("steep.yml");
+    let scarp_exp = dir.join("scarp.yml");
+    for (cmd, out) in [
+        (&["bundle", "exec", "steep"][..], &steep_exp),
+        (&[env!("CARGO_BIN_EXE_scarp")][..], &scarp_exp),
+    ] {
+        let status = Command::new(cmd[0])
+            .args(&cmd[1..])
+            .args([
+                "check",
+                "-j1",
+                "--severity-level=hint",
+                "--validate=library",
+                &format!("--save-expectations={}", out.display()),
+            ])
+            .env("BUNDLE_GEMFILE", &gemfile)
+            .env("LANG", "C.UTF-8")
+            .env("LC_ALL", "C.UTF-8")
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{cmd:?} save-expectations failed");
+    }
+    let steep_yaml = std::fs::read_to_string(&steep_exp).unwrap();
+    let scarp_yaml = std::fs::read_to_string(&scarp_exp).unwrap();
+    assert!(!scarp_yaml.contains("vendor/foo/1.0/foo.rbs"));
+    assert_eq!(scarp_yaml, steep_yaml);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -95,6 +95,46 @@ impl LoadedTarget<'_, '_> {
         *cache = checker.cache;
         out
     }
+
+    /// Validates every library RBS file loaded into this target (`0..self.base`), matching
+    /// Steep's `ValidateLibrarySignatureJob` under `--validate=library`.
+    pub fn validate_library_signatures(
+        &self,
+        base_dir: &std::path::Path,
+        cache: &mut Cache,
+    ) -> Vec<(String, Vec<Diagnostic>)> {
+        let mut checker = Check::new(self.hierarchy);
+        checker.cache = std::mem::take(cache);
+        let mut results = Vec::new();
+        let canonical_base = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+        for file in 0..self.base {
+            let mut out = Vec::new();
+            {
+                let mut validator = Validator::new(&mut checker, &self.hierarchy.definitions);
+                validate_file(&mut validator, self.hierarchy.env, file);
+                let index = self.hierarchy.env.files[file].line_index();
+                for d in validator.errors() {
+                    if d.file() == Some(file)
+                        && let Some(lsp) = d.to_lsp(index)
+                    {
+                        out.push(lsp);
+                    }
+                }
+            }
+            if !out.is_empty() {
+                let raw = &self.hierarchy.env.files[file].path;
+                let display = raw
+                    .strip_prefix(base_dir)
+                    .or_else(|_| raw.strip_prefix(&canonical_base))
+                    .unwrap_or(raw)
+                    .to_string_lossy()
+                    .into_owned();
+                results.push((display, out));
+            }
+        }
+        *cache = checker.cache;
+        results
+    }
 }
 
 /// `Target#new_env_loader` after `DriverHelper#load_config` has read the target's collection

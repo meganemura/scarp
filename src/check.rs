@@ -53,6 +53,7 @@ pub enum Validation {
     #[default]
     Group,
     Project,
+    Library,
 }
 
 impl FileSelection {
@@ -148,9 +149,10 @@ pub fn ruby_paths(project: &Steepfile) -> Vec<(String, usize)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub target: usize,
-    /// Relative to the Steepfile's directory.
+    /// Relative to the Steepfile's directory (empty for library-validation jobs).
     pub path: String,
     pub signature: bool,
+    pub library: bool,
 }
 
 /// The jobs of each of `steep check`'s `workers` type check workers, in the order the worker
@@ -171,6 +173,7 @@ pub fn worker_jobs(project: &Steepfile, workers: usize) -> Vec<Vec<Job>> {
                         target: t,
                         path: path.clone(),
                         signature,
+                        library: false,
                     });
                 }
             }
@@ -190,6 +193,8 @@ type CheckRuby<'x> = Box<dyn FnMut(&[u8], &str, &mut Cache) -> Vec<Diagnostic> +
 /// A target's signature file validated with a worker's subtyping cache.
 /// `None` for a target whose status leaves the file's diagnostics to `load_target`.
 type Validate<'x> = Box<dyn Fn(&str, &mut Cache) -> Option<Vec<Diagnostic>> + 'x>;
+/// A target's library signature files validated with a worker's subtyping cache.
+type ValidateLibraries<'x> = Box<dyn Fn(&mut Cache) -> Vec<(String, Vec<Diagnostic>)> + 'x>;
 
 /// What one target offers the workers: its Ruby files checked against its signatures, its
 /// signature files validated, and its shapes forgotten when a new worker starts. `None` in its
@@ -197,6 +202,7 @@ type Validate<'x> = Box<dyn Fn(&str, &mut Cache) -> Option<Vec<Diagnostic>> + 'x
 struct TargetWork<'x> {
     check_ruby: CheckRuby<'x>,
     validate: Validate<'x>,
+    validate_libraries: ValidateLibraries<'x>,
     forget_shapes: Box<dyn Fn() + 'x>,
 }
 
@@ -205,6 +211,7 @@ struct TargetWork<'x> {
 struct Found {
     ruby: HashMap<String, Vec<Diagnostic>>,
     signatures: HashMap<String, Vec<Diagnostic>>,
+    libraries: Vec<(usize, String, Vec<Diagnostic>)>,
     facts: HashMap<String, crate::json_facts::RubyFacts>,
 }
 
@@ -271,13 +278,26 @@ fn check_paths(
         // validation. Only an active subgroup also adds its siblings and parent.
         active.contains(&(target, group))
             || (signature
-                && selection.validation == Validation::Project
+                && matches!(selection.validation, Validation::Project | Validation::Library)
                 && active.iter().any(|(t, g)| *t != target || g.is_some()))
     };
     for worker in &mut jobs {
         worker.retain(|job| include(job.target, &job.path, job.signature));
         if !selected.is_empty() {
             worker.sort_by_cached_key(|job| (job.signature, position(&job.path)));
+        }
+    }
+    if selection.validation == Validation::Library && selected.is_empty() {
+        let worker_count = jobs.len().max(1);
+        for t in 0..project.targets.len() {
+            if selection.groups.is_empty() || active.iter().any(|(at, _)| *at == t) {
+                jobs[t % worker_count].push(Job {
+                    target: t,
+                    path: String::new(),
+                    signature: true,
+                    library: true,
+                });
+            }
         }
     }
     timing("jobs assigned", started);
@@ -333,14 +353,16 @@ fn check_paths(
         let f = result?;
         found.ruby.extend(f.ruby);
         found.signatures.extend(f.signatures);
+        found.libraries.extend(f.libraries);
         found.facts.extend(f.facts);
     }
+    found.libraries.sort_by_key(|(target, _, _)| *target);
     timing("workers joined", started);
     let owners: HashMap<String, usize> = crate::signature::service::signature_paths(project)
         .into_iter()
         .collect();
     let ruby_owners: HashMap<String, usize> = ruby_paths(project).into_iter().collect();
-    Ok(files(project)
+    let mut checked: Vec<Checked> = files(project)
         .into_iter()
         .filter(|(target, path, signature)| include(*target, path, *signature))
         .map(|(target, path, signature)| {
@@ -371,7 +393,15 @@ fn check_paths(
                 facts,
             }
         })
-        .collect())
+        .collect();
+    for (_, path, diagnostics) in found.libraries {
+        checked.push(Checked {
+            path,
+            diagnostics,
+            facts: None,
+        });
+    }
+    Ok(checked)
 }
 
 /// The environment of each target some worker has a job of, in target order; `None` for
@@ -423,6 +453,7 @@ fn build_targets<'x>(
                     type_check::library_rbs_errors(code, &kinds, target.ruby_config_for(path))
                 }),
                 validate: Box::new(|_, _| None),
+                validate_libraries: Box::new(|_| Vec::new()),
                 forget_shapes: Box::new(|| {}),
             }));
             return build_targets(project, loads, ruby, jobs, index + 1, work, found);
@@ -451,6 +482,9 @@ fn build_targets<'x>(
                 )
             }),
             validate: Box::new(move |path, cache| Some(loaded.validate_signature(path, cache))),
+            validate_libraries: Box::new(move |cache| {
+                loaded.validate_library_signatures(&project.base_dir, cache)
+            }),
             forget_shapes: Box::new(move || hierarchy.builder().clear()),
         }));
         build_targets(project, loads, ruby, jobs, index + 1, work, found)
@@ -479,7 +513,11 @@ fn run_workers(
                 let Some(w) = work[job.target].as_mut() else {
                     continue;
                 };
-                if job.signature {
+                if job.library {
+                    for (path, ds) in (w.validate_libraries)(cache) {
+                        found.libraries.push((job.target, path, ds));
+                    }
+                } else if job.signature {
                     if let Some(ds) = (w.validate)(&job.path, cache) {
                         found.signatures.insert(job.path.clone(), ds);
                     }

@@ -8,6 +8,7 @@
 
 ### Added
 
+- `scarp check --validate=library` validates external library signatures alongside project code and signatures, matching Steep for `--no-type-check`, `--group`, multi-target runs, and `--save-expectations`.
 - `scarp check --group` selects targets and groups as in Steep, including wildcard and repeated selections.
 - `scarp check` accepts Ruby and RBS file paths relative to the Steepfile. It still loads the target's signatures, and `--save-expectations` keeps entries for files outside the selection.
 - `scarp check --no-type-check` validates only project signatures. With `--validate=skip`, Scarp checks Ruby against the signatures without validating them.
