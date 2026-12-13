@@ -121,6 +121,10 @@ jobs:
           home=$(mktemp -d)
           # The gem depends on rbs 4.2.0, which --local cannot fetch.
           GEM_HOME=$home gem install --no-document rbs --version 4.2.0
+          # On Ruby 4.0 logger, which rbs needs, is a bundled gem in the system
+          # gem directory, so the install above finds it there and skips it.
+          # The run below reads $home alone.
+          GEM_HOME=$home gem install --no-document --ignore-dependencies logger
           GEM_HOME=$home gem install --local --no-document pkg/scarp-*.gem
           set +e
           GEM_HOME=$home GEM_PATH=$home "$home/bin/scarp" check 2> err.txt
