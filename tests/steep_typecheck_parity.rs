@@ -331,3 +331,95 @@ fn an_untyped_back_reference_raises_as_steep_raises() {
         "scarp and Steep differ"
     );
 }
+
+/// Parenthesized block destructuring with a rest parameter (`|(first, *rest)|`,
+/// `|(first, *rest, last)|`, `|(first, *)|`): Steep 2.1.0 crashes with
+/// `Symbol#type` `UnexpectedError` because `MultipleAssignment` only recognizes
+/// `splat` and `set_up_block_mlhs_params_env` only iterates leading targets.
+/// Scarp binds leading, `restarg`, and trailing targets without mimicking the
+/// upstream crash, so `rest.to_s` passes and `rest.to_str` reports `Ruby::NoMethod`.
+#[test]
+fn block_mlhs_restarg_types_rest_and_trailing() {
+    let dir = std::env::temp_dir().join(format!("scarp-mlhs-restarg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("sig")).unwrap();
+    std::fs::write(
+        dir.join("Steepfile"),
+        "target :demo do\n  signature \"sig\"\n  check \"lib\"\nend\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/demo.rb"),
+        "class Demo\n\
+         \x20 def run(rows)\n\
+         \x20   rows.map { |(first, *rest)| [first.upcase, rest.to_s, rest.to_str] }\n\
+         \x20 end\n\
+         \x20 def trailing(rows)\n\
+         \x20   rows.map { |(first, *rest, last)| [first.upcase, rest.to_s, last.id2name, rest.to_str] }\n\
+         \x20 end\n\
+         \x20 def empty_rest(rows)\n\
+         \x20   rows.map { |(first, *rest)| [first.upcase, rest.to_s, rest.to_str] }\n\
+         \x20 end\n\
+         \x20 def anon_rest(rows)\n\
+         \x20   rows.map { |(first, *)| first.upcase }\n\
+         \x20 end\n\
+         \x20 def array_rows(rows)\n\
+         \x20   rows.map { |(first, *rest)| [first, rest.to_s, rest.to_str] }\n\
+         \x20 end\n\
+         end\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sig/demo.rbs"),
+        "class Demo\n\
+         \x20 def run: (Array[[String, Integer]]) -> untyped\n\
+         \x20 def trailing: (Array[[String, Integer, Symbol]]) -> untyped\n\
+         \x20 def empty_rest: (Array[[String]]) -> untyped\n\
+         \x20 def anon_rest: (Array[[String, Integer]]) -> untyped\n\
+         \x20 def array_rows: (Array[Array[Integer]]) -> untyped\n\
+         end\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
+        .args(["check", "-j1", "--severity-level=hint"])
+        .current_dir(&dir)
+        .output()
+        .expect("run scarp check");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success(),
+        "expected NoMethod diagnostics, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("FallbackAny"),
+        "restarg must not fall back to any:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("lib/demo.rb:3:")
+            && stdout.contains("Type `[::Integer]` does not have method `to_str`"),
+        "expected tuple rest NoMethod on line 3:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("lib/demo.rb:6:")
+            && stdout.contains("Type `[::Integer]` does not have method `to_str`"),
+        "expected trailing-param rest NoMethod on line 6:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("lib/demo.rb:9:")
+            && stdout.contains("Type `[]` does not have method `to_str`"),
+        "expected empty-tuple rest NoMethod on line 9:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("lib/demo.rb:15:")
+            && stdout.contains("Type `::Array[::Integer]` does not have method `to_str`"),
+        "expected array rest NoMethod on line 15:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("Detected 4 problems from 1 file"),
+        "expected exactly 4 NoMethod diagnostics (no FallbackAny or false positives):\n{stdout}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

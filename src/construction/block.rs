@@ -313,8 +313,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let Some(assignments) = multiple_assignment::expand(node, &arrayish, false) else {
                     return;
                 };
-                for (n, t) in &assignments.leading_assignments {
-                    if n.ty == "arg" {
+                // Steep 2.1.0 only iterated `leading_assignments` and crashed
+                // with `Symbol#type` when `mlhs` contained a `restarg`; we
+                // bind leading, splat (`restarg`), and trailing targets.
+                for (n, t) in assignments.each() {
+                    if n.ty == "arg" || n.ty == "restarg" {
                         let name = n.children.first().and_then(Value::sym).map(str::to_string);
                         insert(hash, name, t.clone());
                     } else {
@@ -354,7 +357,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                             &mut param_types_hash,
                             &mut |error_node, hash| {
                                 for n in each_descendant_node(error_node) {
-                                    if n.ty == "arg" {
+                                    if n.ty == "arg" || n.ty == "restarg" {
                                         let name = n
                                             .children
                                             .first()
@@ -364,7 +367,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                             .iter()
                                             .find(|(k, _)| Some(k) == name.as_ref())
                                             .and_then(|(_, t)| t.clone())
-                                            .unwrap_or(Ty::Any);
+                                            .unwrap_or_else(|| {
+                                                if n.ty == "restarg" {
+                                                    crate::types::builtin::ARRAY
+                                                        .instance_type(vec![Ty::Any])
+                                                } else {
+                                                    Ty::Any
+                                                }
+                                            });
                                         insert(hash, name, t);
                                     }
                                 }

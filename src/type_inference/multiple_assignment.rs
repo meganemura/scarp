@@ -59,6 +59,12 @@ pub fn expand<'a>(mlhs: &'a Node, rhs_type: &Ty, optional: bool) -> Option<Assig
 /// Leading pairs, trailing pairs (last first), and the splat target.
 type Split<'a> = (Vec<(&'a Node, Ty)>, Vec<(&'a Node, Ty)>, Option<&'a Node>);
 
+/// `mlhs` in a multiple assignment uses `splat`; `mlhs` in parenthesized
+/// block parameters `(a, *rest, b)` uses `restarg`.
+fn is_splat(n: &Node) -> bool {
+    matches!(n.ty, "splat" | "restarg")
+}
+
 fn split<'a>(
     mut lhss: Vec<&'a Node>,
     mut front: impl FnMut() -> Ty,
@@ -67,14 +73,14 @@ fn split<'a>(
     let mut leading = Vec::new();
     let mut trailing = Vec::new();
     while let Some(first) = lhss.first().copied() {
-        if first.ty == "splat" {
+        if is_splat(first) {
             break;
         }
         leading.push((first, front()));
         lhss.remove(0);
     }
     while let Some(last) = lhss.last().copied() {
-        if last.ty == "splat" {
+        if is_splat(last) {
             break;
         }
         trailing.push((last, back()));
@@ -140,7 +146,7 @@ fn expand_any<'a>(
     let mut splat = None;
     let mut after = false;
     for node in nodes {
-        if node.ty == "splat" {
+        if is_splat(node) {
             splat = Some((node, ARRAY.instance_type(vec![element.clone()])));
             after = true;
         } else if after {
