@@ -20,9 +20,8 @@ Gem::Specification.new do |spec|
     "bug_tracker_uri" => "#{spec.homepage}/issues",
     "rubygems_mfa_required" => "true"
   }
-  # Data, which the Ruby API's values are built on, arrived in Ruby 3.2; 3.3 is the oldest
-  # Ruby the API is tested on.
-  spec.required_ruby_version = ">= 3.3.0"
+  # Ruby 3.4 is the oldest Ruby the Ruby API is tested on.
+  spec.required_ruby_version = ">= 3.4.0"
   # The platform gems name the libc (x86_64-linux-gnu, x86_64-linux-musl); RubyGems matches
   # such a platform to the local one from 3.3.22 on.
   spec.required_rubygems_version = ">= 3.3.22"

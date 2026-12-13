@@ -34,7 +34,7 @@ jobs:
       # `ruby` sees.
       - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
         with:
-          ruby-version: "3.3"
+          ruby-version: "3.4"
       - run: bundle install --jobs 4
       - name: Install Rust
         run: |
@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
       - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
         with:
-          ruby-version: "3.3"
+          ruby-version: "4.0"
           bundler: none
       - name: Install Rust
         run: |
@@ -113,7 +113,7 @@ jobs:
           persist-credentials: false
       - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
         with:
-          ruby-version: "3.3"
+          ruby-version: "4.0"
           bundler: none
       - run: script/build-platform-gem ruby
       - name: The installed gem names the platforms that have a binary
@@ -144,6 +144,6 @@ jobs:
           persist-credentials: false
       - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1.321.0
         with:
-          ruby-version: "3.3"
+          ruby-version: "4.0"
       - run: bundle install --jobs 4
       - run: bundle exec steep check
