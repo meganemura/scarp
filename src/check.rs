@@ -639,13 +639,14 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
     let out = std::process::Command::new("ruby")
         .args([
             "-e",
-            "print Gem::Specification.find_by_name(%q(rbs), %q(4.2.0)).full_gem_path",
+            "spec = %w[4.2.0 4.3.0].filter_map { |v| Gem::Specification.find_all_by_name(%q(rbs), v).first }.first; print spec.full_gem_path if spec",
         ])
         .output()
         .map_err(|e| format!("cannot run ruby to find the rbs gem (set SCARP_RBS_DIR): {e}"))?;
     if !out.status.success() || out.stdout.is_empty() {
         return Err(
-            "the rbs gem 4.2.0 is not installed (set SCARP_RBS_DIR to its directory)".into(),
+            "the rbs gem 4.2.0 or 4.3.0 is not installed (set SCARP_RBS_DIR to its directory)"
+                .into(),
         );
     }
     Ok(PathBuf::from(
