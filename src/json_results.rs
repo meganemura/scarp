@@ -4,8 +4,11 @@ use crate::construction::TypeConstruction;
 use crate::diagnostic::Position;
 use crate::json_output::{optional, string};
 use crate::method_name::MethodName;
-use crate::ruby::ast::{Node, Range};
+use crate::rbs::ast::Member;
+use crate::ruby::ast::{Node, Range, Value};
+use crate::type_inference::method_call::CallKind;
 use crate::types::Ty;
+use crate::typing::Typing;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -33,9 +36,108 @@ pub struct Observation {
     singleton: bool,
     kind: Kind,
     ty: String,
+    loose: Loose,
 }
 
-fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String) {
+/// What makes a value's type hold for part of its values only. A reader
+/// that writes types exact or not at all needs both, and the type alone
+/// does not say them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Loose {
+    /// A call in the value took one of several overloads by an untyped
+    /// argument: the checker takes the first overload that fits untyped,
+    /// so `Array(x)` gives the `[]` of `Array(nil)`.
+    chosen_by_untyped: bool,
+    /// A branch the value can end with is untyped: a join of untyped with
+    /// another type keeps the other alone, so `if x then y end` with an
+    /// untyped `y` gives `nil`.
+    untyped_branch: bool,
+}
+
+impl Loose {
+    fn of(typing: &Typing, node: Option<&Node>) -> Loose {
+        Loose {
+            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(typing, n)),
+            untyped_branch: node.is_some_and(|n| untyped_part(typing, n)),
+        }
+    }
+}
+
+const LOCAL_SCOPES: [&str; 5] = ["def", "defs", "class", "module", "sclass"];
+
+fn lambda_block(node: &Node) -> bool {
+    matches!(node.ty, "block" | "numblock" | "itblock")
+        && node.child_node(0).is_some_and(|call| {
+            call.ty == "lambda"
+                || (call.ty == "send"
+                    && matches!(call.children.first(), Some(Value::Nil))
+                    && call.children.get(1).and_then(Value::sym) == Some("lambda"))
+        })
+}
+
+fn untyped_value(typing: &Typing, node: &Node) -> bool {
+    typing
+        .type_of(node)
+        .is_ok_and(|t| t.to_string() == "untyped")
+}
+
+fn untyped_argument(typing: &Typing, node: &Node) -> bool {
+    match node.ty {
+        "hash" | "kwargs" => node.children.iter().filter_map(Value::node).any(|pair| {
+            pair.ty == "pair" && pair.child_node(1).is_some_and(|v| untyped_value(typing, v))
+        }),
+        "splat" | "block_pass" | "kwsplat" => {
+            node.child_node(0).is_some_and(|v| untyped_value(typing, v))
+        }
+        _ => untyped_value(typing, node),
+    }
+}
+
+/// Whether a call in the node, outside a nested def, class, or lambda,
+/// has an untyped argument and reached a method declared with more than
+/// one overload.
+fn chosen_by_untyped(typing: &Typing, node: &Node) -> bool {
+    if LOCAL_SCOPES.contains(&node.ty) || lambda_block(node) {
+        return false;
+    }
+    if matches!(node.ty, "send" | "csend")
+        && node.children.iter().skip(2).filter_map(Value::node).any(|a| untyped_argument(typing, a))
+        && let Ok(call) = typing.call_of(node)
+        && let CallKind::Typed { method_decls, .. }
+        | CallKind::Special { method_decls, .. }
+        | CallKind::Error { method_decls, .. } = &call.kind
+        && method_decls.iter().any(|d| {
+            matches!(d.method_def.member.member(), Member::MethodDefinition { overloads, .. } if overloads.len() > 1)
+        })
+    {
+        return true;
+    }
+    node.children
+        .iter()
+        .filter_map(Value::node)
+        .any(|c| chosen_by_untyped(typing, c))
+}
+
+/// Whether a value the node can end with is untyped.
+fn untyped_part(typing: &Typing, node: &Node) -> bool {
+    let c = &node.children;
+    let parts: &[Value] = match node.ty {
+        "if" | "case" | "case_match" => c.get(1..).unwrap_or_default(),
+        "when" | "in_pattern" | "begin" | "kwbegin" => {
+            c.len().checked_sub(1).map_or(&[], |i| &c[i..])
+        }
+        "or" | "and" | "rescue" => c,
+        "resbody" => c.get(2..3).unwrap_or_default(),
+        "ensure" => c.get(..1).unwrap_or_default(),
+        _ => return untyped_value(typing, node),
+    };
+    parts
+        .iter()
+        .filter_map(Value::node)
+        .any(|p| untyped_part(typing, p))
+}
+
+fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String, loose: Loose) {
     let Some(range) = node.expression() else {
         return;
     };
@@ -48,29 +150,59 @@ fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String) {
         singleton: name.is_none() || matches!(name, Some(MethodName::Singleton { .. })),
         kind,
         ty,
+        loose,
     });
 }
 
 pub fn write(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
     if enabled() {
-        record(c, node, Kind::Write(name.into()), ty.to_string())
+        let loose = Loose::of(&c.typing, node.child_node(1));
+        record(c, node, Kind::Write(name.into()), ty.to_string(), loose)
     }
 }
 // A return inside a lambda leaves the lambda. A regular block keeps the outer method.
 pub fn lambda(c: &TypeConstruction, node: &Node) {
     if enabled() {
-        record(c, node, Kind::Lambda, String::new())
+        record(c, node, Kind::Lambda, String::new(), Loose::default())
     }
 }
 pub fn returned(c: &TypeConstruction, node: &Node, ty: &Ty) {
     if enabled() {
-        record(c, node, Kind::Return, ty.to_string())
+        let loose =
+            node.children
+                .iter()
+                .filter_map(Value::node)
+                .fold(Loose::default(), |all, v| {
+                    let one = Loose::of(&c.typing, Some(v));
+                    Loose {
+                        chosen_by_untyped: all.chosen_by_untyped || one.chosen_by_untyped,
+                        untyped_branch: all.untyped_branch || one.untyped_branch,
+                    }
+                });
+        record(c, node, Kind::Return, ty.to_string(), loose)
     }
 }
 pub fn body(c: &TypeConstruction, node: &Node, body: Option<&Node>) {
     if enabled() && c.method_context().is_some_and(|m| m.method.is_some()) {
-        let ty = body.map_or(Ty::Nil, |n| c.typing.type_of(n).unwrap_or(Ty::Any));
-        record(c, node, Kind::Body, ty.to_string())
+        // The checker keeps no type for `@x ||= v` as a whole. Its value is
+        // the variable's after the write, the type of the write it makes.
+        let value = body.map(|n| match n.child_node(0) {
+            Some(target)
+                if matches!(n.ty, "or_asgn" | "and_asgn")
+                    && matches!(target.ty, "lvasgn" | "ivasgn" | "gvasgn") =>
+            {
+                target
+            }
+            _ => n,
+        });
+        let ty = value.map_or(Ty::Nil, |n| c.typing.type_of(n).unwrap_or(Ty::Any));
+        record(
+            c,
+            node,
+            Kind::Body,
+            ty.to_string(),
+            Loose::of(&c.typing, value),
+        )
     }
 }
 
@@ -81,7 +213,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
     let mut ordered: Vec<_> = items.iter().collect();
     ordered.sort_by_key(|o| (o.range, &o.kind));
     ordered.dedup_by_key(|o| (o.range, &o.kind));
-    let mut returns = std::collections::HashMap::<Range, Vec<&str>>::new();
+    let mut returns = std::collections::HashMap::<Range, Vec<&Observation>>::new();
     let mut bodies: Vec<&Observation> = vec![];
     for &o in &ordered {
         bodies.retain(|b| b.range.end > o.range.start);
@@ -94,7 +226,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
                         && b.class == o.class
                         && b.singleton == o.singleton
                 }) {
-                    returns.entry(b.range).or_default().push(&o.ty)
+                    returns.entry(b.range).or_default().push(o)
                 }
             }
             _ => {}
@@ -126,20 +258,35 @@ pub fn append(out: &mut String, items: &[Observation]) {
                 string(out, name);
                 out.push_str(",\"type\":");
                 string(out, &o.ty);
+                loose(out, o.loose);
             } else {
                 out.push_str("\"body_type\":");
                 string(out, &o.ty);
-                out.push_str(",\"return_types\":[");
-                for (i, t) in returns.get(&o.range).into_iter().flatten().enumerate() {
+                loose(out, o.loose);
+                out.push_str(",\"returns\":[");
+                for (i, r) in returns.get(&o.range).into_iter().flatten().enumerate() {
                     if i > 0 {
                         out.push(',')
                     }
-                    string(out, t)
+                    out.push_str("{\"type\":");
+                    string(out, &r.ty);
+                    loose(out, r.loose);
+                    out.push('}');
                 }
                 out.push(']');
             }
             out.push('}');
         }
         out.push(']');
+    }
+}
+
+// Written only when it holds, as `built` is in a call.
+fn loose(out: &mut String, loose: Loose) {
+    if loose.chosen_by_untyped {
+        out.push_str(",\"chosen_by_untyped\":true");
+    }
+    if loose.untyped_branch {
+        out.push_str(",\"untyped_branch\":true");
     }
 }
