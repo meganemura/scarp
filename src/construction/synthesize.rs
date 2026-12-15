@@ -246,6 +246,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         (p.ty(), p.constr)
                     }
                 };
+                crate::json_results::returned(self, node, &value_type);
                 if let Some(method_return_type) = &method_return_type
                     && let Some(mc) = self.method_context()
                     && !matches!(method_return_type, Ty::Void)
@@ -1124,6 +1125,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
             }
         });
+        crate::json_results::body(&new, node, body_node);
         mc.add_instance_method(&name);
         self.add_typing(node, SYMBOL.instance_type(vec![]))
     }
@@ -1179,6 +1181,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 new.synthesize(body, None, false);
             }
         }
+        crate::json_results::body(&new, node, node.child_node(3));
         if receiver.ty == "self" {
             self.module_context().add_module_method(&name);
         }

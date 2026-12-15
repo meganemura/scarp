@@ -44,6 +44,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         body_node: Option<&'a Node>,
         type_hint: Option<&Ty>,
     ) -> Pair<'c, 'a> {
+        crate::json_results::lambda(self, node);
         let block_annotations = self.annotations_of(Some(node), self.nesting());
         let params = BlockParams::from_node(params_node, &block_annotations);
 

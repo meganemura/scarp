@@ -53,6 +53,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
     /// `ivasgn(node, rhs_type)`.
     pub fn ivasgn(&self, node: &'a Node, rhs_type: Ty) -> Pair<'c, 'a> {
+        crate::json_results::write(self, node, sym(node, 0), &rhs_type);
         let name = sym(node, 0);
         match self.type_env().var(name) {
             Some(lhs_type) => {

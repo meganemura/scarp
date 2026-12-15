@@ -34,6 +34,7 @@ pub struct Options {
     pub output: Option<PathBuf>,
     /// `--calls`: every call of every Ruby file in the JSON document.
     pub calls: bool,
+    pub results: bool,
     pub selection: FileSelection,
 }
 
@@ -664,6 +665,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_output::set_recording(options.json);
     crate::json_facts::set_recording(options.json);
     crate::json_facts::set_call_sites(options.json && options.calls);
+    crate::json_results::enable(options.json && options.results);
     let mut checked = check_paths(
         &project,
         &sources,

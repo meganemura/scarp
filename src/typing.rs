@@ -233,6 +233,7 @@ struct Inner<'a> {
     errors: RefCell<Vec<RubyDiagnostic>>,
     typing: RefCell<IdMap<'a, NodeType<'a>>>,
     root_context: Option<Rc<Context<'a>>>,
+    observations: RefCell<Vec<crate::json_results::Observation>>,
     method_calls: RefCell<IdMap<'a, MethodCall<'a>>>,
     cursor_context: RefCell<CursorContext<'a>>,
 }
@@ -288,6 +289,7 @@ impl<'a> Typing<'a> {
             errors: RefCell::new(Vec::new()),
             typing: RefCell::new(IdMap::new()),
             root_context,
+            observations: RefCell::default(),
             method_calls: RefCell::new(IdMap::new()),
             cursor_context: RefCell::new(cursor_context),
         }))
@@ -295,6 +297,12 @@ impl<'a> Typing<'a> {
 
     pub fn parent(&self) -> Option<&Typing<'a>> {
         self.0.parent.as_ref()
+    }
+
+    pub(crate) fn observations(
+        &self,
+    ) -> std::cell::RefMut<'_, Vec<crate::json_results::Observation>> {
+        self.0.observations.borrow_mut()
     }
 
     pub fn last_update(&self) -> usize {
@@ -433,6 +441,9 @@ impl<'a> Typing<'a> {
                     .unwrap_or_default()
             ));
         }
+        parent
+            .observations()
+            .extend(self.observations().iter().cloned());
         for (node, ty) in self.each_typing() {
             parent.add_node_type(node, ty);
         }

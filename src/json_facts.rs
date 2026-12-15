@@ -158,6 +158,7 @@ pub struct TypingFacts {
     /// Each `UnexpectedError` of the typing: its range and header.
     pub unexpected: Vec<(Option<Range>, String)>,
     pub calls: Option<Vec<CallSite>>,
+    pub(crate) observations: Vec<crate::json_results::Observation>,
 }
 
 impl TypingFacts {
@@ -202,6 +203,7 @@ pub struct RubyFacts {
     /// `None` without a typing: `steep stats` prints such a file as an error row.
     pub stats: Option<CallStats>,
     pub calls: Option<Vec<CallSite>>,
+    pub(crate) observations: Vec<crate::json_results::Observation>,
 }
 
 impl RubyFacts {
@@ -217,6 +219,7 @@ impl RubyFacts {
             }],
             stats: None,
             calls: None,
+            observations: Vec::new(),
         }
     }
 }
@@ -384,6 +387,7 @@ pub fn typing_facts<'a>(
         .collect();
     let calls = with_calls.then(|| root.map(|r| call_sites_of(r, &lookup)).unwrap_or_default());
     TypingFacts {
+        observations: typing.observations().clone(),
         stats,
         unexpected,
         calls,
@@ -556,6 +560,7 @@ pub fn finish_file(
             unchecked: vec![unchecked_of(d, text, rbs_located)],
             stats: None,
             calls: None,
+            observations: Vec::new(),
         },
         SourceFile::NoData => RubyFacts {
             status: Status::NoData,
@@ -571,6 +576,7 @@ pub fn finish_file(
             }],
             stats: None,
             calls: None,
+            observations: Vec::new(),
         },
         SourceFile::Typing { .. } => {
             let typing = typing.unwrap_or_default();
@@ -596,6 +602,14 @@ pub fn finish_file(
                     .collect(),
                 stats: Some(typing.stats),
                 calls,
+                observations: typing
+                    .observations
+                    .into_iter()
+                    .map(|mut o| {
+                        o.position = Some(span(o.range).0);
+                        o
+                    })
+                    .collect(),
             }
         }
     };
@@ -664,6 +678,7 @@ pub fn write_head(out: &mut String, facts: &RubyFacts) {
 
 /// `,"calls":[...]`, one call to a line, when the facts hold calls.
 pub fn write_calls(out: &mut String, facts: &RubyFacts) {
+    crate::json_results::append(out, &facts.observations);
     use crate::json_output::{optional, string};
     let Some(calls) = &facts.calls else { return };
     out.push_str("\n,\"calls\":[");
