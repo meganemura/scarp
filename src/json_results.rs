@@ -166,20 +166,29 @@ pub fn lambda(c: &TypeConstruction, node: &Node) {
         record(c, node, Kind::Lambda, String::new(), Loose::default())
     }
 }
-pub fn returned(c: &TypeConstruction, node: &Node, ty: &Ty) {
+/// `values` holds the returned values as its children: the return itself,
+/// or for `return a, b` the array the checker made of them. Such a return
+/// is written as the tuple of its values, the type of what it returns.
+pub fn returned(c: &TypeConstruction, node: &Node, values: &Node, ty: &Ty) {
     if enabled() {
-        let loose =
-            node.children
+        let values: Vec<&Node> = values.children.iter().filter_map(Value::node).collect();
+        let ty = if values.len() > 1 {
+            let types: Vec<String> = values
                 .iter()
-                .filter_map(Value::node)
-                .fold(Loose::default(), |all, v| {
-                    let one = Loose::of(&c.typing, Some(v));
-                    Loose {
-                        chosen_by_untyped: all.chosen_by_untyped || one.chosen_by_untyped,
-                        untyped_branch: all.untyped_branch || one.untyped_branch,
-                    }
-                });
-        record(c, node, Kind::Return, ty.to_string(), loose)
+                .map(|v| c.typing.type_of(v).unwrap_or(Ty::Any).to_string())
+                .collect();
+            format!("[{}]", types.join(", "))
+        } else {
+            ty.to_string()
+        };
+        let loose = values.iter().fold(Loose::default(), |all, v| {
+            let one = Loose::of(&c.typing, Some(v));
+            Loose {
+                chosen_by_untyped: all.chosen_by_untyped || one.chosen_by_untyped,
+                untyped_branch: all.untyped_branch || one.untyped_branch,
+            }
+        });
+        record(c, node, Kind::Return, ty, loose)
     }
 }
 pub fn body(c: &TypeConstruction, node: &Node, body: Option<&Node>) {

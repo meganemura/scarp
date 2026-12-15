@@ -23,6 +23,7 @@ Dir.mktmpdir do |dir|
         def memo: () -> untyped
         def list: (untyped) -> untyped
         def pick: (untyped) -> untyped
+        def pair: (untyped) -> untyped
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -55,6 +56,10 @@ Dir.mktmpdir do |dir|
           if item
             item.size
           end
+        end
+        def pair(item)
+          return item, 1 if item
+          return 2, 3
         end
         def missing
           1
@@ -132,7 +137,11 @@ Dir.mktmpdir do |dir|
         results << method
       when :return
         value = node.children.first
-        type = value ? typing.type_of(node: value).to_s : "nil"
+        type = if node.children.size > 1
+                 "[#{node.children.map { typing.type_of(node: _1).to_s }.join(", ")}]"
+               else
+                 value ? typing.type_of(node: value).to_s : "nil"
+               end
         method[:returns] << {type: type}.merge(loose.(*node.children))
       when :ivasgn
         name, value = node.children

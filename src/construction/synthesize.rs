@@ -230,6 +230,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     .method_context()
                     .and_then(|m| m.return_type.as_ref())
                     .map(|t| self.expand_alias(t));
+                let mut values = node;
                 let (value_type, constr) = match node.children.len() {
                     0 => (Ty::Nil, self.clone()),
                     1 => {
@@ -242,11 +243,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     }
                     _ => {
                         let array = self.make_node(node, "array", node.children.clone());
+                        values = array;
                         let p = self.synthesize(array, method_return_type.as_ref(), false);
                         (p.ty(), p.constr)
                     }
                 };
-                crate::json_results::returned(self, node, &value_type);
+                crate::json_results::returned(self, node, values, &value_type);
                 if let Some(method_return_type) = &method_return_type
                     && let Some(mc) = self.method_context()
                     && !matches!(method_return_type, Ty::Void)
