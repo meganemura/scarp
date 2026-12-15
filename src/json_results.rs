@@ -4,10 +4,12 @@ use crate::construction::TypeConstruction;
 use crate::diagnostic::Position;
 use crate::json_output::{optional, string};
 use crate::method_name::MethodName;
-use crate::rbs::ast::Member;
+use crate::rbs::ast::{Function, Member, MethodType};
 use crate::ruby::ast::{Node, Range, Value};
 use crate::type_inference::method_call::CallKind;
+use crate::types::Factory;
 use crate::types::Ty;
+use crate::types::ty::NameKind;
 use crate::typing::Typing;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -55,10 +57,10 @@ struct Loose {
 }
 
 impl Loose {
-    fn of(typing: &Typing, node: Option<&Node>) -> Loose {
+    fn of(c: &TypeConstruction, node: Option<&Node>) -> Loose {
         Loose {
-            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(typing, n)),
-            untyped_branch: node.is_some_and(|n| untyped_part(typing, n)),
+            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(c, n, false)),
+            untyped_branch: node.is_some_and(|n| untyped_part(&c.typing, n)),
         }
     }
 }
@@ -94,28 +96,251 @@ fn untyped_argument(typing: &Typing, node: &Node) -> bool {
 }
 
 /// Whether a call in the node, outside a nested def, class, or lambda,
-/// has an untyped argument and reached a method declared with more than
-/// one overload.
-fn chosen_by_untyped(typing: &Typing, node: &Node) -> bool {
+/// has an untyped argument and reached a method whose overloads that the
+/// call's shape can reach return different types. Where they all return
+/// one type, the checker's type holds whichever of them it took, as
+/// `where(id: x)` gives the relation whichever overload takes the hash.
+/// `block` says that the call is the one a block node passes its block to.
+fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
     if LOCAL_SCOPES.contains(&node.ty) || lambda_block(node) {
         return false;
     }
+    let children = || node.children.iter().filter_map(Value::node);
+    if matches!(node.ty, "block" | "numblock" | "itblock") {
+        return node
+            .child_node(0)
+            .is_some_and(|call| chosen_by_untyped(c, call, true))
+            || children().skip(1).any(|n| chosen_by_untyped(c, n, false));
+    }
+    let typing = &c.typing;
     if matches!(node.ty, "send" | "csend")
-        && node.children.iter().skip(2).filter_map(Value::node).any(|a| untyped_argument(typing, a))
+        && node
+            .children
+            .iter()
+            .skip(2)
+            .filter_map(Value::node)
+            .any(|a| untyped_argument(typing, a))
         && let Ok(call) = typing.call_of(node)
         && let CallKind::Typed { method_decls, .. }
         | CallKind::Special { method_decls, .. }
         | CallKind::Error { method_decls, .. } = &call.kind
-        && method_decls.iter().any(|d| {
-            matches!(d.method_def.member.member(), Member::MethodDefinition { overloads, .. } if overloads.len() > 1)
-        })
     {
-        return true;
+        let shape = Shape::of(node, block);
+        if method_decls
+            .iter()
+            .any(|d| match d.method_def.member.member() {
+                Member::MethodDefinition { overloads, .. } => {
+                    let overloads: Vec<Overload> = overloads
+                        .iter()
+                        .enumerate()
+                        .map(|(i, o)| Overload::of(c.factory(), &o.method_type, i))
+                        .collect();
+                    !agree(&overloads, &shape)
+                }
+                _ => false,
+            })
+        {
+            return true;
+        }
     }
-    node.children
+    children().any(|n| chosen_by_untyped(c, n, false))
+}
+
+/// What a call passes: positional arguments, with whether one is a splat
+/// (so the count is only a floor), the keywords it names, whether it
+/// splats a hash into keywords, and whether it passes a block.
+struct Shape {
+    positionals: usize,
+    splat: bool,
+    keywords: Vec<String>,
+    keyword_splat: bool,
+    block: bool,
+}
+
+impl Shape {
+    fn of(node: &Node, block: bool) -> Shape {
+        let arguments: Vec<&Node> = node
+            .children
+            .iter()
+            .skip(2)
+            .filter_map(Value::node)
+            .collect();
+        let pairs: Vec<&Node> = arguments
+            .iter()
+            .filter(|a| a.ty == "kwargs")
+            .flat_map(|a| a.children.iter().filter_map(Value::node))
+            .collect();
+        let positional: Vec<&&Node> = arguments
+            .iter()
+            .filter(|a| a.ty != "kwargs" && a.ty != "block_pass")
+            .collect();
+        let literal_key = |pair: &Node| {
+            pair.ty == "pair"
+                && pair
+                    .child_node(0)
+                    .is_some_and(|k| matches!(k.ty, "sym" | "str"))
+        };
+        Shape {
+            positionals: positional.iter().filter(|a| a.ty != "splat").count(),
+            splat: positional.iter().any(|a| a.ty == "splat"),
+            keywords: pairs
+                .iter()
+                .filter(|p| literal_key(p))
+                .filter_map(|p| p.child_node(0)?.children.first().and_then(key_text))
+                .collect(),
+            keyword_splat: pairs.iter().any(|p| !literal_key(p)),
+            block: block || arguments.iter().any(|a| a.ty == "block_pass"),
+        }
+    }
+}
+
+fn key_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Str(bytes) => std::str::from_utf8(bytes).ok().map(str::to_string),
+        _ => v.sym().map(str::to_string),
+    }
+}
+
+/// One overload: its positional parameters, its keywords, whether it
+/// takes any keywords and any positionals beyond the named ones (`?` and
+/// `...` take everything), its block, and the type it returns.
+struct Overload {
+    required: usize,
+    optional: usize,
+    rest: bool,
+    required_keywords: Vec<String>,
+    optional_keywords: Vec<String>,
+    rest_keywords: bool,
+    /// None when it takes no block, else whether the block is required.
+    block: Option<bool>,
+    returns: String,
+    any: bool,
+}
+
+impl Overload {
+    /// An overload with type parameters of its own returns what each call
+    /// makes of them, so its text says nothing alone: it is written as
+    /// returning a type no other overload can, and so disagrees with every
+    /// other one.
+    fn of(factory: &Factory, method_type: &MethodType, index: usize) -> Overload {
+        let returns = if method_type.type_params.is_empty() {
+            expanded_alias(factory, &factory.ty(method_type.func.return_type()), 0).to_string()
+        } else {
+            format!("<generic {index}>")
+        };
+        let block = method_type.block.as_ref().map(|b| b.required);
+        match &method_type.func {
+            Function::Typed { params, .. } => Overload {
+                required: params.required.len() + params.trailing.len(),
+                optional: params.optional.len(),
+                rest: params.rest.is_some(),
+                required_keywords: params
+                    .required_keywords
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .collect(),
+                optional_keywords: params
+                    .optional_keywords
+                    .iter()
+                    .map(|(k, _)| k.clone())
+                    .collect(),
+                rest_keywords: params.rest_keywords.is_some(),
+                block,
+                returns,
+                any: false,
+            },
+            Function::Untyped { .. } => Overload {
+                required: 0,
+                optional: 0,
+                rest: true,
+                required_keywords: vec![],
+                optional_keywords: vec![],
+                rest_keywords: true,
+                block,
+                returns,
+                any: true,
+            },
+        }
+    }
+
+    fn reachable(&self, call: &Shape) -> bool {
+        if self.any {
+            return true;
+        }
+        if if call.block {
+            self.block.is_none()
+        } else {
+            self.block == Some(true)
+        } {
+            return false;
+        }
+        let takes_keywords = self.rest_keywords
+            || !(self.required_keywords.is_empty() && self.optional_keywords.is_empty());
+        let named = !call.keywords.is_empty() || call.keyword_splat;
+        // Keywords to a method that takes none are one more positional, a
+        // hash, as Ruby passes them.
+        let positionals = call.positionals + usize::from(named && !takes_keywords);
+        if !self.positionals_fit(positionals, call.splat) {
+            return false;
+        }
+        if !named {
+            return self.required_keywords.is_empty();
+        }
+        if !takes_keywords || call.keyword_splat {
+            return true;
+        }
+        let known =
+            |k: &String| self.required_keywords.contains(k) || self.optional_keywords.contains(k);
+        (self.rest_keywords || call.keywords.iter().all(known))
+            && self
+                .required_keywords
+                .iter()
+                .all(|k| call.keywords.contains(k))
+    }
+
+    fn positionals_fit(&self, count: usize, splat: bool) -> bool {
+        let most = self.required + self.optional;
+        // A splat may pass any number from the count up.
+        if splat {
+            return self.rest || most >= count;
+        }
+        count >= self.required && (self.rest || count <= most)
+    }
+}
+
+/// Whether every overload the call can reach returns the same type.
+/// Return types are compared as text, after aliases are written out;
+/// never by subtyping.
+fn agree(overloads: &[Overload], call: &Shape) -> bool {
+    let mut returns: Vec<&str> = overloads
         .iter()
-        .filter_map(Value::node)
-        .any(|c| chosen_by_untyped(typing, c))
+        .filter(|o| o.reachable(call))
+        .map(|o| o.returns.as_str())
+        .collect();
+    returns.sort_unstable();
+    returns.dedup();
+    returns.len() <= 1
+}
+
+/// A type with every alias in it written out, so two overloads that name
+/// one type by two names agree. A recursive alias is left as it is past a
+/// few steps.
+fn expanded_alias(factory: &Factory, t: &Ty, depth: usize) -> Ty {
+    if depth > 8 {
+        return t.clone();
+    }
+    if let Ty::Name {
+        kind: NameKind::Alias,
+        name,
+        args,
+    } = t
+    {
+        return match factory.unfold(name, args) {
+            Some(e) => expanded_alias(factory, &e, depth + 1),
+            None => t.clone(),
+        };
+    }
+    t.map_type(&mut |c| expanded_alias(factory, c, depth + 1))
 }
 
 /// Whether a value the node can end with is untyped.
@@ -156,7 +381,7 @@ fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String, loose: Loos
 
 pub fn write(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
     if enabled() {
-        let loose = Loose::of(&c.typing, node.child_node(1));
+        let loose = Loose::of(c, node.child_node(1));
         record(c, node, Kind::Write(name.into()), ty.to_string(), loose)
     }
 }
@@ -182,7 +407,7 @@ pub fn returned(c: &TypeConstruction, node: &Node, values: &Node, ty: &Ty) {
             ty.to_string()
         };
         let loose = values.iter().fold(Loose::default(), |all, v| {
-            let one = Loose::of(&c.typing, Some(v));
+            let one = Loose::of(c, Some(v));
             Loose {
                 chosen_by_untyped: all.chosen_by_untyped || one.chosen_by_untyped,
                 untyped_branch: all.untyped_branch || one.untyped_branch,
@@ -205,13 +430,7 @@ pub fn body(c: &TypeConstruction, node: &Node, body: Option<&Node>) {
             _ => n,
         });
         let ty = value.map_or(Ty::Nil, |n| c.typing.type_of(n).unwrap_or(Ty::Any));
-        record(
-            c,
-            node,
-            Kind::Body,
-            ty.to_string(),
-            Loose::of(&c.typing, value),
-        )
+        record(c, node, Kind::Body, ty.to_string(), Loose::of(c, value))
     }
 }
 

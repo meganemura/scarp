@@ -24,6 +24,14 @@ Dir.mktmpdir do |dir|
         def list: (untyped) -> untyped
         def pick: (untyped) -> untyped
         def pair: (untyped) -> untyped
+        def same: (untyped) -> untyped
+        def differ: (untyped) -> untyped
+        def keyed: (untyped) -> untyped
+        def given: (untyped) -> untyped
+        def yields: (Integer) { () -> void } -> String | (String) -> Integer
+        def find: (Integer) -> String | (String) -> String
+        def look: (Integer) -> Integer | (String) -> String
+        def by: (id: Integer) -> String | (name: String) -> Integer
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -61,6 +69,18 @@ Dir.mktmpdir do |dir|
           return item, 1 if item
           return 2, 3
         end
+        def same(item)
+          find(item)
+        end
+        def differ(item)
+          look(item)
+        end
+        def keyed(item)
+          by(id: item)
+        end
+        def given(item)
+          yields(item) { 1 }
+        end
         def missing
           1
         end
@@ -93,13 +113,59 @@ Dir.mktmpdir do |dir|
       else untyped.(node)
       end
     end
-    chosen = lambda do |node|
+    # Whether an overload takes a call of this shape: the positional
+    # arguments, a splat, the literal keywords, a keyword splat, a block.
+    reachable = lambda do |type, args, block|
+      fn = type.type
+      next true unless fn.is_a?(RBS::Types::Function)
+      next false if block ? type.block.nil? : type.block&.required
+      pairs = args.select { _1.type == :kwargs }.flat_map(&:children)
+      literal = ->(pair) { pair.type == :pair && %i[sym str].include?(pair.children[0].type) }
+      keywords = pairs.select(&literal).map { _1.children[0].children[0].to_s }
+      kwsplat = !pairs.all?(&literal)
+      positional = args.reject { %i[kwargs block_pass].include?(_1.type) }
+      splat = positional.any? { _1.type == :splat }
+      takes = fn.rest_keywords || !(fn.required_keywords.empty? && fn.optional_keywords.empty?)
+      named = !keywords.empty? || kwsplat
+      count = positional.count { _1.type != :splat } + (named && !takes ? 1 : 0)
+      required = fn.required_positionals.size + fn.trailing_positionals.size
+      most = required + fn.optional_positionals.size
+      fits = splat ? (fn.rest_positionals || most >= count) : (count >= required && (fn.rest_positionals || count <= most))
+      next false unless fits
+      next fn.required_keywords.empty? unless named
+      next true if !takes || kwsplat
+      known = (fn.required_keywords.keys + fn.optional_keywords.keys).map(&:to_s)
+      (fn.rest_keywords || keywords.all? { known.include?(_1) }) && fn.required_keywords.keys.all? { keywords.include?(_1.to_s) }
+    end
+    returns = lambda do |type, index|
+      next "<generic #{index}>" unless type.type_params.empty?
+      builder = service.signature_services.fetch(:shop).current_subtyping.factory.definition_builder
+      expand = lambda do |t, depth|
+        next t if depth > 8
+        if t.is_a?(RBS::Types::Alias)
+          e = (builder.expand_alias2(t.name, t.args) rescue nil)
+          next e ? expand.(e, depth + 1) : t
+        end
+        t.respond_to?(:map_type) ? t.map_type { expand.(_1, depth + 1) } : t
+      end
+      expand.(type.type.return_type, 0).to_s
+    end
+    chosen = lambda do |node, block = false|
       next false unless node.is_a?(Parser::AST::Node)
       next false if %i[def defs class module sclass].include?(node.type) || lambda_block.(node)
-      if %i[send csend].include?(node.type) && node.children.drop(2).any? { _1.is_a?(Parser::AST::Node) && argument.(_1) }
+      if %i[block numblock itblock].include?(node.type)
+        next chosen.(node.children[0], true) || node.children.drop(1).any? { chosen.(_1) }
+      end
+      args = node.children.drop(2).grep(Parser::AST::Node)
+      if %i[send csend].include?(node.type) && args.any? { argument.(_1) }
         call = (typing.call_of(node: node) rescue nil)
         decls = call.respond_to?(:method_decls) ? call.method_decls.to_a : []
-        next true if decls.any? { (m = _1.method_def.member).respond_to?(:overloads) && m.overloads.size > 1 }
+        with_block = block || args.any? { _1.type == :block_pass }
+        next true if decls.any? do |decl|
+          member = decl.method_def.member
+          types = member.respond_to?(:overloads) ? member.overloads.map(&:method_type) : []
+          types.each_with_index.select { |t, _| reachable.(t, args, with_block) }.map { |t, i| returns.(t, i) }.uniq.size > 1
+        end
       end
       node.children.any? { chosen.(_1) }
     end
