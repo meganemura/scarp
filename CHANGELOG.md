@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-16
 
 ### Removed
 
@@ -8,6 +8,7 @@
 
 ### Added
 
+- `scarp check --format=json --results` gives, for each def of the checked code, the type the checker gave its body and each `return` value, and the type of each value written to an instance variable. A value whose type holds only for some of its values says so (`chosen_by_untyped` when the reachable overloads disagree, `untyped_branch`).
 - `scarp check --validate=library` validates external library signatures alongside project code and signatures, matching Steep for `--no-type-check`, `--group`, multi-target runs, and `--save-expectations`.
 - `scarp check --group` selects targets and groups as in Steep, including wildcard and repeated selections.
 - `scarp check` accepts Ruby and RBS file paths relative to the Steepfile. It still loads the target's signatures, and `--save-expectations` keeps entries for files outside the selection.
