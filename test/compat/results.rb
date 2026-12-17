@@ -28,6 +28,8 @@ Dir.mktmpdir do |dir|
         def differ: (untyped) -> untyped
         def keyed: (untyped) -> untyped
         def given: (untyped) -> untyped
+        def after: (untyped) -> untyped
+        def kept: (untyped) -> untyped
         def yields: (Integer) { () -> void } -> String | (String) -> Integer
         def find: (Integer) -> String | (String) -> String
         def look: (Integer) -> Integer | (String) -> String
@@ -80,6 +82,14 @@ Dir.mktmpdir do |dir|
         end
         def given(item)
           yields(item) { 1 }
+        end
+        def after(item)
+          look(item)
+          "done"
+        end
+        def kept(item)
+          got = look(item)
+          got
         end
         def missing
           1
@@ -150,9 +160,18 @@ Dir.mktmpdir do |dir|
       end
       expand.(type.type.return_type, 0).to_s
     end
+    writes_local = lambda do |node|
+      node.is_a?(Parser::AST::Node) && !%i[def defs class module sclass].include?(node.type) &&
+        (node.type == :lvasgn || node.children.any? { writes_local.(_1) })
+    end
     chosen = lambda do |node, block = false|
       next false unless node.is_a?(Parser::AST::Node)
       next false if %i[def defs class module sclass].include?(node.type) || lambda_block.(node)
+      # A statement before the last reaches the value only through a local it writes.
+      if %i[begin kwbegin].include?(node.type)
+        *earlier, last = node.children
+        next chosen.(last) || earlier.any? { writes_local.(_1) && chosen.(_1) }
+      end
       if %i[block numblock itblock].include?(node.type)
         next chosen.(node.children[0], true) || node.children.drop(1).any? { chosen.(_1) }
       end

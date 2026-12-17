@@ -106,6 +106,19 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
         return false;
     }
     let children = || node.children.iter().filter_map(Value::node);
+    // A statement before the last gives the value nothing of its own: the
+    // type it chose reaches a later statement only through a local it
+    // writes, as the checker narrows no other variable.
+    if matches!(node.ty, "begin" | "kwbegin") {
+        let statements: Vec<&Node> = children().collect();
+        if let Some((last, earlier)) = statements.split_last() {
+            return chosen_by_untyped(c, last, false)
+                || earlier
+                    .iter()
+                    .any(|n| writes_local(n) && chosen_by_untyped(c, n, false));
+        }
+        return false;
+    }
     if matches!(node.ty, "block" | "numblock" | "itblock") {
         return node
             .child_node(0)
@@ -144,6 +157,16 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
         }
     }
     children().any(|n| chosen_by_untyped(c, n, false))
+}
+
+/// Whether the node writes a local variable anywhere outside a nested def,
+/// class, or module, a write in a block included: the block may run before
+/// the next statement.
+fn writes_local(node: &Node) -> bool {
+    if LOCAL_SCOPES.contains(&node.ty) {
+        return false;
+    }
+    node.ty == "lvasgn" || node.children.iter().filter_map(Value::node).any(writes_local)
 }
 
 /// What a call passes: positional arguments, with whether one is a splat
