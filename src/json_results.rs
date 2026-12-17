@@ -166,7 +166,12 @@ fn writes_local(node: &Node) -> bool {
     if LOCAL_SCOPES.contains(&node.ty) {
         return false;
     }
-    node.ty == "lvasgn" || node.children.iter().filter_map(Value::node).any(writes_local)
+    node.ty == "lvasgn"
+        || node
+            .children
+            .iter()
+            .filter_map(Value::node)
+            .any(writes_local)
 }
 
 /// What a call passes: positional arguments, with whether one is a splat
