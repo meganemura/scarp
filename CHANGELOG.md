@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp check --format=json --results` also gives `locals`: each write of a local variable that has a value, as `x = v` or `x += v`, with the type of the value, as Steep types it. A tool reads them to tell when the type Steep keeps for a local holds past a write in a block or a loop.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

@@ -27,6 +27,7 @@ enum Kind {
     Lambda,
     Return,
     Write(String),
+    Local(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +405,18 @@ pub fn write(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
         record(c, node, Kind::Write(name.into()), ty.to_string(), loose)
     }
 }
+/// A write of a local with a value, as `x = v`, or `x += v` read as
+/// `x = x + v`: the type of the value. sigfactory reads these to say when
+/// Steep's type of a local holds past a write in a block or a loop, which
+/// Steep does not join into the local's type. `x ||= v` holds no value
+/// node of its own and is left out.
+pub fn local(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
+    if enabled()
+        && let Some(value) = node.child_node(1)
+    {
+        record(c, node, Kind::Local(name.into()), ty.to_string(), Loose::of(c, Some(value)))
+    }
+}
 // A return inside a lambda leaves the lambda. A regular block keeps the outer method.
 pub fn lambda(c: &TypeConstruction, node: &Node) {
     if enabled() {
@@ -479,11 +492,17 @@ pub fn append(out: &mut String, items: &[Observation]) {
             _ => {}
         }
     }
-    for (key, body) in [("results", true), ("assignments", false)] {
+    for key in ["results", "assignments", "locals"] {
         out.push_str(&format!(",\"{key}\":["));
         let mut first = true;
         for o in &ordered {
-            if matches!(o.kind, Kind::Return | Kind::Lambda) || body != (o.kind == Kind::Body) {
+            let listed = matches!(
+                (key, &o.kind),
+                ("results", Kind::Body)
+                    | ("assignments", Kind::Write(_))
+                    | ("locals", Kind::Local(_))
+            );
+            if !listed {
                 continue;
             }
             let Some(p) = o.position else { continue };
@@ -500,7 +519,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
             out.push_str(",\"method_name\":");
             optional(out, &o.method);
             out.push_str(&format!(",\"singleton\":{},", o.singleton));
-            if let Kind::Write(name) = &o.kind {
+            if let Kind::Write(name) | Kind::Local(name) = &o.kind {
                 out.push_str("\"name\":");
                 string(out, name);
                 out.push_str(",\"type\":");

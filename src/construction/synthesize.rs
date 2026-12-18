@@ -151,6 +151,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 let pair = self.synthesize(rhs, hint.as_ref(), false);
                                 let rhs_type = pair.ty();
                                 let rhs_constr = pair.constr;
+                                crate::json_results::local(&rhs_constr, node, name, &rhs_type);
                                 let type_env = rhs_constr.type_env();
                                 let mut var_type = rhs_type.clone();
                                 let enforced = type_env.enforced_type(name);

@@ -32,6 +32,7 @@ Dir.mktmpdir do |dir|
         def find: (Integer) -> String | (String) -> String
         def look: (Integer) -> Integer | (String) -> String
         def by: (id: Integer) -> String | (name: String) -> Integer
+        def tally: (untyped) -> untyped
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -83,6 +84,16 @@ Dir.mktmpdir do |dir|
         end
         def missing
           1
+        end
+        def tally(items)
+          sum = 0
+          [1, 2].each { |n| sum += n }
+          label = "x"
+          items.each { |item| label = item }
+          rest = nil
+          rest ||= sum
+          first, = items
+          [sum, label, rest, first]
         end
       end
     RUBY
@@ -185,6 +196,7 @@ Dir.mktmpdir do |dir|
     end
     results = []
     assignments = []
+    locals = []
     visit = lambda do |node, method, parent|
       next unless node.is_a?(Parser::AST::Node)
       loc = node.loc.expression
@@ -214,6 +226,16 @@ Dir.mktmpdir do |dir|
         type = typing.type_of(node: value || (parent.type == :op_asgn ? parent : node))
         assignments << common.merge(method_name: method&.fetch(:method_name), singleton: method.nil? || method[:singleton],
                                     name: name.to_s, type: type.to_s).merge(loose.(value))
+      when :lvasgn
+        # A write with a value, or `x op= v` as the value Steep gives the
+        # op_asgn node; a target of a multiple assignment and `x ||= v` hold
+        # no value node of their own.
+        name, value = node.children
+        if value || parent&.type == :op_asgn
+          type = typing.type_of(node: value || parent)
+          locals << common.merge(method_name: method&.fetch(:method_name), singleton: method.nil? || method[:singleton],
+                                 name: name.to_s, type: type.to_s).merge(loose.(value))
+        end
       end
       node.children.each { visit.call(_1, method, node) }
     end
@@ -221,7 +243,7 @@ Dir.mktmpdir do |dir|
     json, status = Open3.capture2(binary, "check", "--format=json", "--results")
     abort "check failed" unless [0, 1].include?(status.exitstatus)
     actual = JSON.parse(json, symbolize_names: true).fetch(:files).find { _1[:path] == "shop.rb" }
-    {results: results, assignments: assignments}.each do |key, expected|
+    {results: results, assignments: assignments, locals: locals}.each do |key, expected|
       abort "#{key}: expected #{expected.inspect}, got #{actual[key].inspect}" unless actual.fetch(key) == expected
       puts "#{key}: #{expected.size} match"
     end
