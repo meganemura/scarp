@@ -33,6 +33,9 @@ Dir.mktmpdir do |dir|
         def look: (Integer) -> Integer | (String) -> String
         def by: (id: Integer) -> String | (name: String) -> Integer
         def tally: (untyped) -> untyped
+        def hashed: (untyped) -> untyped
+        def hash_read: (untyped) -> untyped
+        def symbols: (untyped) -> untyped
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -94,6 +97,15 @@ Dir.mktmpdir do |dir|
           rest ||= sum
           first, = items
           [sum, label, rest, first]
+        end
+        def hashed(item)
+          @hashed = { "a" => 1, "b" => item }
+        end
+        def hash_read(item)
+          { "a" => 1, **item }["a"]
+        end
+        def symbols(item)
+          @symbols = { a: item, b: item }
         end
       end
     RUBY
@@ -180,6 +192,33 @@ Dir.mktmpdir do |dir|
       end
       node.children.any? { chosen.(_1) }
     end
+    # A hash literal's type joins its typed keys and values alone.
+    unread = ->(node) { (typing.type_of(node: node).to_s == "untyped" rescue true) }
+    # Where the joined part is untyped itself, nothing was left out.
+    parts_of = lambda do |node|
+      type = (typing.type_of(node: node) rescue nil)
+      next [false, false] if type.is_a?(Steep::AST::Types::Any)
+      next [true, true] unless type.is_a?(Steep::AST::Types::Name::Instance) && type.name.to_s == "::Hash" && type.args.size == 2
+      type.args.map { !_1.is_a?(Steep::AST::Types::Any) }
+    end
+    lossy = lambda do |node|
+      key, value = parts_of.(node)
+      node.children.any? do |element|
+        case element.type
+        when :pair then (key && unread.(element.children[0])) || (value && unread.(element.children[1]))
+        when :kwsplat then (key || value) && unread.(element.children[0])
+        else false
+        end
+      end
+    end
+    lossy_read = lambda do |node|
+      case node.type
+      when :hash then lossy.(node)
+      when :send, :csend then node.children[0].is_a?(Parser::AST::Node) && lossy_read.(node.children[0])
+      when :begin, :kwbegin then lossy_read.(node.children.last)
+      else false
+      end
+    end
     branch = lambda do |node|
       next false unless node.is_a?(Parser::AST::Node)
       parts = case node.type
@@ -188,8 +227,9 @@ Dir.mktmpdir do |dir|
               when :or, :and, :rescue then node.children
               when :resbody then [node.children[2]]
               when :ensure then [node.children[0]]
+              when :ivasgn, :lvasgn, :gvasgn, :cvasgn then node.children[1..1]
               end
-      parts ? parts.any? { branch.(_1) } : untyped.(node)
+      parts ? parts.any? { branch.(_1) } : untyped.(node) || lossy_read.(node)
     end
     loose = lambda do |*nodes|
       {chosen_by_untyped: nodes.any? { chosen.(_1) }, untyped_branch: nodes.any? { branch.(_1) }}.select { _2 }

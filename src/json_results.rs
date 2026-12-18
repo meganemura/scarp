@@ -374,12 +374,76 @@ fn untyped_part(typing: &Typing, node: &Node) -> bool {
         "or" | "and" | "rescue" => c,
         "resbody" => c.get(2..3).unwrap_or_default(),
         "ensure" => c.get(..1).unwrap_or_default(),
-        _ => return untyped_value(typing, node),
+        // A write gives the value written.
+        "ivasgn" | "lvasgn" | "gvasgn" | "cvasgn" => c.get(1..2).unwrap_or_default(),
+        _ => return untyped_value(typing, node) || read_from_lossy_hash(typing, node),
     };
     parts
         .iter()
         .filter_map(Value::node)
         .any(|p| untyped_part(typing, p))
+}
+
+/// Whether a hash literal holds a key, a value, or a `**` the checker did
+/// not type where its own type names a part it did type. Steep's type of
+/// such a literal joins only the typed ones: `{ "a" => 1, "b" => x }` with
+/// an untyped `x` gives `::Hash[::String, ::Integer]`, so a value read from
+/// it leaves out what `x` can be. Where the joined part is untyped itself,
+/// as the values of `{ a: x }` in `::Hash[::Symbol, untyped]`, nothing was
+/// left out. A literal of another type, such as a record, is held to every
+/// element.
+fn lossy_hash(typing: &Typing, node: &Node) -> bool {
+    let unread = |n: &Node| {
+        typing
+            .type_of(n)
+            .map_or(true, |t| t.to_string() == "untyped")
+    };
+    let (key, value) = hash_parts(typing, node);
+    node.children
+        .iter()
+        .filter_map(Value::node)
+        .any(|element| match element.ty {
+            "pair" => {
+                (key && element.child_node(0).is_some_and(unread))
+                    || (value && element.child_node(1).is_some_and(unread))
+            }
+            "kwsplat" => (key || value) && element.child_node(0).is_some_and(unread),
+            _ => false,
+        })
+}
+
+/// Whether the key and the value of a hash literal's own type are typed:
+/// both false where the literal is `::Hash[untyped, untyped]` or untyped,
+/// both true where it is not a `::Hash` at all.
+fn hash_parts(typing: &Typing, node: &Node) -> (bool, bool) {
+    match typing.type_of(node) {
+        Ok(Ty::Any) => (false, false),
+        Ok(Ty::Name {
+            kind: NameKind::Instance,
+            name,
+            args,
+        }) if name.to_string() == "::Hash" && args.len() == 2 => {
+            (!matches!(args[0], Ty::Any), !matches!(args[1], Ty::Any))
+        }
+        _ => (true, true),
+    }
+}
+
+/// Whether a value is read from a hash literal that left out an untyped
+/// element: the literal itself, or a call on such a value, as `h["b"]`.
+fn read_from_lossy_hash(typing: &Typing, node: &Node) -> bool {
+    match node.ty {
+        "hash" => lossy_hash(typing, node),
+        "send" | "csend" => node
+            .child_node(0)
+            .is_some_and(|r| read_from_lossy_hash(typing, r)),
+        "begin" | "kwbegin" => node
+            .children
+            .last()
+            .and_then(Value::node)
+            .is_some_and(|n| read_from_lossy_hash(typing, n)),
+        _ => false,
+    }
 }
 
 fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String, loose: Loose) {
