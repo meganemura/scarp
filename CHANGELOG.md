@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- In `--results`, `untyped_branch` also holds for a hash literal whose element ends in an untyped branch, and for `@x ||= y` and `@x &&= y` where `y` is untyped.
+
 ## [0.3.2] - 2026-12-19
 
 ### Changed
