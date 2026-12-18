@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `--results` marks a value `chosen_by_untyped` when an untyped argument reaches a method that a signature extends with `| ...`, as bigdecimal extends `Float#+`. Scarp used to read only the added overload, and kept the type it returns.
+
 ## [0.2.0] - 2026-12-16
 
 ### Removed
