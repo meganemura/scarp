@@ -135,11 +135,11 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
                     ..
                 } => {
                     // With --whole-overloads, a `| ...` member is read as
-                    // the whole method (whole_overloads, Scarp's own reading
+                    // the whole method (fixes::whole_overloads, Scarp's own reading
                     // beyond Steep); where that cannot be read, as
                     // disagreeing. Without it, by its own overloads.
-                    let overloads: Vec<Overload> = if *overloading && crate::whole_overloads::enabled() {
-                        match crate::whole_overloads::whole_method(c, &d.method_name) {
+                    let overloads: Vec<Overload> = if *overloading && crate::fixes::enabled() {
+                        match crate::fixes::whole_overloads::whole_method(c, &d.method_name) {
                             Some(types) => types
                                 .iter()
                                 .enumerate()

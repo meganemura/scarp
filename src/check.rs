@@ -35,9 +35,8 @@ pub struct Options {
     /// `--calls`: every call of every Ruby file in the JSON document.
     pub calls: bool,
     pub results: bool,
-    /// `--whole-overloads`: Scarp's own reading of a `| ...` member for `--results`
-    /// (`whole_overloads`), beyond Steep. Off by default.
-    pub whole_overloads: bool,
+    /// `fixes::FLAG`: Scarp's own fixes of Steep (`fixes`). Off by default.
+    pub fixes: bool,
     pub selection: FileSelection,
 }
 
@@ -669,7 +668,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_facts::set_recording(options.json);
     crate::json_facts::set_call_sites(options.json && options.calls);
     crate::json_results::enable(options.json && options.results);
-    crate::whole_overloads::enable(options.json && options.results && options.whole_overloads);
+    crate::fixes::enable(options.fixes);
     let mut checked = check_paths(
         &project,
         &sources,
