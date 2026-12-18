@@ -9,6 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) mod argument_shapes;
 pub(crate) mod whole_overloads;
 
 /// The flag of `scarp check` that turns the fixes on.

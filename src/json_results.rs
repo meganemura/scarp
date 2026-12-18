@@ -85,6 +85,9 @@ fn untyped_value(typing: &Typing, node: &Node) -> bool {
 }
 
 fn untyped_argument(typing: &Typing, node: &Node) -> bool {
+    if crate::fixes::enabled() && crate::fixes::argument_shapes::uncertain(node) {
+        return true;
+    }
     match node.ty {
         "hash" | "kwargs" => node.children.iter().filter_map(Value::node).any(|pair| {
             pair.ty == "pair" && pair.child_node(1).is_some_and(|v| untyped_value(typing, v))
@@ -174,7 +177,7 @@ struct Shape {
     splat: bool,
     keywords: Vec<String>,
     keyword_splat: bool,
-    block: bool,
+    block: Option<bool>,
 }
 
 impl Shape {
@@ -200,16 +203,31 @@ impl Shape {
                     .child_node(0)
                     .is_some_and(|k| matches!(k.ty, "sym" | "str"))
         };
+        let fixed = crate::fixes::enabled();
+        let forwarded = fixed && positional.iter().any(|a| a.ty == "forwarded_args");
+        let spreads = positional
+            .iter()
+            .filter(|a| {
+                a.ty == "splat" || (fixed && matches!(a.ty, "forwarded_restarg" | "forwarded_args"))
+            })
+            .count();
+        let pass = arguments.iter().find(|a| a.ty == "block_pass");
         Shape {
-            positionals: positional.iter().filter(|a| a.ty != "splat").count(),
-            splat: positional.iter().any(|a| a.ty == "splat"),
+            positionals: positional.len() - spreads,
+            splat: spreads > 0,
             keywords: pairs
                 .iter()
                 .filter(|p| literal_key(p))
                 .filter_map(|p| p.child_node(0)?.children.first().and_then(key_text))
                 .collect(),
-            keyword_splat: pairs.iter().any(|p| !literal_key(p)),
-            block: block || arguments.iter().any(|a| a.ty == "block_pass"),
+            keyword_splat: forwarded || pairs.iter().any(|p| !literal_key(p)),
+            block: if forwarded
+                || (fixed && pass.is_some_and(|p| crate::fixes::argument_shapes::uncertain(p)))
+            {
+                None
+            } else {
+                Some(block || pass.is_some())
+            },
         }
     }
 }
@@ -287,11 +305,9 @@ impl Overload {
         if self.any {
             return true;
         }
-        if if call.block {
-            self.block.is_none()
-        } else {
-            self.block == Some(true)
-        } {
+        if (call.block == Some(true) && self.block.is_none())
+            || (call.block == Some(false) && self.block == Some(true))
+        {
             return false;
         }
         let takes_keywords = self.rest_keywords
@@ -299,6 +315,14 @@ impl Overload {
         let named = !call.keywords.is_empty() || call.keyword_splat;
         // Keywords to a method that takes none are one more positional, a
         // hash, as Ruby passes them.
+        if crate::fixes::enabled()
+            && !takes_keywords
+            && call.keyword_splat
+            && call.keywords.is_empty()
+            && self.positionals_fit(call.positionals, call.splat)
+        {
+            return true;
+        }
         let positionals = call.positionals + usize::from(named && !takes_keywords);
         if !self.positionals_fit(positionals, call.splat) {
             return false;
@@ -478,7 +502,13 @@ pub fn local(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
     if enabled()
         && let Some(value) = node.child_node(1)
     {
-        record(c, node, Kind::Local(name.into()), ty.to_string(), Loose::of(c, Some(value)))
+        record(
+            c,
+            node,
+            Kind::Local(name.into()),
+            ty.to_string(),
+            Loose::of(c, Some(value)),
+        )
     }
 }
 // A return inside a lambda leaves the lambda. A regular block keeps the outer method.
