@@ -1,4 +1,4 @@
-//! `scarp check --format=json --results --whole-overloads` marks a result `chosen_by_untyped` when an untyped
+//! `scarp check --format=json --results --with-fixes` marks a result `chosen_by_untyped` when an untyped
 //! argument reaches a method whose overloads return different types. A member that ends in
 //! `| ...`, as bigdecimal adds `Float#+`, keeps the overloads written before it, so the call
 //! reaches those too: this runs the binary on a project where such an addition is the overload
@@ -57,7 +57,7 @@ fn deadline(flags: &[&str]) -> Option<String> {
 
 #[test]
 fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
-    let Some(with) = deadline(&["--whole-overloads"]) else {
+    let Some(with) = deadline(&["--with-fixes"]) else {
         return;
     };
     assert!(with.contains("\"chosen_by_untyped\":true"), "{with}");

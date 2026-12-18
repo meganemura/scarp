@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) mod whole_overloads;
 
 /// The flag of `scarp check` that turns the fixes on.
-pub const FLAG: &str = "--whole-overloads";
+pub const FLAG: &str = "--with-fixes";
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 

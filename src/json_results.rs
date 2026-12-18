@@ -134,7 +134,7 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
                     overloading,
                     ..
                 } => {
-                    // With --whole-overloads, a `| ...` member is read as
+                    // With --with-fixes, a `| ...` member is read as
                     // the whole method (fixes::whole_overloads, Scarp's own reading
                     // beyond Steep); where that cannot be read, as
                     // disagreeing. Without it, by its own overloads.
