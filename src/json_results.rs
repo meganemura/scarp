@@ -134,14 +134,12 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
                     overloading,
                     ..
                 } => {
-                    // A member that ends in `| ...`, as bigdecimal adds
-                    // Float#+, keeps the overloads written before it, and
-                    // the call reaches those too: the added one alone would
-                    // stand for all of them. Such a member is read as the
-                    // whole method the definition builder makes, and where
-                    // that cannot be read, as disagreeing.
-                    let overloads: Vec<Overload> = if *overloading {
-                        match whole_method(c, &d.method_name) {
+                    // With --whole-overloads, a `| ...` member is read as
+                    // the whole method (whole_overloads, Scarp's own reading
+                    // beyond Steep); where that cannot be read, as
+                    // disagreeing. Without it, by its own overloads.
+                    let overloads: Vec<Overload> = if *overloading && crate::whole_overloads::enabled() {
+                        match crate::whole_overloads::whole_method(c, &d.method_name) {
                             Some(types) => types
                                 .iter()
                                 .enumerate()
@@ -165,18 +163,6 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
         }
     }
     children().any(|n| chosen_by_untyped(c, n, false))
-}
-
-/// Every overload of the method a call reached, as the definition builder
-/// joins its declarations; None when the builder cannot say.
-fn whole_method(c: &TypeConstruction, name: &MethodName) -> Option<Vec<MethodType>> {
-    let definitions = &c.hierarchy().definitions;
-    let definition = match name {
-        MethodName::Instance { type_name, .. } => definitions.build_instance(type_name).ok()?,
-        MethodName::Singleton { type_name, .. } => definitions.build_singleton(type_name).ok()?,
-    };
-    let method = definition.methods.get(name.method_name())?;
-    Some(method.defs.iter().map(|d| (*d.ty).clone()).collect())
 }
 
 /// What a call passes: positional arguments, with whether one is a splat

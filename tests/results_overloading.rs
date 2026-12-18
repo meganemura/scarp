@@ -1,16 +1,20 @@
-//! `scarp check --format=json --results` marks a result `chosen_by_untyped` when an untyped
+//! `scarp check --format=json --results --whole-overloads` marks a result `chosen_by_untyped` when an untyped
 //! argument reaches a method whose overloads return different types. A member that ends in
 //! `| ...`, as bigdecimal adds `Float#+`, keeps the overloads written before it, so the call
 //! reaches those too: this runs the binary on a project where such an addition is the overload
-//! the checker picks, and expects the result marked. Without an rbs gem scarp reads, it skips.
+//! the checker picks, and expects the result marked with the flag and left as Scarp 0.2.0 left it
+//! without. Without an rbs gem scarp reads, it skips.
 
 use std::path::PathBuf;
 use std::process::Command;
 
-#[test]
-fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
-    let dir: PathBuf =
-        std::env::temp_dir().join(format!("scarp-overloading-{}", std::process::id()));
+/// The result of `deadline`, or None where the rbs gem scarp reads is missing.
+fn deadline(flags: &[&str]) -> Option<String> {
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "scarp-overloading-{}-{}",
+        std::process::id(),
+        flags.len()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("app")).unwrap();
     std::fs::create_dir_all(dir.join("sig")).unwrap();
@@ -31,6 +35,7 @@ fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
         .args(["check", "--format=json", "--results"])
+        .args(flags)
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -38,7 +43,7 @@ fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
     // Without the rbs gem scarp reads, there is nothing to check: it says so and stops.
     if String::from_utf8_lossy(&out.stderr).contains("is not installed") {
         eprintln!("skipped: {}", String::from_utf8_lossy(&out.stderr));
-        return;
+        return None;
     }
     let document = String::from_utf8_lossy(&out.stdout);
     let deadline = document
@@ -47,8 +52,18 @@ fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
             item.contains("\"method_name\":\"deadline\"") && item.contains("\"body_type\"")
         })
         .unwrap_or_else(|| panic!("no result for deadline in {document}"));
-    assert!(
-        deadline.contains("\"chosen_by_untyped\":true"),
-        "{deadline}"
-    );
+    Some(deadline.to_string())
+}
+
+#[test]
+fn an_untyped_argument_reaches_the_overloads_an_addition_keeps() {
+    let Some(with) = deadline(&["--whole-overloads"]) else {
+        return;
+    };
+    assert!(with.contains("\"chosen_by_untyped\":true"), "{with}");
+    // Without the flag Scarp reads the member as 0.2.0 did: by the added overload alone.
+    let Some(without) = deadline(&[]) else {
+        return;
+    };
+    assert!(!without.contains("chosen_by_untyped"), "{without}");
 }
