@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-19
+
 ### Changed
 
 - In `--results`, `untyped_branch` also holds for a value that ends in a hash literal with an untyped key, value, or `**` beside typed ones, or in a call on such a literal, and for a write whose value does. Steep types such a literal from its typed elements alone, so `{ "a" => 1, "b" => x }` with an untyped `x` is `::Hash[::String, ::Integer]`.
