@@ -2,9 +2,9 @@
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- `--results` marks a value `chosen_by_untyped` when an untyped argument reaches a method that a signature extends with `| ...`, as bigdecimal extends `Float#+`. Scarp used to read only the added overload, and kept the type it returns.
+- `scarp check --format=json --results --whole-overloads` reads a method that a signature extends with `| ...`, as bigdecimal extends `Float#+`, as all of its overloads when it decides `chosen_by_untyped`. Steep, and Scarp without the flag, read only the added overload, and keep the type it returns for an untyped argument. The flag changes no type and no diagnostic.
 
 ## [0.2.0] - 2026-12-16
 

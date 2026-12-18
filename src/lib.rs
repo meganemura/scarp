@@ -23,4 +23,5 @@ pub mod stats;
 pub mod type_inference;
 pub mod types;
 pub mod typing;
+mod whole_overloads;
 pub mod yaml;
