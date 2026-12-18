@@ -400,6 +400,8 @@ fn untyped_part(typing: &Typing, node: &Node) -> bool {
         "ensure" => c.get(..1).unwrap_or_default(),
         // A write gives the value written.
         "ivasgn" | "lvasgn" | "gvasgn" | "cvasgn" => c.get(1..2).unwrap_or_default(),
+        // `@x ||= y` is typed as y, which a join then drops if untyped.
+        "or_asgn" | "and_asgn" => c.get(1..2).unwrap_or_default(),
         _ => return untyped_value(typing, node) || read_from_lossy_hash(typing, node),
     };
     parts
@@ -417,10 +419,13 @@ fn untyped_part(typing: &Typing, node: &Node) -> bool {
 /// left out. A literal of another type, such as a record, is held to every
 /// element.
 fn lossy_hash(typing: &Typing, node: &Node) -> bool {
+    // An element that ends with an untyped branch, as `x ? x : 2`, is
+    // typed from its typed branch alone, so it counts as untyped too.
     let unread = |n: &Node| {
         typing
             .type_of(n)
             .map_or(true, |t| t.to_string() == "untyped")
+            || untyped_part(typing, n)
     };
     let (key, value) = hash_parts(typing, node);
     node.children

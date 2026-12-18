@@ -36,6 +36,8 @@ Dir.mktmpdir do |dir|
         def hashed: (untyped) -> untyped
         def hash_read: (untyped) -> untyped
         def symbols: (untyped) -> untyped
+        def branched: (untyped) -> untyped
+        def memoed: (untyped, bool) -> untyped
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -106,6 +108,16 @@ Dir.mktmpdir do |dir|
         end
         def symbols(item)
           @symbols = { a: item, b: item }
+        end
+        def branched(item)
+          { "k" => 1, "v" => (item ? item : 2) }.fetch("v")
+        end
+        def memoed(item, flag)
+          if flag
+            @memoed ||= item
+          else
+            1
+          end
         end
       end
     RUBY
@@ -201,12 +213,13 @@ Dir.mktmpdir do |dir|
       next [true, true] unless type.is_a?(Steep::AST::Types::Name::Instance) && type.name.to_s == "::Hash" && type.args.size == 2
       type.args.map { !_1.is_a?(Steep::AST::Types::Any) }
     end
+    branch = nil
     lossy = lambda do |node|
       key, value = parts_of.(node)
       node.children.any? do |element|
         case element.type
-        when :pair then (key && unread.(element.children[0])) || (value && unread.(element.children[1]))
-        when :kwsplat then (key || value) && unread.(element.children[0])
+        when :pair then (key && (unread.(element.children[0]) || branch.(element.children[0]))) || (value && (unread.(element.children[1]) || branch.(element.children[1])))
+        when :kwsplat then (key || value) && (unread.(element.children[0]) || branch.(element.children[0]))
         else false
         end
       end
@@ -228,6 +241,7 @@ Dir.mktmpdir do |dir|
               when :resbody then [node.children[2]]
               when :ensure then [node.children[0]]
               when :ivasgn, :lvasgn, :gvasgn, :cvasgn then node.children[1..1]
+              when :or_asgn, :and_asgn then node.children[1..1]
               end
       parts ? parts.any? { branch.(_1) } : untyped.(node) || lossy_read.(node)
     end
