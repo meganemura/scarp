@@ -75,12 +75,28 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
-  # The release environment's approval is the last gate, and only this job
-  # holds the RubyGems OIDC token. It runs no test code and builds nothing: it
-  # pushes the gems CI built and tested.
+  # The owner's approval, asked for while CI runs, so the owner need not wait
+  # for the tests to approve. It holds no token and runs nothing. An approval
+  # given here publishes nothing on its own: publish also needs test, so a
+  # failed test skips publish however early the approval came.
+  approve:
+    name: Approve the release
+    needs: check
+    if: needs.check.outputs.tag != ''
+    runs-on: ubuntu-latest
+    environment: release-approval
+    permissions: {}
+    steps:
+      - run: echo "Approved ${{ needs.check.outputs.tag }}"
+
+  # Only this job holds the RubyGems OIDC token. It runs no test code and
+  # builds nothing: it pushes the gems CI built and tested, once the release
+  # was approved. The release environment keeps its name, which the trusted
+  # publisher may name, and its branch rule; the reviewers moved to
+  # release-approval.
   publish:
     name: Publish the gems
-    needs: [check, test]
+    needs: [check, test, approve]
     runs-on: ubuntu-latest
     environment: release
     permissions:

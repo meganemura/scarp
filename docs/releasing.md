@@ -17,8 +17,10 @@ CI builds and tests them on the release commit; the release pushes those same fi
    The `test` job then runs `.github/workflows/ci.yml` on the commit.
    Its `native` jobs build the binary of each platform on a runner of that platform, build the gem around it, and run the installed gem; its `ruby-platform` job builds the gem with no binary.
    Each keeps its gem as an artifact of the run.
-4. Approve the `release` environment when the `publish` job asks for it.
-   The job downloads the four gems, checks that each is there, and pushes them to RubyGems with trusted publishing: the platform gems first, the `ruby` gem last, so a supported platform never meets a version that has only the gem with no binary.
+4. Approve the `release-approval` environment when the `approve` job asks for it.
+   It asks as soon as `check` passes, while the tests run, so the approval can come before they end.
+   The `publish` job starts once both the tests and the approval have passed; a failed test skips it, however early the approval came.
+   It downloads the four gems, checks that each is there, and pushes them to RubyGems with trusted publishing: the platform gems first, the `ruby` gem last, so a supported platform never meets a version that has only the gem with no binary.
 5. The `release` job creates the tag on the released commit and a GitHub Release whose notes are the `CHANGELOG.md` section.
 
 The first version is the one `lib/scarp/version.rb` already holds, 0.1.0.
@@ -40,7 +42,7 @@ Do these in this order, before the first release.
 ### Make the repository public
 
 On GitHub Free, Pro, and Team plans, an environment's required reviewers work only in a public repository.
-The `release` environment needs them, so make the repository public first.
+The `release-approval` environment needs them, so make the repository public first.
 
 ### Actions
 
@@ -49,10 +51,11 @@ So the repository's Actions settings can allow only GitHub's actions and `ruby/s
 
 ### The GitHub environment
 
-1. In the repository's Settings, open Environments and create an environment named `release`.
-2. Under Required reviewers, add the owner.
-3. Under Deployment branches and tags, choose Selected branches and tags and add the branch `main`.
-   A push and a manual run both run the job from `main`, so a rule for `v*` tags alone blocks every release.
+1. In the repository's Settings, open Environments and create two environments, `release-approval` and `release`.
+2. Under Required reviewers of `release-approval`, add the owner.
+   `release` has no reviewers: its job holds the RubyGems token and starts only after the tests and the approval, so a second approval would only make the owner wait for the tests.
+3. Under Deployment branches and tags of each, choose Selected branches and tags and add the branch `main`.
+   A push and a manual run both run the jobs from `main`, so a rule for `v*` tags alone blocks every release.
 
 ### The trusted publisher on RubyGems
 
