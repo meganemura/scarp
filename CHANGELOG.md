@@ -5,6 +5,7 @@
 ### Changed
 
 - In `--results`, `untyped_branch` also holds for a hash literal whose element ends in an untyped branch, and for `@x ||= y` and `@x &&= y` where `y` is untyped.
+- In `--results`, `untyped_branch` also holds for a call with a block on such a literal, as `{ "a" => 1, "b" => x }.tap { }`, `each`, or `keep_if`, which give the literal back, for an array literal that holds one, and for a call passed one whose type holds the literal's type, as a method typed `[T] (T) -> T` gives it back.
 
 ## [0.3.2] - 2026-12-19
 

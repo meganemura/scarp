@@ -459,13 +459,30 @@ fn hash_parts(typing: &Typing, node: &Node) -> (bool, bool) {
 }
 
 /// Whether a value is read from a hash literal that left out an untyped
-/// element: the literal itself, or a call on such a value, as `h["b"]`.
+/// element: the literal itself, an array literal that holds one, or a
+/// call on such a value, as `h["b"]` or `h.tap { }`, with a block or
+/// without, since `tap`, `each`, and `keep_if` give their receiver back.
+/// A call that is passed such a value gives it back where the call's type
+/// holds the value's type, as a method typed `[T] (T) -> T` does.
 fn read_from_lossy_hash(typing: &Typing, node: &Node) -> bool {
     match node.ty {
         "hash" => lossy_hash(typing, node),
-        "send" | "csend" => node
+        "send" | "csend" => {
+            node.child_node(0)
+                .is_some_and(|r| read_from_lossy_hash(typing, r))
+                || passes_lossy_hash(typing, node)
+        }
+        "block" | "numblock" | "itblock" => node
             .child_node(0)
-            .is_some_and(|r| read_from_lossy_hash(typing, r)),
+            .is_some_and(|call| read_from_lossy_hash(typing, call)),
+        "array" => node.children.iter().filter_map(Value::node).any(|e| {
+            let e = if e.ty == "splat" {
+                e.child_node(0).unwrap_or(e)
+            } else {
+                e
+            };
+            read_from_lossy_hash(typing, e)
+        }),
         "begin" | "kwbegin" => node
             .children
             .last()
@@ -473,6 +490,32 @@ fn read_from_lossy_hash(typing: &Typing, node: &Node) -> bool {
             .is_some_and(|n| read_from_lossy_hash(typing, n)),
         _ => false,
     }
+}
+
+/// Whether a call is passed a value read from a lossy hash literal, as an
+/// argument or a keyword's value, and its type holds that value's type. A
+/// call or an argument with no type counts as giving the value back.
+fn passes_lossy_hash(typing: &Typing, node: &Node) -> bool {
+    let mut passed = Vec::new();
+    for argument in node.children.iter().skip(2).filter_map(Value::node) {
+        passed.push(argument);
+        if matches!(argument.ty, "hash" | "kwargs") {
+            for pair in argument.children.iter().filter_map(Value::node) {
+                if pair.ty == "pair"
+                    && let Some(value) = pair.child_node(1)
+                {
+                    passed.push(value);
+                }
+            }
+        }
+    }
+    passed.into_iter().any(|argument| {
+        read_from_lossy_hash(typing, argument)
+            && match (typing.type_of(node), typing.type_of(argument)) {
+                (Ok(call), Ok(given)) => call.to_string().contains(&given.to_string()),
+                _ => true,
+            }
+    })
 }
 
 fn record(c: &TypeConstruction, node: &Node, kind: Kind, ty: String, loose: Loose) {

@@ -38,6 +38,12 @@ Dir.mktmpdir do |dir|
         def symbols: (untyped) -> untyped
         def branched: (untyped) -> untyped
         def memoed: (untyped, bool) -> untyped
+        def tapped: (untyped) -> untyped
+        def passed: (untyped) -> untyped
+        def listed: (untyped) -> untyped
+        def counted: (untyped) -> untyped
+        def pass: [T] (T) -> T
+        def count: (untyped) -> Integer
       end
     RBS
     File.write("shop.rb", <<~RUBY)
@@ -112,6 +118,20 @@ Dir.mktmpdir do |dir|
         def branched(item)
           { "k" => 1, "v" => (item ? item : 2) }.fetch("v")
         end
+        def tapped(item)
+          @tapped = { "a" => 1, "b" => item }.tap { }
+        end
+        def passed(item)
+          pass({ "a" => 1, "b" => item })
+        end
+        def listed(item)
+          [{ "a" => 1, "b" => item }].first
+        end
+        def counted(item)
+          count({ "a" => 1, "b" => item })
+        end
+        def pass(h) = h
+        def count(h) = h.size
         def memoed(item, flag)
           if flag
             @memoed ||= item
@@ -227,7 +247,13 @@ Dir.mktmpdir do |dir|
     lossy_read = lambda do |node|
       case node.type
       when :hash then lossy.(node)
-      when :send, :csend then node.children[0].is_a?(Parser::AST::Node) && lossy_read.(node.children[0])
+      when :send, :csend
+        (node.children[0].is_a?(Parser::AST::Node) && lossy_read.(node.children[0])) ||
+          node.children.drop(2).grep(Parser::AST::Node).flat_map { |a| [a, *(%i[hash kwargs].include?(a.type) ? a.children.select { _1.type == :pair }.map { _1.children[1] } : [])] }.any? do |a|
+            lossy_read.(a) && ((typing.type_of(node: node).to_s.include?(typing.type_of(node: a).to_s)) rescue true)
+          end
+      when :block, :numblock, :itblock then lossy_read.(node.children[0])
+      when :array then node.children.any? { lossy_read.(_1.type == :splat ? _1.children[0] : _1) }
       when :begin, :kwbegin then lossy_read.(node.children.last)
       else false
       end
