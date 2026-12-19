@@ -470,11 +470,16 @@ fn read_from_lossy_hash(typing: &Typing, node: &Node) -> bool {
         "send" | "csend" => {
             node.child_node(0)
                 .is_some_and(|r| read_from_lossy_hash(typing, r))
-                || passes_lossy_hash(typing, node)
+                || passes_lossy_hash(typing, node, node)
         }
-        "block" | "numblock" | "itblock" => node
-            .child_node(0)
-            .is_some_and(|call| read_from_lossy_hash(typing, call)),
+        // The checker types the block node as the call's value, not its send.
+        "block" | "numblock" | "itblock" => node.child_node(0).is_some_and(|call| {
+            matches!(call.ty, "send" | "csend")
+                && (call
+                    .child_node(0)
+                    .is_some_and(|r| read_from_lossy_hash(typing, r))
+                    || passes_lossy_hash(typing, call, node))
+        }),
         "array" => node.children.iter().filter_map(Value::node).any(|e| {
             let e = if e.ty == "splat" {
                 e.child_node(0).unwrap_or(e)
@@ -494,8 +499,9 @@ fn read_from_lossy_hash(typing: &Typing, node: &Node) -> bool {
 
 /// Whether a call is passed a value read from a lossy hash literal, as an
 /// argument or a keyword's value, and its type holds that value's type. A
-/// call or an argument with no type counts as giving the value back.
-fn passes_lossy_hash(typing: &Typing, node: &Node) -> bool {
+/// call or an argument with no type counts as giving the value back. A
+/// call with a block has its value at the block node (`value`).
+fn passes_lossy_hash(typing: &Typing, node: &Node, value: &Node) -> bool {
     let mut passed = Vec::new();
     for argument in node.children.iter().skip(2).filter_map(Value::node) {
         passed.push(argument);
@@ -511,7 +517,7 @@ fn passes_lossy_hash(typing: &Typing, node: &Node) -> bool {
     }
     passed.into_iter().any(|argument| {
         read_from_lossy_hash(typing, argument)
-            && match (typing.type_of(node), typing.type_of(argument)) {
+            && match (typing.type_of(value), typing.type_of(argument)) {
                 (Ok(call), Ok(given)) => call.to_string().contains(&given.to_string()),
                 _ => true,
             }

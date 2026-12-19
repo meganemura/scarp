@@ -244,15 +244,19 @@ Dir.mktmpdir do |dir|
         end
       end
     end
+    lossy_read = nil
+    lossy_call = lambda do |call, value|
+      (call.children[0].is_a?(Parser::AST::Node) && lossy_read.(call.children[0])) ||
+        call.children.drop(2).grep(Parser::AST::Node).flat_map { |a| [a, *(%i[hash kwargs].include?(a.type) ? a.children.select { _1.type == :pair }.map { _1.children[1] } : [])] }.any? do |a|
+          lossy_read.(a) && ((typing.type_of(node: value).to_s.include?(typing.type_of(node: a).to_s)) rescue true)
+        end
+    end
     lossy_read = lambda do |node|
       case node.type
       when :hash then lossy.(node)
-      when :send, :csend
-        (node.children[0].is_a?(Parser::AST::Node) && lossy_read.(node.children[0])) ||
-          node.children.drop(2).grep(Parser::AST::Node).flat_map { |a| [a, *(%i[hash kwargs].include?(a.type) ? a.children.select { _1.type == :pair }.map { _1.children[1] } : [])] }.any? do |a|
-            lossy_read.(a) && ((typing.type_of(node: node).to_s.include?(typing.type_of(node: a).to_s)) rescue true)
-          end
-      when :block, :numblock, :itblock then lossy_read.(node.children[0])
+      when :send, :csend then lossy_call.(node, node)
+      # The block node holds the call's value.
+      when :block, :numblock, :itblock then %i[send csend].include?(node.children[0].type) && lossy_call.(node.children[0], node)
       when :array then node.children.any? { lossy_read.(_1.type == :splat ? _1.children[0] : _1) }
       when :begin, :kwbegin then lossy_read.(node.children.last)
       else false
