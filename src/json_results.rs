@@ -28,6 +28,9 @@ enum Kind {
     Return,
     Write(String),
     Local(String),
+    /// The value a block ends with, by the name of the call it is
+    /// given to.
+    Block(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -565,6 +568,31 @@ pub fn body(c: &TypeConstruction, node: &Node, body: Option<&Node>) {
     }
 }
 
+/// The value a block given to a call with no receiver ends with, as
+/// `let(:user) { create(:user) }`: sigfactory reads it where a library
+/// makes a method of such a block, and the method returns that value.
+pub fn block(c: &TypeConstruction, node: &Node, body: &Node, ty: &Ty) {
+    if !enabled() || node.ty != "block" {
+        return;
+    }
+    let Some(call) = node.child_node(0) else {
+        return;
+    };
+    if call.ty != "send" || !matches!(call.children.first(), Some(Value::Nil)) {
+        return;
+    }
+    let Some(name) = call.children.get(1).and_then(Value::sym) else {
+        return;
+    };
+    record(
+        c,
+        node,
+        Kind::Block(name.into()),
+        ty.to_string(),
+        Loose::of(c, Some(body)),
+    )
+}
+
 pub fn append(out: &mut String, items: &[Observation]) {
     if !enabled() {
         return;
@@ -591,7 +619,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
             _ => {}
         }
     }
-    for key in ["results", "assignments", "locals"] {
+    for key in ["results", "assignments", "locals", "blocks"] {
         out.push_str(&format!(",\"{key}\":["));
         let mut first = true;
         for o in &ordered {
@@ -600,6 +628,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
                 ("results", Kind::Body)
                     | ("assignments", Kind::Write(_))
                     | ("locals", Kind::Local(_))
+                    | ("blocks", Kind::Block(_))
             );
             if !listed {
                 continue;
@@ -618,7 +647,13 @@ pub fn append(out: &mut String, items: &[Observation]) {
             out.push_str(",\"method_name\":");
             optional(out, &o.method);
             out.push_str(&format!(",\"singleton\":{},", o.singleton));
-            if let Kind::Write(name) | Kind::Local(name) = &o.kind {
+            if let Kind::Block(name) = &o.kind {
+                out.push_str("\"call_name\":");
+                string(out, name);
+                out.push_str(",\"body_type\":");
+                string(out, &o.ty);
+                loose(out, o.loose);
+            } else if let Kind::Write(name) | Kind::Local(name) = &o.kind {
                 out.push_str("\"name\":");
                 string(out, name);
                 out.push_str(",\"type\":");

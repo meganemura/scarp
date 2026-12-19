@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `--results` lists `blocks`: for each block given to a call with no receiver, the call's name and the type of the value the block ends with, as Steep types it, at the place the call starts.
+
 ### Changed
 
 - In `--results`, `untyped_branch` also holds for a hash literal whose element ends in an untyped branch, and for `@x ||= y` and `@x &&= y` where `y` is untyped.

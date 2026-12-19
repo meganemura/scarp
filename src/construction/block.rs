@@ -537,6 +537,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .and_then(|b| b.body_type.clone());
         let pair = self.synthesize(block_body, annotated.as_ref().or(block_type_hint), false);
         let mut body_type = pair.ty();
+        crate::json_results::block(self, node, block_body, &body_type);
         if let Some(annotated_body_type) = annotated {
             if let Some(result) = self.no_subtyping(&body_type, &annotated_body_type) {
                 self.add_error(RubyDiagnostic::new(

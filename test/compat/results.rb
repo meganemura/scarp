@@ -17,6 +17,7 @@ Dir.mktmpdir do |dir|
     File.write("shop.rbs", <<~RBS)
       class Shop
         @count: Integer
+        def self.noted: (Symbol) { () -> untyped } -> void
         def total: (bool) -> untyped
         def empty: () -> untyped
         def self.name_of_shop: () -> untyped
@@ -43,6 +44,7 @@ Dir.mktmpdir do |dir|
     File.write("shop.rb", <<~RUBY)
       class Shop
         @open = true
+        noted(:open) { [@open, "shop"] }
         def total(flag)
           @count = 1
           -> { return 9 }
@@ -251,6 +253,7 @@ Dir.mktmpdir do |dir|
     results = []
     assignments = []
     locals = []
+    blocks = []
     visit = lambda do |node, method, parent|
       next unless node.is_a?(Parser::AST::Node)
       loc = node.loc.expression
@@ -259,6 +262,11 @@ Dir.mktmpdir do |dir|
       case node.type
       when :block
         next if node.children.first.type == :lambda
+        call, _, body = node.children
+        if call.type == :send && call.children[0].nil? && body
+          blocks << common.merge(method_name: method&.fetch(:method_name), singleton: method.nil? || method[:singleton],
+                                 call_name: call.children[1].to_s, body_type: typing.type_of(node: body).to_s).merge(loose.(body))
+        end
       when :def, :defs
         name, _, body = node.children.last(3)
         next if name == :missing
@@ -297,7 +305,7 @@ Dir.mktmpdir do |dir|
     json, status = Open3.capture2(binary, "check", "--format=json", "--results")
     abort "check failed" unless [0, 1].include?(status.exitstatus)
     actual = JSON.parse(json, symbolize_names: true).fetch(:files).find { _1[:path] == "shop.rb" }
-    {results: results, assignments: assignments, locals: locals}.each do |key, expected|
+    {results: results, assignments: assignments, locals: locals, blocks: blocks}.each do |key, expected|
       abort "#{key}: expected #{expected.inspect}, got #{actual[key].inspect}" unless actual.fetch(key) == expected
       puts "#{key}: #{expected.size} match"
     end
