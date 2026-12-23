@@ -1071,6 +1071,32 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         )
     }
 
+    /// The variables that a block's value gives an untyped part where the arguments, which are
+    /// solved first, gave none: `[1].inject(0) { x }` with an untyped `x` gives `x` back, and
+    /// hands it to the block. Each with what the value gives.
+    fn left_out(
+        &self,
+        declared: &Ty,
+        value: &Ty,
+        solved: &Substitution,
+        type_param_names: &[String],
+    ) -> Vec<(String, Ty)> {
+        let mut names = var_names(declared.free_variables());
+        names.retain(|v| type_param_names.contains(v));
+        let mut given = Constraints::new(&names);
+        self.check_relation(value, declared, &mut given);
+        names
+            .into_iter()
+            .filter_map(|var| {
+                let ty = given.lower_bound(&var, false);
+                let left = solved
+                    .get(&var)
+                    .is_some_and(|held| crate::exact_joins::leaves_out(held, &ty));
+                left.then_some((var, ty))
+            })
+            .collect()
+    }
+
     /// The part of `try_method_type` inside `push_variable_bounds`.
     #[allow(clippy::too_many_arguments)]
     fn try_method_type_body(
@@ -1111,63 +1137,59 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             let block_params_ = BlockParams::from_node(block_params, &block_annotations);
 
             if method_type.block.is_some() {
-                let fvs = var_names(method_type.ty.return_type.free_variables());
-                if let Some(hint) = hint
-                    && !fvs.is_empty()
-                    && hint
-                        .free_variables()
-                        .is_subset(&self.self_type().free_variables())
-                    && self
-                        .check_relation(&method_type.ty.return_type, hint, constraints)
-                        .success()
-                {
-                    let (mt, _, _) = Self::apply_solution(
-                        &mut errors,
-                        node,
-                        method_type.clone(),
-                        solve(constraints, &fvs),
+                // With `exact_joins::FLAG` the block is typed again where its value gives an
+                // untyped part to a variable that the arguments solved without one.
+                let (declared, held, reported) =
+                    (method_type.clone(), constraints.clone(), errors.len());
+                let mut opened: Vec<(String, Ty)> = Vec::new();
+                let mut passes = 0;
+                loop {
+                    method_type = declared.clone();
+                    *constraints = held.clone();
+                    errors.truncate(reported);
+                    for (var, ty) in &opened {
+                        constraints.add(var, Some(ty), None, false);
+                    }
+                    let mut hinted = Substitution::empty();
+                    let fvs = var_names(method_type.ty.return_type.free_variables());
+                    if let Some(hint) = hint
+                        && !fvs.is_empty()
+                        && hint
+                            .free_variables()
+                            .is_subset(&self.self_type().free_variables())
+                        && self
+                            .check_relation(&method_type.ty.return_type, hint, constraints)
+                            .success()
+                    {
+                        let (mt, _, s) = Self::apply_solution(
+                            &mut errors,
+                            node,
+                            method_type.clone(),
+                            solve(constraints, &fvs),
+                        );
+                        method_type = mt;
+                        hinted = s;
+                    }
+
+                    let block = method_type.block.clone().expect("block");
+                    let pairs = block_params_.zip(block.ty.params.as_ref(), None, self.factory());
+
+                    let block_constr = constr.for_block(
+                        block_body,
+                        &block_params_,
+                        block.ty.params.as_ref(),
+                        Some(block.ty.return_type.clone()),
+                        None,
+                        &block_annotations,
+                        Some(method_type.ty.return_type.clone()),
+                        block.self_type.clone(),
                     );
-                    method_type = mt;
-                }
+                    let mut block_constr = block_constr.with_child_typing();
+                    block_constr.set_cursor_body_context(node);
 
-                let block = method_type.block.clone().expect("block");
-                let pairs = block_params_.zip(block.ty.params.as_ref(), None, self.factory());
-
-                let block_constr = constr.for_block(
-                    block_body,
-                    &block_params_,
-                    block.ty.params.as_ref(),
-                    Some(block.ty.return_type.clone()),
-                    None,
-                    &block_annotations,
-                    Some(method_type.ty.return_type.clone()),
-                    block.self_type.clone(),
-                );
-                let mut block_constr = block_constr.with_child_typing();
-                block_constr.set_cursor_body_context(node);
-
-                for (param, ty) in &pairs {
-                    match param {
-                        AnyParam::Single(p) => {
-                            block_constr = block_constr
-                                .synthesize(p.node, Some(p.ty.as_ref().unwrap_or(ty)), false)
-                                .constr;
-                            if let Some(pt) = &p.ty {
-                                let result = self.check_relation(ty, pt, constraints);
-                                if result.failure() {
-                                    errors.push(RubyDiagnostic::new(
-                                        p.node,
-                                        Kind::IncompatibleAssignment {
-                                            lhs_type: pt.clone(),
-                                            rhs_type: ty.clone(),
-                                            result,
-                                        },
-                                    ));
-                                }
-                            }
-                        }
-                        AnyParam::Multiple(m) => {
-                            for p in m.each_param() {
+                    for (param, ty) in &pairs {
+                        match param {
+                            AnyParam::Single(p) => {
                                 block_constr = block_constr
                                     .synthesize(p.node, Some(p.ty.as_ref().unwrap_or(ty)), false)
                                     .constr;
@@ -1185,115 +1207,162 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                     }
                                 }
                             }
-                            block_constr = block_constr.add_typing(m.node, ty.clone()).constr;
+                            AnyParam::Multiple(m) => {
+                                for p in m.each_param() {
+                                    block_constr = block_constr
+                                        .synthesize(
+                                            p.node,
+                                            Some(p.ty.as_ref().unwrap_or(ty)),
+                                            false,
+                                        )
+                                        .constr;
+                                    if let Some(pt) = &p.ty {
+                                        let result = self.check_relation(ty, pt, constraints);
+                                        if result.failure() {
+                                            errors.push(RubyDiagnostic::new(
+                                                p.node,
+                                                Kind::IncompatibleAssignment {
+                                                    lhs_type: pt.clone(),
+                                                    rhs_type: ty.clone(),
+                                                    result,
+                                                },
+                                            ));
+                                        }
+                                    }
+                                }
+                                block_constr = block_constr.add_typing(m.node, ty.clone()).constr;
+                            }
                         }
                     }
-                }
 
-                let mut fvs_: Vec<String> = Vec::new();
-                if let Some(p) = &method_type.ty.params {
-                    fvs_.extend(var_names(p.free_variables()));
-                }
-                if let Some(p) = &block.ty.params {
-                    fvs_.extend(var_names(p.free_variables()));
-                }
-                let mut ret_fvs = method_type.ty.return_type.free_variables();
-                ret_fvs.extend(block.ty.return_type.free_variables());
-                for v in var_names(ret_fvs) {
-                    if constraints.unknown(&v) && !constraints.has_constraint(&v) {
-                        fvs_.retain(|x| *x != v);
+                    let mut fvs_: Vec<String> = Vec::new();
+                    if let Some(p) = &method_type.ty.params {
+                        fvs_.extend(var_names(p.free_variables()));
                     }
-                }
-                let mut seen = Vec::new();
-                fvs_.retain(|v| {
-                    if seen.contains(v) {
-                        false
-                    } else {
-                        seen.push(v.clone());
-                        true
+                    if let Some(p) = &block.ty.params {
+                        fvs_.extend(var_names(p.free_variables()));
                     }
-                });
-                let (mt, solved, s) = Self::apply_solution(
-                    &mut errors,
-                    node,
-                    method_type.clone(),
-                    solve(constraints, &fvs_),
-                );
-                method_type = mt;
-                let block = method_type.block.clone().expect("block");
-
-                if solved {
-                    let env = block_constr.type_env().subst(&s);
-                    block_constr = block_constr.update_type_env(env);
-                    let ctx = &block_constr.context;
-                    let new_context = crate::type_inference::context::Context {
-                        self_type: ctx.self_type.subst(&s),
-                        type_env: ctx.type_env.subst(&s),
-                        block_context: ctx.block_context.as_ref().map(|b| b.subst(&s)),
-                        break_context: ctx.break_context.as_ref().map(|b| b.subst(&s)),
-                        ..(**ctx).clone()
-                    };
-                    block_constr = block_constr.with_context(new_context);
-
-                    let mut block_body_type = block_constr.synthesize_block(
-                        node,
-                        Some(&block.ty.return_type),
-                        block_body,
-                    );
-
-                    if let Some(bst) = &block.self_type {
-                        let subst = Substitution::build(
-                            &[],
-                            Some(vec![]),
-                            Some(self.instance_type_of(bst).unwrap_or(Ty::Top)),
-                            Some(self.singleton_type(bst).unwrap_or(Ty::Top)),
-                            Some(bst.clone()),
-                        );
-                        block_body_type = block_body_type.subst(&subst);
+                    let mut ret_fvs = method_type.ty.return_type.free_variables();
+                    ret_fvs.extend(block.ty.return_type.free_variables());
+                    for v in var_names(ret_fvs) {
+                        if constraints.unknown(&v) && !constraints.has_constraint(&v) {
+                            fvs_.retain(|x| *x != v);
+                        }
                     }
-
-                    let result =
-                        self.check_relation(&block_body_type, &block.ty.return_type, constraints);
-                    if result.success() {
-                        let (mt, solved, _) = Self::apply_solution(
-                            &mut errors,
-                            node,
-                            method_type.clone(),
-                            solve(constraints, type_param_names),
-                        );
-                        method_type = if solved {
-                            mt
+                    let mut seen = Vec::new();
+                    fvs_.retain(|v| {
+                        if seen.contains(v) {
+                            false
                         } else {
-                            Self::eliminate_vars(mt, type_param_names)
-                        };
-                        let mut rt = method_type.ty.return_type.clone();
-                        if let Some(break_type) = block_annotations.break_type() {
-                            rt = Self::union_type(vec![break_type, rt]);
+                            seen.push(v.clone());
+                            true
                         }
-                        return_type = Some(rt);
-                    } else {
-                        errors.push(RubyDiagnostic::new(
+                    });
+                    let (mt, solved, s) = Self::apply_solution(
+                        &mut errors,
+                        node,
+                        method_type.clone(),
+                        solve(constraints, &fvs_),
+                    );
+                    method_type = mt;
+                    let block = method_type.block.clone().expect("block");
+
+                    if solved {
+                        let env = block_constr.type_env().subst(&s);
+                        block_constr = block_constr.update_type_env(env);
+                        let ctx = &block_constr.context;
+                        let new_context = crate::type_inference::context::Context {
+                            self_type: ctx.self_type.subst(&s),
+                            type_env: ctx.type_env.subst(&s),
+                            block_context: ctx.block_context.as_ref().map(|b| b.subst(&s)),
+                            break_context: ctx.break_context.as_ref().map(|b| b.subst(&s)),
+                            ..(**ctx).clone()
+                        };
+                        block_constr = block_constr.with_context(new_context);
+
+                        let mut block_body_type = block_constr.synthesize_block(
                             node,
-                            Kind::BlockBodyTypeMismatch {
-                                expected: block.ty.return_type.clone(),
-                                actual: block_body_type,
-                                result,
-                            },
-                        ));
+                            Some(&block.ty.return_type),
+                            block_body,
+                        );
+
+                        if let Some(bst) = &block.self_type {
+                            let subst = Substitution::build(
+                                &[],
+                                Some(vec![]),
+                                Some(self.instance_type_of(bst).unwrap_or(Ty::Top)),
+                                Some(self.singleton_type(bst).unwrap_or(Ty::Top)),
+                                Some(bst.clone()),
+                            );
+                            block_body_type = block_body_type.subst(&subst);
+                        }
+
+                        if crate::exact_joins::enabled() && passes < 2 {
+                            hinted.merge_in(&s, true);
+                            let left = self.left_out(
+                                &declared.block.as_ref().expect("block").ty.return_type,
+                                &block_body_type,
+                                &hinted,
+                                type_param_names,
+                            );
+                            if !left.is_empty() {
+                                opened = if passes == 0 {
+                                    left
+                                } else {
+                                    left.into_iter().map(|(var, _)| (var, Ty::Any)).collect()
+                                };
+                                passes += 1;
+                                continue;
+                            }
+                        }
+
+                        let result = self.check_relation(
+                            &block_body_type,
+                            &block.ty.return_type,
+                            constraints,
+                        );
+                        if result.success() {
+                            let (mt, solved, _) = Self::apply_solution(
+                                &mut errors,
+                                node,
+                                method_type.clone(),
+                                solve(constraints, type_param_names),
+                            );
+                            method_type = if solved {
+                                mt
+                            } else {
+                                Self::eliminate_vars(mt, type_param_names)
+                            };
+                            let mut rt = method_type.ty.return_type.clone();
+                            if let Some(break_type) = block_annotations.break_type() {
+                                rt = Self::union_type(vec![break_type, rt]);
+                            }
+                            return_type = Some(rt);
+                        } else {
+                            errors.push(RubyDiagnostic::new(
+                                node,
+                                Kind::BlockBodyTypeMismatch {
+                                    expected: block.ty.return_type.clone(),
+                                    actual: block_body_type,
+                                    result,
+                                },
+                            ));
+                            method_type = Self::eliminate_vars(method_type, type_param_names);
+                            return_type = Some(method_type.ty.return_type.clone());
+                        }
+                        block_constr.save();
+                    } else {
+                        constr.type_block_without_hint(
+                            node,
+                            &block_annotations,
+                            Some(&block_params_),
+                            block_body,
+                            Some(&mut errors),
+                        );
                         method_type = Self::eliminate_vars(method_type, type_param_names);
                         return_type = Some(method_type.ty.return_type.clone());
                     }
-                    block_constr.save();
-                } else {
-                    constr.type_block_without_hint(
-                        node,
-                        &block_annotations,
-                        Some(&block_params_),
-                        block_body,
-                        Some(&mut errors),
-                    );
-                    method_type = Self::eliminate_vars(method_type, type_param_names);
-                    return_type = Some(method_type.ty.return_type.clone());
+                    break;
                 }
             } else if args.is_some() {
                 constr.type_block_without_hint(

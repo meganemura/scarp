@@ -7,6 +7,11 @@
 //! `[1].map { c ? "s" : x }.first`. With `FLAG`, untyped joined with anything is untyped, and the
 //! checker itself carries it to wherever the value goes.
 //!
+//! A type variable that two places of a call solve is a join too. Steep adds no bound for untyped,
+//! so `[A] (A, A) -> A` gives an `Integer` for `both(1, x)`, and `[1].inject(0) { x }` an `Integer`.
+//! With `FLAG` untyped is a bound like any other. A variable of the receiver's class is not one the
+//! call solves: `Set.new([1]) | [x]` stays a `Set[Integer]`.
+//!
 //! The flag is not one of the fixes (`crate::fixes`): it changes what `scarp check` reports, so a
 //! tool asks for it only on a run whose types it reads.
 
@@ -33,6 +38,14 @@ fn open(ty: &Ty) -> bool {
     ty.to_string()
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| word == "untyped")
+}
+
+/// Whether a value of type `given` says more is untyped than `held` does.
+pub(crate) fn leaves_out(held: &Ty, given: &Ty) -> bool {
+    match given {
+        Ty::Any => !matches!(held, Ty::Any),
+        _ => open(given) && !open(held),
+    }
 }
 
 /// The join of the arms' types. `holds(a, b)` says that `b` holds `a`, as the checker's subtyping

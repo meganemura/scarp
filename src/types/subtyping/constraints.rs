@@ -266,7 +266,12 @@ impl Constraints {
             if !variables.contains(var) {
                 continue;
             }
-            if self.has_constraint(var) {
+            let subs = self.lower_bound_types(var).0;
+            if subs.iter().any(|t| matches!(t, Ty::Any)) {
+                // Only `exact_joins::FLAG` adds untyped as a bound (`Check::check_type0`).
+                vars.push(var.clone());
+                types.push(Ty::Any);
+            } else if self.has_constraint(var) {
                 let (lower_bound, upper_bound) =
                     (self.lower_bound(var, false), self.upper_bound(var, false));
                 let relation = Relation::new(lower_bound.clone(), upper_bound.clone());
@@ -281,7 +286,25 @@ impl Constraints {
                 if result.success() {
                     vars.push(var.clone());
                     let upper = self.upper_bound(var, true);
-                    let lower = self.lower_bound(var, true);
+                    let mut lower = self.lower_bound(var, true);
+                    if crate::exact_joins::enabled() && subs.len() > 1 {
+                        let checker = std::cell::RefCell::new(&mut *checker);
+                        let holds = |a: &Ty, b: &Ty| {
+                            checker
+                                .borrow_mut()
+                                .check(
+                                    Relation::new(a.clone(), b.clone()),
+                                    &mut Constraints::empty(),
+                                    self_type.clone(),
+                                    instance_type.clone(),
+                                    class_type.clone(),
+                                )
+                                .success()
+                        };
+                        if let Some(joined) = crate::exact_joins::join(&subs, holds) {
+                            lower = joined;
+                        }
+                    }
                     let join = |l: Vec<i64>| l.iter().map(|x| x.to_string()).collect::<String>();
                     let t = if variance.contravariant(var) {
                         upper

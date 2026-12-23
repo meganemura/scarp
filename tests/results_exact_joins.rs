@@ -2,7 +2,7 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 9] = [
+const CASES: [(&str, &str, &str, &str); 15] = [
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -57,7 +57,44 @@ const CASES: [(&str, &str, &str, &str); 9] = [
         "::Array[(::String | ::Symbol)]",
         "::Array[(::String | ::Symbol)]",
     ),
+    ("argued", "both(1, x)", "::Integer", "untyped"),
+    (
+        "merged",
+        "{ a: 1 }.merge({ b: 2 }, { c: x })",
+        "::Hash[::Symbol, ::Integer]",
+        "::Hash[::Symbol, untyped]",
+    ),
+    (
+        "folded",
+        "[1].inject(0) { |_, _| x }",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "handed",
+        "[1].inject([1]) { |all, _| all + [x] }",
+        "::Array[::Integer]",
+        "::Array[untyped]",
+    ),
+    (
+        "again",
+        "[1].inject(0) { |all, _| all.zero? ? x : all }",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "solved",
+        "[1].inject(0) { |all, i| all + i }",
+        "::Integer",
+        "::Integer",
+    ),
 ];
+
+/// What `argued` calls, whose one variable two arguments solve.
+const BOTH: (&str, &str) = (
+    "  def both(one, other) = one\n",
+    "  def both: [A] (A, A) -> A\n",
+);
 
 #[test]
 fn untyped_stays_in_a_join_with_the_flag() {
@@ -76,8 +113,8 @@ fn untyped_stays_in_a_join_with_the_flag() {
         .iter()
         .map(|(name, ..)| format!("  def {name}: (untyped, untyped) -> untyped\n"))
         .collect();
-    std::fs::write(dir.join("p.rb"), format!("class P\n{defs}end\n")).unwrap();
-    std::fs::write(dir.join("p.rbs"), format!("class P\n{sigs}end\n")).unwrap();
+    std::fs::write(dir.join("p.rb"), format!("class P\n{}{defs}end\n", BOTH.0)).unwrap();
+    std::fs::write(dir.join("p.rbs"), format!("class P\n{}{sigs}end\n", BOTH.1)).unwrap();
     for exact in [false, true] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_scarp"));
         cmd.args(["check", "--format=json", "--results"]);

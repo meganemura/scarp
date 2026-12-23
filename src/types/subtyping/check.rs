@@ -372,6 +372,14 @@ impl<'h> Check<'h> {
             return success(any_rel);
         }
         if matches!(sub, Ty::Any) || matches!(sup, Ty::Any) {
+            // Steep adds no bound for untyped, so `both: [A] (A, A) -> A` gives `both(1, x)` the
+            // type `Integer`. That is a join that leaves an untyped arm out.
+            if crate::exact_joins::enabled()
+                && let Ty::Var(name) = sup
+                && self.unknown(name)
+            {
+                self.constraints().add(name, Some(sub), None, false);
+            }
             return success(any_rel);
         }
         if matches!(sup, Ty::Void) || matches!(sup, Ty::Top) || matches!(sub, Ty::Bot) {
