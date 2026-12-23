@@ -1,0 +1,7 @@
+# A union of five classes with five overloads each has 3125 combinations of overloads, more
+# than are joined before the call is looked at. The names are short, because Steep's YAML
+# folds a long line and scarp's does not.
+target :app do
+  signature "sig"
+  check "lib"
+end

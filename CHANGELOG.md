@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A call on a union of many classes no longer joins the overloads of the method in every combination before it looks at the call. `where(id: 1)` on 16 classes with five overloads each took all memory; it now takes 0.1 s, with the answer Steep would give. A call that no combination takes still lists them all, as Steep does.
+
 ## [0.4.1] - 2026-12-23
 
 ### Added

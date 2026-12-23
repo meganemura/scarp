@@ -1,0 +1,89 @@
+class M1
+  def self.all: () -> R1
+end
+
+class R1
+  def where: () -> R1
+           | (?id: Integer, ?name1: String) -> R1
+           | ({ ?id: Integer, ?name1: String } conditions) -> R1
+           | (String sql, *untyped binds) -> R1
+           | (Hash[String, untyped] conditions) -> R1
+
+  def pick: [T] (T value) { (T) -> Integer } -> T
+          | (Integer, ?Integer) -> R1
+          | (Symbol) -> Symbol
+          | (String?, ?at: Integer) -> Integer
+          | (*Integer) -> Array[Integer]
+end
+
+class M2
+  def self.all: () -> R2
+end
+
+class R2
+  def where: () -> R2
+           | (?id: Integer, ?name2: String) -> R2
+           | ({ ?id: Integer, ?name2: String } conditions) -> R2
+           | (String sql, *untyped binds) -> R2
+           | (Hash[String, untyped] conditions) -> R2
+
+  def pick: [T] (T value) { (T) -> Integer } -> T
+          | (Integer, ?Integer) -> R2
+          | (Symbol) -> Symbol
+          | (String?, ?at: Integer) -> Integer
+          | (*Integer) -> Array[Integer]
+end
+
+class M3
+  def self.all: () -> R3
+end
+
+class R3
+  def where: () -> R3
+           | (?id: Integer, ?name3: String) -> R3
+           | ({ ?id: Integer, ?name3: String } conditions) -> R3
+           | (String sql, *untyped binds) -> R3
+           | (Hash[String, untyped] conditions) -> R3
+
+  def pick: [T] (T value) { (T) -> Integer } -> T
+          | (Integer, ?Integer) -> R3
+          | (Symbol) -> Symbol
+          | (String?, ?at: Integer) -> Integer
+          | (*Integer) -> Array[Integer]
+end
+
+class M4
+  def self.all: () -> R4
+end
+
+class R4
+  def where: () -> R4
+           | (?id: Integer, ?name4: String) -> R4
+           | ({ ?id: Integer, ?name4: String } conditions) -> R4
+           | (String sql, *untyped binds) -> R4
+           | (Hash[String, untyped] conditions) -> R4
+
+  def pick: [T] (T value) { (T) -> Integer } -> T
+          | (Integer, ?Integer) -> R4
+          | (Symbol) -> Symbol
+          | (String?, ?at: Integer) -> Integer
+          | (*Integer) -> Array[Integer]
+end
+
+class M5
+  def self.all: () -> R5
+end
+
+class R5
+  def where: () -> R5
+           | (?id: Integer, ?name5: String) -> R5
+           | ({ ?id: Integer, ?name5: String } conditions) -> R5
+           | (String sql, *untyped binds) -> R5
+           | (Hash[String, untyped] conditions) -> R5
+
+  def pick: [T] (T value) { (T) -> Integer } -> T
+          | (Integer, ?Integer) -> R5
+          | (Symbol) -> Symbol
+          | (String?, ?at: Integer) -> Integer
+          | (*Integer) -> Array[Integer]
+end

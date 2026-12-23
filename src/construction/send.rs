@@ -10,6 +10,7 @@
 
 use std::rc::Rc;
 
+use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
 use crate::method_name::MethodName;
@@ -30,6 +31,11 @@ use crate::types::{
 
 /// `KNOWN_PURE_METHODS`.
 const KNOWN_PURE_METHODS: [&str; 2] = ["::Array#[]", "::Hash#[]"];
+/// The most combinations of a union's overloads that are joined before the call is looked at,
+/// as Steep joins them. A join draws fresh type variables, whose numbers a diagnostic can
+/// print, so a union that Steep handles in a moment is joined as Steep joins it.
+const JOINED_AT_ONCE: usize = 1000;
+
 /// `KERNEL_BLOCK_GIVEN`.
 const KERNEL_BLOCK_GIVEN: &str = "::Kernel#block_given?";
 
@@ -401,7 +407,29 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         tapp: Option<(&'a TypeComment, &'a Node)>,
         hint: Option<&Ty>,
     ) -> Pair<'c, 'a> {
-        let Some(method) = interface.methods.get(method_name, self.hierarchy()) else {
+        let chosen = interface
+            .methods
+            .large_join(method_name, JOINED_AT_ONCE, self.hierarchy())
+            .and_then(|members| {
+                self.first_joined(
+                    node,
+                    method_name,
+                    receiver_type,
+                    members,
+                    arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                )
+            })
+            .map(|overload| Entry {
+                method_name: method_name.to_string(),
+                overloads: Some(Rc::new(vec![overload])),
+                private_method: false,
+            });
+        let Some(method) = chosen.or_else(|| interface.methods.get(method_name, self.hierarchy()))
+        else {
             let mut skips = vec![receiver];
             if node.ty == "block" {
                 skips.push(node.child_node(0));
@@ -719,30 +747,17 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
         for overload in method.overloads.iter().flat_map(|os| os.iter()) {
-            let constr = self.with_child_typing();
-            let (call, constr) = match constr.try_special_method(
+            let (call, constr) = self.try_overload(
                 node,
-                receiver_type,
                 method_name,
+                receiver_type,
                 overload,
                 arguments,
                 block_params,
                 block_body,
+                tapp,
                 hint,
-            ) {
-                Some(r) => r,
-                None => constr.try_method_type(
-                    node,
-                    receiver_type,
-                    method_name,
-                    overload,
-                    arguments,
-                    block_params,
-                    block_body,
-                    tapp,
-                    hint,
-                ),
-            };
+            );
             if call.is_typed() {
                 constr.save();
                 let env = constr.type_env().clone();
@@ -790,6 +805,195 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         } else {
             None
         }
+    }
+
+    /// One step of the loop in `type_method_call`: the call typed with one overload, in a
+    /// typing of its own that the caller saves or drops.
+    #[allow(clippy::too_many_arguments)]
+    fn try_overload(
+        &self,
+        node: &'a Node,
+        method_name: &str,
+        receiver_type: &Ty,
+        overload: &MethodOverload,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> (MethodCall<'a>, TypeConstruction<'c, 'a>) {
+        let constr = self.with_child_typing();
+        constr
+            .try_special_method(
+                node,
+                receiver_type,
+                method_name,
+                overload,
+                arguments,
+                block_params,
+                block_body,
+                hint,
+            )
+            .unwrap_or_else(|| {
+                constr.try_method_type(
+                    node,
+                    receiver_type,
+                    method_name,
+                    overload,
+                    arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                )
+            })
+    }
+
+    /// Whether neither this method type nor any combination with it can take the arguments, by
+    /// their number, their keywords, or the type of one that is the same whatever parameter it
+    /// meets. A combination takes only what each of its members takes, so an argument that one
+    /// member refuses is refused by all of them.
+    ///
+    /// A splat, a block pass, and a forwarded argument need the whole call to tell. Where a
+    /// method has positional and keyword parameters, a combination may keep the positional ones
+    /// alone, and `f(k: 1)` then passes a hash, so its keywords say nothing.
+    fn refuses(&self, node: &'a Node, arguments: &[&'a Node], method_type: &MethodType) -> bool {
+        let plain = arguments.iter().all(|a| {
+            !matches!(
+                a.ty,
+                "splat"
+                    | "block_pass"
+                    | "forwarded_args"
+                    | "forwarded_restarg"
+                    | "forwarded_kwrestarg"
+            ) && (a.ty != "kwargs"
+                || a.children
+                    .iter()
+                    .filter_map(Value::node)
+                    .all(|p| p.ty == "pair"))
+        });
+        let Some(params) = &method_type.ty.params else {
+            return false;
+        };
+        let keywords = arguments.iter().any(|a| a.ty == "kwargs");
+        if !plain || (keywords && params.has_positional() && params.has_keywords()) {
+            return false;
+        }
+        let Some(args) = SendArgs::of_method(node, arguments.to_vec(), method_type) else {
+            return false;
+        };
+        let mut refused = false;
+        let mut settled = true;
+        let (_, errors) = args.each(|item| {
+            let ArgItem::NodeParamPair { node, param } = item else {
+                return;
+            };
+            let ty = self.type_without_hint(node, settled);
+            settled &= ty.is_some();
+            let param = param.ty();
+            let free = param.free_variables();
+            if let Some(ty) = ty
+                && !method_type
+                    .type_params
+                    .iter()
+                    .any(|p| free.contains(&FreeVar::Var(p.name.clone())))
+            {
+                refused |= !self.check_relation0(&ty, param).success();
+            }
+        });
+        refused || !errors.is_empty()
+    }
+
+    /// The narrowest type that an argument can get from any parameter: a literal, and a local
+    /// where nothing before it in the call could have written it (`settled`).
+    fn type_without_hint(&self, node: &Node, settled: bool) -> Option<Ty> {
+        match node.ty {
+            "int" | "sym" | "str" => node.children.first().and_then(literal_of).map(Ty::Literal),
+            "nil" => Some(Ty::Nil),
+            "lvar" if settled => match &node.children.first()? {
+                Value::Sym(name) => self.type_env().var(name),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The overload that `type_method_call` would take from the joined overloads of a union
+    /// with many members, found without joining all of them.
+    ///
+    /// Steep joins the overloads of the members in every combination before it looks at the
+    /// call, `k^n` of them for `n` members with `k` overloads, and takes the first that types.
+    /// This walks the combinations in the same order and joins each when it is its turn. An
+    /// overload whose parameters cannot take the arguments, by their number and their
+    /// keywords, is left out first, since no combination with it can take them either.
+    ///
+    /// `None` where no combination types within `JOINED_AT_ONCE` tries: the diagnostic of
+    /// a refused call lists every combination, so the caller joins them all, as Steep does.
+    #[allow(clippy::too_many_arguments)]
+    fn first_joined(
+        &self,
+        node: &'a Node,
+        method_name: &str,
+        receiver_type: &Ty,
+        members: Vec<Vec<MethodOverload>>,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> Option<MethodOverload> {
+        let members: Vec<Vec<MethodOverload>> = members
+            .into_iter()
+            .map(|overloads| {
+                overloads
+                    .into_iter()
+                    .filter(|o| !self.refuses(node, arguments, &o.method_type))
+                    .collect()
+            })
+            .collect();
+        let mut tries = 0;
+        // Each entry is a joined prefix and the number of members it joins. The next
+        // combination in Steep's order is on top.
+        let mut stack: Vec<(MethodOverload, usize)> = members
+            .first()?
+            .iter()
+            .rev()
+            .map(|o| (o.clone(), 1))
+            .collect();
+        while let Some((joined, depth)) = stack.pop() {
+            tries += 1;
+            if tries > JOINED_AT_ONCE {
+                return None;
+            }
+            let Some(next) = members.get(depth) else {
+                let (call, _) = self.try_overload(
+                    node,
+                    method_name,
+                    receiver_type,
+                    &joined,
+                    arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                );
+                if call.is_typed() {
+                    return Some(joined);
+                }
+                continue;
+            };
+            for o in next.iter().rev() {
+                let pair = vec![vec![joined.clone()], vec![o.clone()]];
+                if let Some(mut one) = self
+                    .hierarchy()
+                    .builder()
+                    .join_lazily(self.hierarchy(), pair)
+                {
+                    stack.push((one.pop().expect("one combination"), depth + 1));
+                }
+            }
+        }
+        None
     }
 
     /// `type_check_untyped_args(arguments)`.
