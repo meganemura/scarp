@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.3] - 2026-12-23
+
+### Fixed
+
+- `--results` with `--with-fixes` marks a value with `chosen_by_untyped` where a `**options` of the call may fill a type parameter that the result is made of. `first(1, **options)` on `[T] (T, ?or: T) -> T` is solved from the `1` alone, and `options` may hold a String. `Box.new(1, **options)` on a generic class is marked in the same way.
+- It also weighs a call that passes a block, as in `load(x) { 1 }`. Such a call was never marked, whatever its untyped argument chose.
+
 ## [0.4.2] - 2026-12-23
 
 ### Fixed

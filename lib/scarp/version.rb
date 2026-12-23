@@ -3,5 +3,5 @@
 # The gem's version. A commit that changes it and lands on main starts the release
 # (docs/releasing.md).
 module Scarp
-  VERSION = "0.4.2"
+  VERSION = "0.4.3"
 end
