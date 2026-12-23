@@ -337,11 +337,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
                 _ => constr.synthesize_children(node, &[receiver]),
             };
-            let pair = constr.add_call(
-                MethodCall::untyped(node, self.context.call_context.clone(), &method_name),
-                None,
-            );
-            return match crate::untyped_answers::of(&method_name, node) {
+            let answer = crate::untyped_answers::of(&method_name, node);
+            let mut call =
+                MethodCall::untyped(node, self.context.call_context.clone(), &method_name);
+            if let Some(ty) = &answer {
+                call.return_type = ty.clone();
+            }
+            let pair = constr.add_call(call, None);
+            return match answer {
                 Some(ty) => pair.constr.add_typing(node, ty),
                 None => pair,
             };

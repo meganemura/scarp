@@ -4,8 +4,8 @@
 //! Steep types a call on untyped as untyped, and Scarp follows it. A tool that has read each body of
 //! `present?` that a program holds knows more: whichever of them answers `x.present?`, the value is
 //! true or false. With `FLAG` it hands the names over, each with a type, and a call by such a name on
-//! an untyped receiver has that type. The call stays an untyped one in the document: which body
-//! answers it is still not known.
+//! an untyped receiver has that type. The document keeps the call among the untyped ones, since
+//! which body answers it is still not known, and gives the type as its return type.
 //!
 //! A block with a `break` ends the call with a value that no body of the name gives, so such a call
 //! stays untyped.
