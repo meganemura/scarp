@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp check --any-answers=nil?:0:nil,is_a?:1:class,==:1:bool?` says what the named methods give on an untyped value. Steep, and Scarp without the flag, type `x.nil?` with an untyped `x` as `untyped`, though every value answers it with a bool. Whether a method gives the same class for each value is a fact about the program that runs, so the caller names each method, the number of its arguments, and what it gives: `not`, `nil`, and `class` are the bools that narrow as those of `!`, `nil?`, and `is_a?` do, `bool`, `bool?` (a bool or nil), and `string` are the rest. A call with a block, `&.`, or a splat stays untyped. Like `--exact-joins`, it is for a tool that writes types from `--results` and `--calls`.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

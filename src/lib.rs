@@ -1,6 +1,7 @@
 //! scarp: a Ruby type checker that gives the same diagnostics as Steep.
 
 pub mod annotation;
+pub mod any_answers;
 pub mod check;
 pub mod construction;
 pub mod diagnostic;
