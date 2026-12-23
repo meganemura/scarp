@@ -229,6 +229,23 @@ impl MethodSource for MergedSource {
     }
 }
 
+/// The overloads each member of a union has for the method, none where it has no such method.
+fn members_overloads(
+    name: &str,
+    members: &[Methods],
+    h: &dyn Hierarchy,
+) -> Vec<Vec<MethodOverload>> {
+    members
+        .iter()
+        .map(|m| {
+            m.get(name, h)
+                .and_then(|e| e.overloads)
+                .map(|o| o.to_vec())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 impl LazyOverloads {
     fn new(pending: Pending) -> LazyOverloads {
         LazyOverloads {
@@ -240,6 +257,18 @@ impl LazyOverloads {
     /// Whether this is a class's entry still to be converted.
     fn converts(&self) -> bool {
         matches!(*self.pending.borrow(), Some(Pending::Convert(..)))
+    }
+
+    /// The overloads of each member, for a union's entry that nothing has joined yet.
+    fn unjoined(&self, h: &dyn Hierarchy) -> Option<Vec<Vec<MethodOverload>>> {
+        if self.value.get().is_some() {
+            return None;
+        }
+        let (name, members) = match &*self.pending.borrow() {
+            Some(Pending::Join(name, members)) => (name.clone(), members.clone()),
+            _ => return None,
+        };
+        Some(members_overloads(&name, &members, h))
     }
 
     /// `Entry#force`.
@@ -259,15 +288,7 @@ impl LazyOverloads {
             // instead answers the same, since a member's joined entries were forced when the
             // union listed its methods, and converting a class's entry or applying a
             // substitution draws no fresh variable.
-            let overloadss: Vec<Vec<MethodOverload>> = members
-                .iter()
-                .map(|m| {
-                    m.get(&name, h)
-                        .and_then(|e| e.overloads)
-                        .map(|o| o.to_vec())
-                        .unwrap_or_default()
-                })
-                .collect();
+            let overloadss = members_overloads(&name, &members, h);
             let joined = h.join_overloads(overloadss);
             // A join that reads this entry again has set it already; the first value stays,
             // as Steep's `@overloads` does once set.
@@ -608,6 +629,30 @@ impl Methods {
     /// `[]=`.
     pub fn insert(&mut self, name: &str, entry: Entry) {
         self.insert_slot(name, Slot { entry, lazy: None });
+    }
+
+    /// The overloads of each member of a union for `name`, with the substitutions applied,
+    /// where joining them takes more than `limit` combinations and nothing has joined them yet.
+    pub fn large_join(
+        &self,
+        name: &str,
+        limit: usize,
+        h: &dyn Hierarchy,
+    ) -> Option<Vec<Vec<MethodOverload>>> {
+        let members = self.slot(name)?.lazy.as_ref()?.unjoined(h)?;
+        let combinations = members
+            .iter()
+            .fold(1usize, |n, os| n.saturating_mul(os.len()));
+        if combinations <= limit {
+            return None;
+        }
+        let s = self.subst();
+        Some(
+            members
+                .into_iter()
+                .map(|os| os.iter().map(|o| o.subst(s)).collect())
+                .collect(),
+        )
     }
 
     /// `[]`: the entry with the substitutions applied.
