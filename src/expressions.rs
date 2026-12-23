@@ -22,6 +22,7 @@ pub fn run(project: &Steepfile, options: &Options) -> Result<i32, String> {
     target.groups.clear();
     crate::fixes::enable(options.fixes);
     crate::exact_joins::enable(options.exact_joins);
+    crate::untyped_answers::enable(&options.untyped_answers);
     let TargetLoad::Loaded(env) = load_target(&project, 0, &crate::check::library_sources()?)?
     else {
         return Err("Failed to build subtyping".to_string());
