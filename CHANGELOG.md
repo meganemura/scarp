@@ -5,6 +5,7 @@
 ### Fixed
 
 - A call on a union of many classes no longer joins the overloads of the method in every combination before it looks at the call. `where(id: 1)` on 16 classes with five overloads each took all memory; it now takes 0.1 s, with the answer Steep would give. A call that no combination takes still lists them all, as Steep does.
+- `--results` marks the value of `super(x)` with `chosen_by_untyped` where an untyped `x` decides which overload of the method above it takes, as it marks any other call. Without the mark, a reader of the document took the first overload's type for the only one.
 
 ## [0.4.1] - 2026-12-23
 

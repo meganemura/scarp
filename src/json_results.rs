@@ -120,11 +120,11 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
             || children().skip(1).any(|n| chosen_by_untyped(c, n, false));
     }
     let typing = &c.typing;
-    if matches!(node.ty, "send" | "csend")
+    if matches!(node.ty, "send" | "csend" | "super")
         && node
             .children
             .iter()
-            .skip(2)
+            .skip(arguments_from(node))
             .filter_map(Value::node)
             .any(|a| untyped_argument(typing, a))
         && let Ok(call) = typing.call_of(node)
@@ -172,6 +172,13 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
     children().any(|n| chosen_by_untyped(c, n, false))
 }
 
+/// Where a call's arguments start: a `super` has no receiver and no name in
+/// front of them. A bare `super` needs no weighing, since its type is the
+/// union of what every overload returns.
+fn arguments_from(node: &Node) -> usize {
+    if node.ty == "super" { 0 } else { 2 }
+}
+
 /// What a call passes: positional arguments, with whether one is a splat
 /// (so the count is only a floor), the keywords it names, whether it
 /// splats a hash into keywords, and whether it passes a block.
@@ -188,7 +195,7 @@ impl Shape {
         let arguments: Vec<&Node> = node
             .children
             .iter()
-            .skip(2)
+            .skip(arguments_from(node))
             .filter_map(Value::node)
             .collect();
         let pairs: Vec<&Node> = arguments
