@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp check --untyped-answers=NAME:TYPE,...` gives a call by a listed name on an untyped receiver the type that the caller names: `bool`, `bool?`, `String`, or `Integer`. It is for a tool that has read every body that may answer the name, as sigfactory does. Without the flag nothing changes.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

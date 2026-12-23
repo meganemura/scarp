@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results]] [--with-fixes] [--exact-joins] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results]] [--with-fixes] [--exact-joins] [--untyped-answers=NAME:TYPE,...] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -39,6 +39,7 @@ fn main() -> ExitCode {
                 results: false,
                 fixes: false,
                 exact_joins: false,
+                untyped_answers: Default::default(),
                 selection: scarp::check::FileSelection::default(),
             };
             let mut rest = args[1..].iter();
@@ -124,6 +125,14 @@ fn main() -> ExitCode {
                     options.fixes = true;
                 } else if arg == scarp::exact_joins::FLAG {
                     options.exact_joins = true;
+                } else if let Some(v) = arg.strip_prefix(scarp::untyped_answers::FLAG) {
+                    match scarp::untyped_answers::parse(v) {
+                        Some(answers) => options.untyped_answers = answers,
+                        None => {
+                            eprintln!("{USAGE}");
+                            return ExitCode::from(2);
+                        }
+                    }
                 } else if let Some(v) = arg.strip_prefix("--output=") {
                     options.output = Some(PathBuf::from(v));
                 } else if arg == "--output" {

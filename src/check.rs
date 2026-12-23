@@ -44,6 +44,8 @@ pub struct Options {
     pub fixes: bool,
     /// `exact_joins::FLAG`: joins that keep untyped. Off by default.
     pub exact_joins: bool,
+    /// `untyped_answers::FLAG`: what a call by a name on an untyped value gives. None by default.
+    pub untyped_answers: crate::untyped_answers::Answers,
     pub selection: FileSelection,
 }
 
@@ -699,6 +701,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_results::enable(options.json && options.results);
     crate::fixes::enable(options.fixes);
     crate::exact_joins::enable(options.exact_joins);
+    crate::untyped_answers::enable(&options.untyped_answers);
     let mut checked = check_paths(
         &project,
         &sources,
