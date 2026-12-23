@@ -37,6 +37,8 @@ pub struct Options {
     pub results: bool,
     /// `fixes::FLAG`: Scarp's own fixes of Steep (`fixes`). Off by default.
     pub fixes: bool,
+    /// `exact_joins::FLAG`: joins that keep untyped. Off by default.
+    pub exact_joins: bool,
     pub selection: FileSelection,
 }
 
@@ -669,6 +671,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_facts::set_call_sites(options.json && options.calls);
     crate::json_results::enable(options.json && options.results);
     crate::fixes::enable(options.fixes);
+    crate::exact_joins::enable(options.exact_joins);
     let mut checked = check_paths(
         &project,
         &sources,

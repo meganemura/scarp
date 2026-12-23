@@ -247,6 +247,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .into_iter()
             .filter(|t| !matches!(t, Ty::Bot))
             .collect();
+        if crate::exact_joins::enabled()
+            && let Some(joined) =
+                crate::exact_joins::join(&types, |a, b| self.no_subtyping(a, b).is_none())
+        {
+            return joined;
+        }
         let mut it = types.into_iter();
         let Some(mut acc) = it.next() else {
             return Ty::Bot;

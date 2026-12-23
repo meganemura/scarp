@@ -4,6 +4,7 @@ pub mod annotation;
 pub mod check;
 pub mod construction;
 pub mod diagnostic;
+pub mod exact_joins;
 pub mod expectations;
 pub mod fixes;
 pub mod interface;

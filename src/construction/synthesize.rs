@@ -1696,7 +1696,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             };
             resbody_pairs.push(pair);
         }
-        resbody_pairs.retain(|p| self.no_subtyping(&p.ty(), &Ty::Bot).is_some());
+        // Steep means the arms that raise, and takes untyped for one of them.
+        resbody_pairs.retain(|p| {
+            crate::exact_joins::enabled() && matches!(p.ty(), Ty::Any)
+                || self.no_subtyping(&p.ty(), &Ty::Bot).is_some()
+        });
         let resbody_types: Vec<Ty> = resbody_pairs.iter().map(|p| p.ty()).collect();
         let resbody_envs: Vec<TypeEnv<'a>> = resbody_pairs
             .iter()

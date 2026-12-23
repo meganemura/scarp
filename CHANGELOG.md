@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp check --exact-joins` keeps untyped where Steep leaves it out of a join: in an arm of an `if`, a `case`, or a `rescue`, and in a key or a value of a hash literal. Steep, and Scarp without the flag, type `c ? "s" : x` with an untyped `x` as `String`, and `[1].map { c ? "s" : x }` as `Array[String]`. With the flag they are `untyped` and `Array[untyped]`. It is for a tool that writes types from `--results` and `--calls`. A check that reports to a reader leaves it off, since it changes what Steep reports.
+
 ## [0.3.3] - 2026-12-19
 
 ### Added

@@ -296,6 +296,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                             if let Some(Ty::Name { args, .. }) = HASH.instance_type_of(&pair.ty()) {
                                 key_types.push(args[0].clone());
                                 value_types.push(args[1].clone());
+                            } else if crate::exact_joins::enabled() {
+                                key_types.push(Ty::Any);
+                                value_types.push(Ty::Any);
                             }
                             pair
                         });
@@ -307,8 +310,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
         }
 
-        key_types.retain(|t| !matches!(t, Ty::Any));
-        value_types.retain(|t| !matches!(t, Ty::Any));
+        // `Ty::union` below gives untyped where one of them is.
+        if !crate::exact_joins::enabled() {
+            key_types.retain(|t| !matches!(t, Ty::Any));
+            value_types.retain(|t| !matches!(t, Ty::Any));
+        }
         if key_types.is_empty() {
             key_types.push(Ty::Any);
         }
