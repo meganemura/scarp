@@ -29,6 +29,7 @@ The layers under the checker are held to the reference on their own:
 | Steep's types and shapes | Steep's `Factory` and `Interface::Builder` | 12431 of 12431 types, 1584 of 1584 shapes |
 
 Known gaps: RBS inline declarations in Ruby files, and Ruby source with non-ASCII text in a multibyte encoding other than UTF-8 and the Japanese ones (Shift_JIS, Windows-31J, EUC-JP, eucJP-ms, CP51932).
+Where Steep fails on valid code and reports `Ruby::UnexpectedError` at the hint level, as on `tag.li(class: "a", **)` with an untyped `tag`, Scarp reports nothing.
 
 ## Install
 
@@ -53,6 +54,9 @@ scarp check --group=app.tests     # check the tests group of the app target
 scarp check --no-type-check       # validate only the project signatures
 scarp check --validate=skip       # check Ruby without validating the signatures
 scarp check --save-expectations   # like `steep check --save-expectations`
+scarp check --with-expectations   # like `steep check --with-expectations`
+scarp check --format=github       # each diagnostic as a GitHub Actions annotation
+scarp check -e '1.foo'            # check an expression against the libraries of the first target
 scarp check --jobs=2              # number fresh type variables as 2 workers would
 scarp check --format=json         # the diagnostics, with the call each sits on, as JSON
 scarp check --format=json --calls # and every call of every Ruby file with its types
@@ -63,6 +67,7 @@ Use `--group=app` for files owned directly by the target or `'--group=app.*'` to
 Repeat `--group` to select multiple groups.
 As in Steep, explicit file paths take precedence over `--group`, `--no-type-check`, and `--validate`.
 Without explicit paths, `--save-expectations` clears entries for files in the target patterns that these filters skip.
+With them, it clears the entry of each signature file you do not name, as Steep does.
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
 

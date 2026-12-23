@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check` takes the options of `steep check` it did not know: `--with-expectations`, `--format=github`, `--format=code`, and `-e` (`--expression`). `--daemon` and `--no-daemon` are read and change nothing.
+
+### Fixed
+
+- A public method of `A & B` is found where `B` has a private method of the same name, as every module has `select`, `open`, and `format` of Kernel. Scarp said that the type does not have the method.
+- `--save-expectations` with explicit paths clears the entries of the signature files that are not named, as Steep does.
+
 ### Changed
 
 - Scarp reports what Steep 2.2.0 reports, where it followed Steep 2.1.0. There is no mode for 2.1. The changes a project notices are those of Steep 2.2:

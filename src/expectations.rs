@@ -108,7 +108,7 @@ pub fn merge(existing: &str, checked: &[(String, Vec<Diagnostic>)]) -> Result<St
 
 /// `Expectations.load`: the entries of an expectations file, each diagnostic as
 /// `Expectations::Diagnostic.from_hash` reads it (no severity is an error).
-fn read(text: &str) -> Result<Vec<(String, Vec<Diagnostic>)>, String> {
+pub fn read(text: &str) -> Result<Vec<(String, Vec<Diagnostic>)>, String> {
     let yaml = crate::yaml::parse(text).map_err(|e| e.to_string())?;
     let Yaml::Seq(entries) = yaml else {
         return Err("an expectations file is a sequence of files".to_string());
@@ -154,6 +154,42 @@ fn read(text: &str) -> Result<Vec<(String, Vec<Diagnostic>)>, String> {
         }
     }
     Ok(out)
+}
+
+/// How a diagnostic stands against the expectations of its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Expected,
+    Missing,
+    Unexpected,
+}
+
+/// `TestResult#each_diagnostics`: the diagnostics of either list, once each, in sort order.
+pub fn compare(expected: &[Diagnostic], actual: &[Diagnostic]) -> Vec<(Standing, Diagnostic)> {
+    // An expectation has no `facts`, which only the JSON document reads.
+    let plain = |ds: &[Diagnostic]| -> Vec<Diagnostic> {
+        ds.iter()
+            .map(|d| Diagnostic {
+                facts: None,
+                ..d.clone()
+            })
+            .collect()
+    };
+    let (expected, actual) = (plain(expected), plain(actual));
+    let mut all = expected.clone();
+    all.extend(actual.iter().cloned());
+    sort(&mut all);
+    all.dedup();
+    all.into_iter()
+        .map(|d| {
+            let standing = match (expected.contains(&d), actual.contains(&d)) {
+                (true, true) => Standing::Expected,
+                (true, false) => Standing::Missing,
+                _ => Standing::Unexpected,
+            };
+            (standing, d)
+        })
+        .collect()
 }
 
 /// `Pathname#<=>`: the paths' bytes compared with `/` below every other byte.

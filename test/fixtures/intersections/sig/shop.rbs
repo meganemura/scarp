@@ -1,0 +1,23 @@
+class Relation
+  def select: (Symbol name) -> Relation
+  def open: () -> Integer
+  def count: () -> Integer
+
+  private
+
+  def format: () -> Integer
+end
+
+module Listing
+  def page: (Integer) -> self
+end
+
+module Counting
+  def count: () -> String
+end
+
+class Shelf
+  def class_first: () -> (Relation & Listing)
+  def module_first: () -> (Listing & Relation)
+  def three: () -> (Relation & Listing & Counting)
+end

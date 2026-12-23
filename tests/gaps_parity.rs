@@ -578,3 +578,123 @@ fn validate_library_parity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A public method of one member of an intersection stays over a private one of another.
+#[test]
+fn intersections() {
+    if let Some(n) = compat("intersections") {
+        assert!(n >= 12, "Steep reports {n} diagnostics");
+    }
+}
+
+/// `-e`, `--format=github`, and `--with-expectations` print what Steep prints, and
+/// `--save-expectations` with explicit paths clears the entries Steep clears.
+#[test]
+fn console_options() {
+    if !steep_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("scarp-console-options-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    copy_dir(&root.join("test/fixtures/save_expectations"), &dir);
+    let steep = ["bundle", "exec", "steep"];
+    let scarp = [env!("CARGO_BIN_EXE_scarp")];
+    let seed = dir.join("seed.yml");
+    save(&steep, &dir, &seed, &["-j1", "--severity-level=hint"]);
+    std::fs::write(dir.join("lib/fixed.rb"), "1 + 1\n").unwrap();
+    std::fs::write(dir.join("lib/changed.rb"), "\"a\".bar\n:c.baz\n").unwrap();
+
+    // Steep's heading and progress dots, and the emoji it draws at random, are left out.
+    let run = |command: &[&str], args: &[&str]| {
+        let output = Command::new(command[0])
+            .args(&command[1..])
+            .args(["check", "-j1"])
+            .args(args)
+            .current_dir(&dir)
+            .env("BUNDLE_GEMFILE", root.join("Gemfile"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut body = text.as_str();
+        if body.starts_with("# Type checking") {
+            body = body.split_once("\n\n").unwrap().1;
+        }
+        if let Some((dots, rest)) = body.split_once("\n\n")
+            && !dots.is_empty()
+            && dots.chars().all(|c| c == '.' || c == 'F')
+        {
+            body = rest;
+        }
+        let body = match body.split_once("No type error detected.") {
+            Some((before, _)) => format!("{before}No type error detected.\n"),
+            None => body.to_string(),
+        };
+        (output.status.code(), body)
+    };
+    for (args, status, shown) in [
+        (&["-e", "1.foo"][..], 1, "(expression):1:2"),
+        (&["--expression=1"][..], 0, "No type error"),
+        // The project's own signatures are not read.
+        (&["-e", "Desk.new"][..], 1, "UnknownConstant"),
+        (
+            &["-e", "1+", "-e", "2.x"][..],
+            1,
+            "Syntax error in (expression:0)",
+        ),
+        (
+            &["-e", "[].y", "--severity-level=hint", "--format=github"][..],
+            1,
+            "::warning file=(expression)",
+        ),
+        // An ignore comment is not read in an expression.
+        (&["-e", "1.x # steep:ignore"][..], 1, "NoMethod"),
+        (&["-e", "1", "lib/a.rb"][..], 1, ""),
+        (
+            &["--format=github", "lib/changed.rb"][..],
+            1,
+            "::error file",
+        ),
+        (&["--with-expectations=seed.yml"][..], 1, "unexpected"),
+        (
+            &["--with-expectations=seed.yml", "--severity-level=hint"][..],
+            1,
+            "- lib/fixed.rb",
+        ),
+        (
+            &[
+                "--with-expectations=seed.yml",
+                "--severity-level=hint",
+                "lib/a.rb",
+                "sig/desk.rbs",
+            ][..],
+            0,
+            "Expectations satisfied:",
+        ),
+        (
+            &["--with-expectations=seed.yml", "lib/changed.rb"][..],
+            1,
+            "- sig/desk.rbs",
+        ),
+    ] {
+        let expected = run(&steep, args);
+        assert_eq!(expected.0, Some(status), "{args:?}: {}", expected.1);
+        assert!(expected.1.contains(shown), "{args:?}: {}", expected.1);
+        assert_eq!(run(&scarp, args), expected, "{args:?}");
+    }
+
+    for path in ["lib/a.rb", "./lib/a.rb", "lib", "sig/desk.rbs"] {
+        let (ours, theirs) = (dir.join("scarp.yml"), dir.join("steep.yml"));
+        std::fs::copy(&seed, &ours).unwrap();
+        std::fs::copy(&seed, &theirs).unwrap();
+        save(&steep, &dir, &theirs, &["-j1", path]);
+        save(&scarp, &dir, &ours, &["-j1", path]);
+        assert_eq!(
+            std::fs::read_to_string(&ours).unwrap(),
+            std::fs::read_to_string(&theirs).unwrap(),
+            "{path}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

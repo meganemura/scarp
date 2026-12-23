@@ -943,15 +943,9 @@ fn interface_subst(ty: &Ty) -> Substitution {
 /// kept over a private one of the same name.
 fn intersection_shape(h: &dyn Hierarchy, ty: &Ty, shapes: Vec<Shape>) -> Shape {
     let mut shape = Shape::new(ty.clone(), true);
-    let choose = |old: &Entry, new: &Entry| {
-        if old.public_method() && new.private_method {
-            old.clone()
-        } else {
-            new.clone()
-        }
-    };
+    let keep = |old: &Entry, new: &Entry| old.public_method() && new.private_method;
     for s in &shapes {
-        shape.methods.merge(&s.methods, Some(&choose), h);
+        shape.methods.merge(&s.methods, Some(&keep), h);
     }
     shape
 }

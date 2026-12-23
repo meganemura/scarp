@@ -6,6 +6,7 @@ pub mod construction;
 pub mod diagnostic;
 pub mod exact_joins;
 pub mod expectations;
+pub mod expressions;
 pub mod fixes;
 pub mod interface;
 pub mod jobs_option;

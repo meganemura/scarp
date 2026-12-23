@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--save-expectations=PATH] [--severity-level=LEVEL] [--jobs=N] [--format=json [--output=PATH] [--calls] [--results]] [--with-fixes] [--exact-joins] [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results]] [--with-fixes] [--exact-joins] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -27,7 +27,10 @@ fn main() -> ExitCode {
         Some("check") => {
             let mut options = scarp::check::Options {
                 steepfile: PathBuf::from("Steepfile"),
+                with_expectations: None,
                 save_expectations: None,
+                expressions: Vec::new(),
+                github: false,
                 severity_level: Some(scarp::diagnostic::Level::Warning),
                 jobs: scarp::jobs_option::JobsOption::default(),
                 json: false,
@@ -86,8 +89,33 @@ fn main() -> ExitCode {
                             return ExitCode::from(2);
                         }
                     };
-                } else if arg == "--format=json" {
-                    options.json = true;
+                } else if arg == "--format" || arg.starts_with("--format=") {
+                    let format = arg
+                        .strip_prefix("--format=")
+                        .or_else(|| rest.next().map(String::as_str));
+                    (options.json, options.github) = match format {
+                        Some("code") => (false, false),
+                        Some("github") => (false, true),
+                        Some("json") => (true, false),
+                        _ => {
+                            eprintln!("{USAGE}");
+                            return ExitCode::from(2);
+                        }
+                    };
+                } else if arg == "--expression" || arg == "-e" {
+                    let Some(expression) = rest.next() else {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    };
+                    options.expressions.push(expression.clone());
+                } else if let Some(v) = arg.strip_prefix("--expression=") {
+                    options.expressions.push(v.to_owned());
+                } else if let Some(v) = arg.strip_prefix("--with-expectations=") {
+                    options.with_expectations = Some(PathBuf::from(v));
+                } else if arg == "--with-expectations" {
+                    options.with_expectations = Some(PathBuf::from("steep_expectations.yml"));
+                } else if arg == "--daemon" || arg == "--no-daemon" {
+                    // There is no server to use: each run checks in its own process.
                 } else if arg == "--calls" {
                     options.calls = true;
                 } else if arg == "--results" {
@@ -122,7 +150,19 @@ fn main() -> ExitCode {
                     }
                 } else if arg == "--save-expectations" {
                     options.save_expectations = Some(PathBuf::from("steep_expectations.yml"));
+                } else if let Some(v) = arg.strip_prefix("-e") {
+                    options.expressions.push(v.to_owned());
                 } else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+            if !options.expressions.is_empty() {
+                if !options.selection.paths.is_empty() {
+                    eprintln!("Cannot specify both -e and file paths");
+                    return ExitCode::from(1);
+                }
+                if options.json {
                     eprintln!("{USAGE}");
                     return ExitCode::from(2);
                 }

@@ -20,7 +20,13 @@ use crate::types::subtyping::cache::Cache;
 
 pub struct Options {
     pub steepfile: PathBuf,
+    /// `--with-expectations`, which Steep reads before `--save-expectations`.
+    pub with_expectations: Option<PathBuf>,
     pub save_expectations: Option<PathBuf>,
+    /// `-e`: check these expressions, and no file of the project.
+    pub expressions: Vec<String>,
+    /// `--format=github`: each diagnostic as a GitHub Actions workflow command.
+    pub github: bool,
     /// `--severity-level`; `None` is `hint`, which keeps every diagnostic. Steep's default is
     /// `warning`.
     pub severity_level: Option<Level>,
@@ -113,12 +119,21 @@ pub fn files(project: &Steepfile) -> Vec<(usize, String, bool)> {
 /// The files `save_expectations` writes: those of each target's own patterns
 /// (`print_typecheck_result`'s `all_files`). A group's files are checked and printed, but
 /// Steep leaves them out of the expectations unless the target's patterns take them too.
-pub fn expectation_files(project: &Steepfile) -> std::collections::HashSet<String> {
+/// `paths`, the ones the command names, stand for the patterns of the Ruby files; every
+/// signature file is listed with or without them.
+pub fn expectation_files(
+    project: &Steepfile,
+    paths: &[PathBuf],
+) -> std::collections::HashSet<String> {
+    let named: Vec<String> = paths
+        .iter()
+        .map(|p| display(p.strip_prefix(&project.base_dir).unwrap_or(p)))
+        .collect();
     let mut out = std::collections::HashSet::new();
     for target in &project.targets {
         for p in target
             .source_pattern()
-            .paths(&project.base_dir)
+            .paths_named(&project.base_dir, &named)
             .into_iter()
             .chain(target.signature_pattern().paths(&project.base_dir))
         {
@@ -671,6 +686,9 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
 pub fn run(options: &Options) -> Result<i32, String> {
     let started = std::time::Instant::now();
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
+    if !options.expressions.is_empty() {
+        return crate::expressions::run(&project, options);
+    }
     crate::signature::service::LEAVE_TO_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
     timing("steepfile loaded", started);
     let sources = library_sources()?;
@@ -695,23 +713,24 @@ pub fn run(options: &Options) -> Result<i32, String> {
         c.diagnostics
             .retain(|d| type_check::keep_diagnostic(d, options.severity_level));
     }
+    if let Some(path) = options.with_expectations.as_ref().filter(|_| !options.json) {
+        return test_expectations(&project, &checked, &options.selection.paths, path);
+    }
     if let Some(path) = &options.save_expectations {
-        let mut saved = expectation_files(&project);
+        let mut saved = expectation_files(&project, &options.selection.paths);
         let mut files: Vec<(String, Vec<Diagnostic>)> = checked
             .iter()
             .filter(|c| saved.contains(&c.path))
             .map(|c| (c.path.clone(), c.diagnostics.clone()))
             .collect();
         let yaml = if path.is_file() {
-            // Steep computes all_files from target patterns and explicit paths alone.
-            // With no paths, a group or file-kind filter clears the other entries in
-            // those patterns, while entries for deleted files stay in the document.
-            if options.selection.paths.is_empty() {
-                for (file, _) in &files {
-                    saved.remove(file);
-                }
-                files.extend(saved.into_iter().map(|file| (file, Vec::new())));
+            // Steep clears the entry of every file it lists and did not check: those a group
+            // or file-kind filter skips, and, with explicit paths, each signature file not
+            // named. Entries of files it does not list, as deleted ones, stay.
+            for (file, _) in &files {
+                saved.remove(file);
             }
+            files.extend(saved.into_iter().map(|file| (file, Vec::new())));
             let existing = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
             crate::expectations::merge(&existing, &files)
                 .map_err(|e| format!("cannot read {}: {e}", display(path)))?
@@ -737,8 +756,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
         for c in checked.iter().filter(|c| !c.diagnostics.is_empty()) {
             let text = std::fs::read(project.base_dir.join(&c.path)).unwrap_or_default();
             for d in &c.diagnostics {
-                print!("{}", print_diagnostic(&c.path, &text, d));
-                println!();
+                print!("{}", report(options.github, &c.path, &text, d));
             }
         }
         println!(
@@ -750,6 +768,63 @@ pub fn run(options: &Options) -> Result<i32, String> {
     }
 }
 
+/// `Drivers::Check#print_expectations`: every file of the targets' patterns against the
+/// entries of the expectations file at `path`, which is relative to the working directory.
+fn test_expectations(
+    project: &Steepfile,
+    checked: &[Checked],
+    named: &[PathBuf],
+    path: &Path,
+) -> Result<i32, String> {
+    use crate::expectations::Standing;
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", display(path)))?;
+    let entries: HashMap<String, Vec<Diagnostic>> = crate::expectations::read(&text)
+        .map_err(|e| format!("cannot read {}: {e}", display(path)))?
+        .into_iter()
+        .collect();
+    let mut paths: Vec<String> = expectation_files(project, named).into_iter().collect();
+    paths.sort_by(|a, b| crate::expectations::pathname_cmp(a, b));
+    let (mut expected, mut unexpected, mut missing) = (0, 0, 0);
+    for path in &paths {
+        // A file two targets list is checked once; the first entry carries its diagnostics.
+        let actual = checked
+            .iter()
+            .filter(|c| c.path == *path)
+            .map(|c| c.diagnostics.as_slice())
+            .find(|ds| !ds.is_empty())
+            .unwrap_or_default();
+        let known = entries.get(path).map(Vec::as_slice).unwrap_or_default();
+        let source = std::fs::read(project.base_dir.join(path)).unwrap_or_default();
+        for (standing, d) in crate::expectations::compare(known, actual) {
+            match standing {
+                Standing::Expected => expected += 1,
+                Standing::Unexpected => {
+                    unexpected += 1;
+                    print!("{}", format_diagnostic("+ ", path, Some(&source), &d));
+                }
+                Standing::Missing => {
+                    missing += 1;
+                    print!("{}", format_diagnostic("- ", path, None, &d));
+                }
+            }
+        }
+    }
+    let counted =
+        |n: usize, what: &str| format!("{n} {what} diagnostic{}", if n == 1 { "" } else { "s" });
+    if unexpected == 0 && missing == 0 {
+        println!("Expectations satisfied:");
+        println!("  {}", counted(expected, "expected"));
+        return Ok(0);
+    }
+    println!();
+    println!("Expectations unsatisfied:");
+    println!("  {}", counted(expected, "expected"));
+    println!("  + {}", counted(unexpected, "unexpected"));
+    println!("  - {}", counted(missing, "missing"));
+    Ok(1)
+}
+
 /// `--format=json`: the files `--save-expectations` writes, each with every diagnostic kept,
 /// and the exit status of the console report (1 when anything is reported).
 fn write_json(
@@ -758,7 +833,7 @@ fn write_json(
     checked: &[Checked],
     output: Option<&Path>,
 ) -> Result<i32, String> {
-    let saved = expectation_files(project);
+    let saved = expectation_files(project, &[]);
     let signatures: std::collections::HashSet<String> =
         crate::signature::service::signature_paths(project)
             .into_iter()
@@ -791,9 +866,44 @@ fn write_json(
     Ok(i32::from(checked.iter().any(|c| !c.diagnostics.is_empty())))
 }
 
+/// One diagnostic of the console report, with the line Steep prints after it.
+pub fn report(github: bool, path: &str, text: &[u8], d: &Diagnostic) -> String {
+    if github {
+        github_command(path, d) + "\n"
+    } else {
+        print_diagnostic(path, text, d) + "\n"
+    }
+}
+
+/// `DiagnosticPrinter::GitHubActionsFormatter#print`.
+fn github_command(path: &str, d: &Diagnostic) -> String {
+    let severity = match d.severity {
+        Level::Error => "error",
+        Level::Warning => "warning",
+        Level::Information | Level::Hint => "notice",
+    };
+    let message = format!("[{}] {}", d.code, d.message)
+        .replace('%', "%25")
+        .replace('\n', "%0A")
+        .replace('\r', "%0D");
+    format!(
+        "::{severity} file={path},line={},endLine={},col={},endColumn={}::{message}",
+        d.start.line + 1,
+        d.end.line + 1,
+        d.start.character,
+        d.end.character
+    )
+}
+
 /// `DiagnosticPrinter::CodeFormatter#print` without colors, as Rainbow prints when the output
 /// is not a terminal. `text` is the file as read; the source line is cut in characters.
 pub fn print_diagnostic(path: &str, text: &[u8], d: &Diagnostic) -> String {
+    format_diagnostic("", path, Some(text), d)
+}
+
+/// `print_diagnostic` with `prefix` on each line, and without a source line where there is no
+/// `text`, as an expectation nothing met is printed.
+fn format_diagnostic(prefix: &str, path: &str, text: Option<&[u8]>, d: &Diagnostic) -> String {
     let mut out = String::new();
     let mut lines = d.message.split('\n');
     let header = lines.next().unwrap_or("");
@@ -805,18 +915,22 @@ pub fn print_diagnostic(path: &str, text: &[u8], d: &Diagnostic) -> String {
         Level::Hint => "hint",
     };
     out.push_str(&format!(
-        "{path}:{}:{}: [{severity}] {header}\n",
+        "{prefix}{path}:{}:{}: [{severity}] {header}\n",
         d.start.line + 1,
         d.start.character
     ));
     for line in &rest {
-        out.push_str(&format!("│ {line}\n"));
+        out.push_str(&format!("{prefix}│ {line}\n"));
     }
     if !rest.is_empty() {
-        out.push_str("│\n");
+        out.push_str(&format!("{prefix}│\n"));
     }
-    out.push_str(&format!("│ Diagnostic ID: {}\n", d.code));
-    out.push_str("│\n");
+    out.push_str(&format!("{prefix}│ Diagnostic ID: {}\n", d.code));
+    out.push_str(&format!("{prefix}│\n"));
+    let Some(text) = text else {
+        out.push_str(&format!("{prefix}└ (no source code available)\n{prefix}\n"));
+        return out;
+    };
     // `RBS::Buffer#lines`: each line without its newline.
     let content = String::from_utf8_lossy(text);
     let source_lines: Vec<&str> = content
@@ -839,9 +953,9 @@ pub fn print_diagnostic(path: &str, text: &[u8], d: &Diagnostic) -> String {
     } else {
         (cut(d.start.character, line.len()), String::new())
     };
-    out.push_str(&format!("└ {leading}{subject}{trailing}\n"));
+    out.push_str(&format!("{prefix}└ {leading}{subject}{trailing}\n"));
     out.push_str(&format!(
-        "  {}{}\n",
+        "{prefix}  {}{}\n",
         " ".repeat(leading.chars().count()),
         "~".repeat(subject.chars().count())
     ));

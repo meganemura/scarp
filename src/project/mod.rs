@@ -38,8 +38,18 @@ impl Pattern<'_> {
 
     /// Steep's `FileLoader#each_path_in_patterns`: paths relative to `base_dir`, in its order.
     pub fn paths(&self, base_dir: &Path) -> Vec<PathBuf> {
+        self.paths_named(base_dir, &[])
+    }
+
+    /// `paths` with the command's paths, when there are any, globbed in place of the patterns.
+    /// A directory among them gives its files even where no pattern takes them, as in Steep.
+    pub fn paths_named(&self, base_dir: &Path, named: &[String]) -> Vec<PathBuf> {
         let mut out = Vec::new();
-        for pat in self.patterns {
+        for pat in if named.is_empty() {
+            self.patterns
+        } else {
+            named
+        } {
             for found in glob::glob(base_dir, pat) {
                 let full = base_dir.join(&found);
                 if full.is_file() {

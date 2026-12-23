@@ -35,6 +35,7 @@ Scarp は Rust で実装した Ruby の型チェッカーです。
 | Steep の型とメソッド表 | Steep の `Factory` と `Interface::Builder` | 型 12431 / 12431、メソッド表 1584 / 1584 |
 
 まだできないこと: Ruby ファイルの中の RBS インライン宣言と、UTF-8 と日本語のエンコーディング (Shift_JIS、Windows-31J、EUC-JP、eucJP-ms、CP51932) 以外のマルチバイトエンコーディングで書かれた非 ASCII のテキストを含む Ruby ソース。
+正しいコードの検査中に Steep 自身が失敗して `Ruby::UnexpectedError` を hint で報告する箇所(`tag` が untyped のときの `tag.li(class: "a", **)` など)では、Scarp は何も報告しません。
 
 ## インストール
 
@@ -61,6 +62,9 @@ scarp check --group=app.tests     # app ターゲットの tests グループを
 scarp check --no-type-check       # プロジェクトの型定義だけを検査する
 scarp check --validate=skip       # 型定義を読み込み、Ruby ファイルだけを検査する
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
+scarp check --with-expectations   # `steep check --with-expectations` と同じ
+scarp check --format=github       # 診断を GitHub Actions の注釈として出す
+scarp check -e '1.foo'            # 最初のターゲットのライブラリだけを読み、式を検査する
 scarp check --jobs=2              # 2 ワーカーで動かしたつもりで型変数に番号を付ける
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
 scarp check --format=json --calls # すべての Ruby ファイルのすべてのメソッド呼び出しと型も出す
@@ -71,6 +75,7 @@ scarp stats                       # `steep stats --format=csv` と同じ
 複数のグループを選ぶには `--group` を繰り返し指定します。
 Steep と同様に、ファイルを明示すると `--group`、`--no-type-check`、`--validate` よりもファイルの指定が優先されます。
 ファイルを明示せずに `--save-expectations` を使うと、ターゲットのパターンに一致するファイルのうち、上記のオプションで検査を省いたファイルの診断が保存先から削除されます。
+ファイルを明示した場合は、Steep と同じく、指定しなかった型定義ファイルの診断が保存先から削除されます。
 
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
 形式は [docs/json-output.md](docs/json-output.md) にあります。

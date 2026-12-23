@@ -142,7 +142,7 @@ impl fmt::Display for Entry {
 }
 
 /// Picks between an entry already in a `Methods` and one merged in.
-pub type ChooseEntry = dyn Fn(&Entry, &Entry) -> Entry;
+pub type KeepEntry = dyn Fn(&Entry, &Entry) -> bool;
 
 /// What one `Methods` value has worked out from its entries: the merged
 /// substitution and the overloads of each entry with it applied, by the
@@ -679,13 +679,14 @@ impl Methods {
     }
 
     /// `merge!`: every entry of `other`, substituted, put in this one;
-    /// `choose` picks between an entry already here and the new one.
+    /// `keep` says whether an entry already here stays over the new one. An entry that stays
+    /// is not inserted again: it may be one not yet read, whose `Entry` holds no overloads.
     ///
     /// Merging a definition's entries into an empty one, as a tuple's, a record's, and a
     /// proc's shape merge `Array`'s, `Hash`'s, and `Proc`'s, reads each entry of `other`
     /// when it is first read here instead: reading one converts and substitutes, which draws
     /// no fresh variable, so the entries answer the same.
-    pub fn merge(&mut self, other: &Methods, choose: Option<&ChooseEntry>, h: &dyn Hierarchy) {
+    pub fn merge(&mut self, other: &Methods, keep: Option<&KeepEntry>, h: &dyn Hierarchy) {
         if let (Table::Built(mine), Table::Definition(theirs)) = (&self.table, &other.table)
             && mine.is_empty()
             && !self.public_only
@@ -704,10 +705,11 @@ impl Methods {
             return;
         }
         for (name, entry) in other.each(h) {
-            let entry = match (choose, self.raw(&name)) {
-                (Some(choose), Some(old)) => choose(old, &entry),
-                _ => entry,
-            };
+            if let (Some(keep), Some(old)) = (keep, self.raw(&name))
+                && keep(old, &entry)
+            {
+                continue;
+            }
             self.insert(&name, entry);
         }
     }
