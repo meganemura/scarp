@@ -120,6 +120,8 @@ pub struct Steepfile {
     pub targets: Vec<Target>,
     /// The library options given outside any target.
     pub global_options: LibraryOptions,
+    /// What Ruby's `warn` would say of the file, by line.
+    pub warnings: Vec<(usize, String)>,
 }
 
 impl Steepfile {
@@ -194,6 +196,9 @@ enum Value {
     Source(LockedSource),
 }
 
+/// The diagnostic Steep 2.2 dropped. A Steepfile may still set its level, which does nothing.
+const REMOVED_DIAGNOSTIC: &str = "ImplicitBreakValueMismatch";
+
 struct Eval<'a> {
     src: &'a [u8],
     base_dir: PathBuf,
@@ -212,6 +217,7 @@ struct Eval<'a> {
     global_library: LibraryDsl,
     /// The library options of the target whose block is running.
     current_library: LibraryDsl,
+    warnings: Vec<(usize, String)>,
 }
 
 type R<T> = Result<T, SteepfileError>;
@@ -304,7 +310,17 @@ impl<'a> Eval<'a> {
             return Ok(v);
         }
         if let Some(path) = self.const_path(node) {
-            return Ok(Value::Const(self.resolve_const(path)));
+            let path = self.resolve_const(path);
+            if path.ends_with(&["Ruby".to_string(), REMOVED_DIAGNOSTIC.to_string()]) {
+                self.warnings.push((
+                    self.line_of(node),
+                    format!(
+                        "`Steep::Diagnostic::Ruby::{REMOVED_DIAGNOSTIC}` has been removed and has \
+                         no effect. Use `Steep::Diagnostic::Ruby::BreakTypeMismatch` instead."
+                    ),
+                ));
+            }
+            return Ok(Value::Const(path));
         }
         if let Some(call) = node.as_call_node() {
             return self.call(node, &call);
@@ -465,7 +481,7 @@ impl<'a> Eval<'a> {
             };
             let name = self.diagnostic_name(node, &pair[0])?;
             let level = self.level_of(node, &pair[1])?;
-            if !config.set(&name, level) {
+            if name != REMOVED_DIAGNOSTIC && !config.set(&name, level) {
                 return self.err(node, format!("unknown diagnostic {name}"));
             }
         }
@@ -702,7 +718,7 @@ impl<'a> Eval<'a> {
                 }
                 let name = self.diagnostic_name(node, &args[0])?;
                 let level = self.level_of(node, &args[1])?;
-                if !config.set(&name, level) {
+                if name != REMOVED_DIAGNOSTIC && !config.set(&name, level) {
                     return self.err(node, format!("unknown diagnostic {name}"));
                 }
                 // The receiver is the block's hash parameter; write the edit back to it.
@@ -1022,7 +1038,11 @@ pub fn load(path: &Path) -> Result<Steepfile, SteepfileError> {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    parse(&src, base_dir)
+    let steepfile = parse(&src, base_dir)?;
+    for (line, message) in &steepfile.warnings {
+        eprintln!("{}:{line}: warning: {message}", path.display());
+    }
+    Ok(steepfile)
 }
 
 pub fn parse(src: &[u8], base_dir: PathBuf) -> Result<Steepfile, SteepfileError> {
@@ -1048,6 +1068,7 @@ pub fn parse(src: &[u8], base_dir: PathBuf) -> Result<Steepfile, SteepfileError>
         config_param: None,
         global_library: LibraryDsl::default(),
         current_library: LibraryDsl::default(),
+        warnings: Vec::new(),
     };
     for stmt in &program.statements().body() {
         eval.expr(&stmt)?;
@@ -1056,12 +1077,39 @@ pub fn parse(src: &[u8], base_dir: PathBuf) -> Result<Steepfile, SteepfileError>
         base_dir,
         targets: eval.targets,
         global_options: eval.global_library.options(&eval.base_dir),
+        warnings: eval.warnings,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Steep::Diagnostic::Ruby.const_missing` warns at each place that names the diagnostic,
+    /// and the level set there does nothing.
+    #[test]
+    fn warns_of_the_removed_diagnostic() {
+        let src = br#"
+D = Steep::Diagnostic
+target :test do
+  configure_code_diagnostics(D::Ruby.strict) do |hash|
+    hash[D::Ruby::ImplicitBreakValueMismatch] = :hint
+    hash[D::Ruby::NoMethod] = :hint
+  end
+end
+"#;
+        let sf = parse(src, PathBuf::from(".")).unwrap();
+        let lines: Vec<usize> = sf.warnings.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [5]);
+        assert!(
+            sf.warnings[0]
+                .1
+                .contains("`Steep::Diagnostic::Ruby::BreakTypeMismatch`")
+        );
+        let unknown = br#"configure_code_diagnostics(D::Ruby::Nothing => :hint)"#;
+        let src = [b"D = Steep::Diagnostic\n".as_slice(), unknown].concat();
+        assert!(parse(&src, PathBuf::from(".")).is_err());
+    }
 
     #[test]
     fn reads_a_smoke_steepfile() {

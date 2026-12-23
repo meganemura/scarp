@@ -1,4 +1,4 @@
-//! `RBS::DefinitionBuilder::MethodBuilder` of the rbs gem 4.2.0: the
+//! `RBS::DefinitionBuilder::MethodBuilder` of the rbs gem 4.3.0: the
 //! methods one class, module, or interface declares itself, before any
 //! ancestor is looked at, with the visibility each `public`/`private` line
 //! gives, and their order for definition (an alias after its original).

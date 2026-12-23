@@ -6,7 +6,6 @@
 //! The boundary: calls, blocks, assignments, constants, and collections
 //! are delegated to their own files, as Steep delegates them to methods.
 
-
 use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{ConstantKind, Kind, RubyDiagnostic};
@@ -20,6 +19,7 @@ use crate::type_inference::send_args::SendArgs;
 use crate::type_inference::type_env::{SPECIAL_LVAR_NAMES, TypeEnv};
 use crate::types::builtin::{ARRAY, FLOAT, HASH, INTEGER, RANGE, REGEXP, STRING, SYMBOL};
 use crate::types::subtyping::Constraints;
+use crate::types::subtyping::result::Res;
 use crate::types::{Entry, Lit, MethodOverload, NameKind, Proc, Ty};
 use crate::typing::{NodeType, Typing};
 
@@ -76,7 +76,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let (message, class) = match payload.downcast::<super::Unexpected>() {
                     Ok(u) => (u.message, u.class),
                     Err(payload) => {
-                        if let Some(error) = payload.downcast_ref::<crate::rbs::errors::RbsError>() {
+                        if let Some(error) = payload.downcast_ref::<crate::rbs::errors::RbsError>()
+                        {
                             let u = super::Unexpected::of_rbs(error, self.hierarchy().env);
                             (u.message, u.class)
                         } else {
@@ -289,39 +290,37 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let value = node.child_node(0);
                 match &self.context.break_context {
                     Some(bc) => {
-                        let break_type = bc.break_type.clone();
-                        match value {
-                            Some(value) => {
+                        // The value is a part of what the block call or the loop gives, which
+                        // takes its type after the body. Only an annotation is checked here.
+                        let mismatch = |expected: &Ty, actual: &Ty, result: Res| {
+                            self.add_error(RubyDiagnostic::new(
+                                node,
+                                Kind::BreakTypeMismatch {
+                                    expected: expected.clone(),
+                                    actual: actual.clone(),
+                                    result,
+                                },
+                            ));
+                        };
+                        match (&bc.break_type, value) {
+                            (Some(break_type), Some(value)) => {
                                 self.check_node(
                                     value,
-                                    &break_type,
+                                    break_type,
                                     &mut Constraints::empty(),
-                                    |expected, actual, result| {
-                                        self.add_error(RubyDiagnostic::new(
-                                            node,
-                                            Kind::BreakTypeMismatch {
-                                                expected: expected.clone(),
-                                                actual: actual.clone(),
-                                                result,
-                                            },
-                                        ));
-                                    },
+                                    mismatch,
                                 );
                             }
-                            None => {
-                                if !matches!(break_type, Ty::Bot) {
-                                    let result = self.check_relation0(&Ty::Nil, &break_type);
-                                    if result.failure() {
-                                        self.add_error(RubyDiagnostic::new(
-                                            node,
-                                            Kind::ImplicitBreakValueMismatch {
-                                                jump_type: break_type.clone(),
-                                                result,
-                                            },
-                                        ));
-                                    }
+                            (Some(break_type), None) => {
+                                let result = self.check_relation0(&Ty::Nil, break_type);
+                                if result.failure() {
+                                    mismatch(break_type, &Ty::Nil, result);
                                 }
                             }
+                            (None, Some(value)) => {
+                                self.synthesize(value, bc.break_hint.as_ref(), false);
+                            }
+                            (None, None) => {}
                         }
                     }
                     None => {
@@ -339,40 +338,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 match &self.context.break_context {
                     Some(bc) => match &bc.next_type {
                         Some(next_type) => {
-                            let next_type = self
-                                .deep_expand_alias(next_type)
-                                .unwrap_or_else(|| next_type.clone());
-                            match value {
-                                Some(value) => {
-                                    self.check_node(
-                                        value,
-                                        &next_type,
-                                        &mut Constraints::empty(),
-                                        |expected, actual, result| {
-                                            self.add_error(RubyDiagnostic::new(
-                                                node,
-                                                Kind::BreakTypeMismatch {
-                                                    expected: expected.clone(),
-                                                    actual: actual.clone(),
-                                                    result,
-                                                },
-                                            ));
-                                        },
-                                    );
-                                }
-                                None => {
-                                    let result = self.check_relation0(&Ty::Nil, &next_type);
-                                    if result.failure() {
-                                        self.add_error(RubyDiagnostic::new(
-                                            node,
-                                            Kind::BreakTypeMismatch {
-                                                expected: next_type.clone(),
-                                                actual: Ty::Nil,
-                                                result,
-                                            },
-                                        ));
-                                    }
-                                }
+                            // `synthesize_block` checks the value after the body.
+                            if let Some(value) = value {
+                                let next_type = self
+                                    .deep_expand_alias(next_type)
+                                    .unwrap_or_else(|| next_type.clone());
+                                self.synthesize(value, Some(&next_type), false);
                             }
                         }
                         None => {
@@ -644,7 +615,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
             "masgn" => self.type_masgn(node),
 
-            "for" => self.synthesize_for(node),
+            "for" => self.synthesize_for(node, hint),
 
             "while" | "until" => self.synthesize_while(node, hint),
 
@@ -656,20 +627,17 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         let env = cond_constr.type_env();
                         let env =
                             env.merge_locals(&env.pin_local_variables(None), &Default::default());
-                        let for_loop = cond_constr.update_type_env(env).for_branch(
-                            body,
-                            Some(Some(BreakContext {
-                                break_type: hint.cloned().unwrap_or(Ty::Nil),
-                                next_type: None,
-                            })),
-                        );
+                        let for_loop = cond_constr
+                            .update_type_env(env)
+                            .for_branch(body, Some(Some(BreakContext::of_loop(hint))));
                         let body_pair = for_loop.synthesize(body, None, false);
                         let env = cond_constr.type_env().join(&[
                             cond_constr.type_env().clone(),
                             body_pair.constr.type_env().clone(),
                         ]);
                         let constr = cond_constr.update_type_env(env);
-                        constr.add_typing(node, Ty::Nil)
+                        let ty = constr.loop_type(Ty::Nil, Some(body));
+                        constr.add_typing(node, ty)
                     }
                     None => cond_constr.add_typing(node, Ty::Nil),
                 }
@@ -1745,7 +1713,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    fn synthesize_for(&self, node: &'a Node) -> Pair<'c, 'a> {
+    fn synthesize_for(&self, node: &'a Node, hint: Option<&Ty>) -> Pair<'c, 'a> {
         let asgn = node.child_node(0).expect("for variable");
         let collection = node.child_node(1).expect("for collection");
         let body = node.child_node(2);
@@ -1780,6 +1748,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
         }
         let var_name = sym(asgn, 0).unwrap_or("").to_string();
+        let loop_context = Some(BreakContext::of_loop(hint));
 
         match var_type {
             Some(var_type) => {
@@ -1791,6 +1760,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         let pins = env.pin_local_variables(None);
                         let env = env.merge_locals(&pins, &Default::default());
                         let body_constr = constr.update_type_env(env);
+                        let body_constr = body_constr
+                            .with_context(body_constr.context.with_break_context(loop_context));
+                        body_constr.set_cursor_body_context(node);
                         let body_pair = body_constr.synthesize(body, None, false);
                         let env = constr
                             .type_env()
@@ -1799,10 +1771,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     }
                     None => self.clone(),
                 };
-                constr.add_typing(node, collection_type)
+                let ty = constr.loop_type(collection_type, body);
+                constr.add_typing(node, ty)
             }
             None => {
-                let constr = self.synthesize_children(node, &[Some(collection)]);
+                let constr = constr
+                    .with_context(constr.context.with_break_context(loop_context))
+                    .synthesize_children(node, &[Some(collection)]);
+                let constr = constr.with_context(
+                    constr
+                        .context
+                        .with_break_context(self.context.break_context.clone()),
+                );
                 constr.fallback_to_any(
                     node,
                     Some(RubyDiagnostic::new(
@@ -1834,13 +1814,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let body_env = body_env.merge_locals(&pins, &Default::default());
                 let body_pair = constr
                     .update_type_env(body_env)
-                    .for_branch(
-                        body,
-                        Some(Some(BreakContext {
-                            break_type: hint.cloned().unwrap_or(Ty::Nil),
-                            next_type: None,
-                        })),
-                    )
+                    .for_branch(body, Some(Some(BreakContext::of_loop(hint))))
                     .synthesize(body, None, false);
                 let env = constr
                     .type_env()
@@ -1849,7 +1823,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
             None => constr.update_type_env(exit_env),
         };
-        constr.add_typing(node, Ty::Nil)
+        let ty = constr.loop_type(Ty::Nil, body);
+        constr.add_typing(node, ty)
     }
 
     fn synthesize_block_pass(&self, node: &'a Node, hint: Option<&Ty>) -> Pair<'c, 'a> {

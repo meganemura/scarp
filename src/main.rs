@@ -263,7 +263,7 @@ fn main() -> ExitCode {
                 }
                 match scarp::rbs::parse_signature(&src) {
                     Ok(sig) => print!("{}", scarp::rbs::dump::dump(&src, &sig)),
-                    Err(e) => println!("error: {} {:?} {}", e.message, e.token, e.token_type),
+                    Err(e) => print!("{}", scarp::rbs::dump::dump_error(&src, &e)),
                 }
             }
             ExitCode::SUCCESS

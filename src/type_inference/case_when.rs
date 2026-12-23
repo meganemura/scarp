@@ -120,16 +120,18 @@ impl<'a, C: Construction<'a>> CaseWhen<'a, C> {
     }
 
     /// `propagate_value_node_type(env)`.
-    fn propagate_value_node_type(&self, env: &TypeEnv<'a>) -> Option<TypeEnv<'a>> {
+    fn propagate_value_node_type(
+        &self,
+        logic: &LogicTypeInterpreter<'_, 'a>,
+        env: &TypeEnv<'a>,
+    ) -> Option<TypeEnv<'a>> {
         let value_node = self.value_node?;
         let call = self.initial_constr.typing().own_call(value_node)?;
         if !call.is_typed() {
             return None;
         }
         env.node(value_node)?;
-        let mut pure = StructMap::new();
-        pure.insert(value_node, (call, env.var(&self.var_name)));
-        Some(env.merge_pure_calls(&pure))
+        Some(logic.refine_pure_call(env, value_node, &env.var(&self.var_name)?))
     }
 
     fn unreachable_value(&self, ty: &Ty) -> bool {
@@ -194,7 +196,7 @@ pub fn type_check<'a, C: Construction<'a>>(
         }
         let envs: Vec<TypeEnv<'a>> = pattern_results.iter().map(|(t, _)| t.env.clone()).collect();
         let env = clause_constr.type_env().join(&envs);
-        let env = cw.propagate_value_node_type(&env).unwrap_or(env);
+        let env = cw.propagate_value_node_type(logic, &env).unwrap_or(env);
         let mut body_constr = clause_constr.with_type_env(env);
         let body_unreachable =
             unreachable_clause || pattern_results.iter().all(|(t, _)| t.unreachable);
@@ -232,7 +234,7 @@ pub fn type_check<'a, C: Construction<'a>>(
     if let Some(else_loc) = location.get("else") {
         let (constr, unreachable) = cw.latest_result();
         let env = constr.type_env();
-        let constr = constr.with_type_env(cw.propagate_value_node_type(&env).unwrap_or(env));
+        let constr = constr.with_type_env(cw.propagate_value_node_type(logic, &env).unwrap_or(env));
         let (ty, c) = match else_node {
             Some(e) => constr.synthesize(e, hint, condition),
             None => (Ty::Nil, constr),

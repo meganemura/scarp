@@ -34,8 +34,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             Relation::new(sub.clone(), sup.clone()),
             constraints,
             self.self_type().clone(),
-            Some(self.module_context().instance_type.clone()),
-            Some(self.module_context().module_type.clone()),
+            Some(self.context.instance_type.clone()),
+            Some(self.context.class_type.clone()),
         );
         check.pop_bounds();
         r
@@ -180,8 +180,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     pub fn builder_config(&self) -> BuilderConfig {
         BuilderConfig {
             self_type: Some(self.self_type().clone()),
-            class_type: Some(self.module_context().module_type.clone()),
-            instance_type: Some(self.module_context().instance_type.clone()),
+            class_type: Some(self.context.class_type.clone()),
+            instance_type: Some(self.context.instance_type.clone()),
             variable_bounds: self.upper_bounds(),
         }
     }
@@ -191,7 +191,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// builder answers no shape there.
     pub fn calculate_interface(&self, ty: &Ty, private: bool) -> Option<Shape> {
         let config = self.builder_config();
-        if let Some(shape) = self.hierarchy().builder().kept_interface(ty, &config, private) {
+        if let Some(shape) = self
+            .hierarchy()
+            .builder()
+            .kept_interface(ty, &config, private)
+        {
             return Some(shape);
         }
         let Some(shape) = self
@@ -239,6 +243,30 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// `union_type(*types)`.
     pub fn union_type(types: Vec<Ty>) -> Ty {
         Ty::union(types)
+    }
+
+    /// `jump_values(body, type)`: each `break` or `next` that leaves `body` itself, with the type
+    /// of its value. Only the jumps this typing has reached count.
+    pub fn jump_values(&self, body: Option<&'a Node>, jump: &str) -> Vec<(&'a Node, Ty)> {
+        let Some(body) = body else { return Vec::new() };
+        crate::ruby::node_helper::jump_nodes(body)
+            .into_iter()
+            .filter(|n| n.ty == jump && self.typing.has_type(n))
+            .map(|n| {
+                let ty = match n.child_node(0) {
+                    Some(value) => self.typing.type_of(value).unwrap_or_else(|e| e.raise()),
+                    None => Ty::Nil,
+                };
+                (n, ty)
+            })
+            .collect()
+    }
+
+    /// `loop_type(result_type, body)`: a loop is its result, or the value of a `break`.
+    pub fn loop_type(&self, result_type: Ty, body: Option<&'a Node>) -> Ty {
+        let mut types = vec![result_type];
+        types.extend(self.jump_values(body, "break").into_iter().map(|(_, t)| t));
+        Self::union_type(types)
     }
 
     /// `union_type_unify(*types)`.
@@ -462,8 +490,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             variance,
             variables,
             self.self_type().clone(),
-            Some(self.module_context().instance_type.clone()),
-            Some(self.module_context().module_type.clone()),
+            Some(self.context.instance_type.clone()),
+            Some(self.context.class_type.clone()),
         )
     }
 
@@ -497,15 +525,22 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         if variables.is_empty() {
             method_type
         } else {
-            let subst = Substitution::build(
-                variables,
-                Some(vec![Ty::Any; variables.len()]),
-                None,
-                None,
-                None,
-            );
-            method_type.subst(&subst)
+            method_type.subst(&Self::vars_as_any(variables))
         }
+    }
+
+    /// `eliminate_vars` of a type.
+    pub fn eliminate_vars_in(ty: Ty, variables: &[String]) -> Ty {
+        if variables.is_empty() {
+            ty
+        } else {
+            ty.subst(&Self::vars_as_any(variables))
+        }
+    }
+
+    fn vars_as_any(variables: &[String]) -> Substitution {
+        let types = vec![Ty::Any; variables.len()];
+        Substitution::build(variables, Some(types), None, None, None)
     }
 
     /// `type_name(type)`.

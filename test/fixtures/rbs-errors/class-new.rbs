@@ -1,0 +1,7 @@
+class Class
+  def self.new: (String) -> Class
+end
+
+class Desk < Class
+  def initialize: (Integer) -> void
+end

@@ -122,10 +122,6 @@ fn exprs(nodes: &[Node]) -> Vec<Option<Range>> {
     nodes.iter().map(|n| n.loc.expression).collect()
 }
 
-fn opt_exprs(nodes: &[Option<Node>]) -> Vec<Option<Range>> {
-    nodes.iter().map(|n| expr_of(n)).collect()
-}
-
 fn string_map(begin_t: &Tok, parts: &[Node], end_t: &Tok) -> Map {
     if let Some(b) = begin_t {
         if b.text.starts_with(b"<<") {

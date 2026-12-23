@@ -1,6 +1,6 @@
 //! `Subtyping::Check`: whether one type is a subtype of another, as a
 //! result tree, collecting constraints on unknown variables on the way.
-//! Each case follows `check_type0` of Steep 2.1.0, in its order: the first
+//! Each case follows `check_type0` of Steep 2.2.0, in its order: the first
 //! case that matches decides, which is what makes Steep's answers.
 //!
 //! The boundary: ancestors, type parameter variances, alias bodies, and
@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use super::cache::{Cache, CacheKey, ContextId, NO_CONTEXT, context_id};
 use super::constraints::Constraints;
 use super::relation::{IntoOperand, Operand, Relation};
-use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res, settled};
+use super::result::{AllBuilder, AnyBuilder, AnyRelation, CheckResult, FailureError, Res};
 use super::variable_variance::VariableVariance;
 use crate::rbs::ast::{Type as RbsType, Variance};
 use crate::types::builtin;
@@ -154,6 +154,23 @@ impl<'h> Check<'h> {
         self.bounds.pop();
     }
 
+    pub fn bounds_len(&self) -> usize {
+        self.bounds.len()
+    }
+
+    /// Leaves a check that an RBS error ended by unwinding, with the first `bounds` frames of
+    /// `push_bounds` the caller still stands in. What the check found so far stays cached.
+    pub fn leave_unfinished(&mut self, bounds: usize) {
+        let mut frames = std::mem::take(&mut self.bounds);
+        frames.truncate(bounds);
+        let cache = std::mem::take(&mut self.cache);
+        *self = Check {
+            cache,
+            bounds: frames,
+            ..Check::new(self.factory.hierarchy)
+        };
+    }
+
     pub fn type_param_bounds(params: &[TypeParam]) -> Vec<(String, Option<Ty>)> {
         params
             .iter()
@@ -291,10 +308,37 @@ impl<'h> Check<'h> {
         if self.assumptions.as_ref().map_or(0, |a| a.len()) > abort_limit() {
             return failure(relation.any(), FailureError::LoopAbort);
         }
-        let bounds = self.cache_bounds(&relation);
+        // Steep answers these without a cache or an assumption, so none of them counts towards
+        // the abort limit.
+        let (sub, sup) = (&relation.sub_type, &relation.super_type);
+        if sub == sup {
+            return success(relation.any());
+        }
+        if matches!(sub, Ty::Any) || matches!(sup, Ty::Any) {
+            // Steep adds no bound for untyped, so `both: [A] (A, A) -> A` gives `both(1, x)` the
+            // type `Integer`. That is a join that leaves an untyped arm out.
+            if crate::exact_joins::enabled()
+                && let Ty::Var(name) = sup
+                && self.unknown(name)
+            {
+                let any = sub.clone();
+                let name = name.clone();
+                self.constraints().add(&name, Some(&any), None, false);
+            }
+            return success(relation.any());
+        }
+        if matches!(sup, Ty::Void | Ty::Top) || matches!(sub, Ty::Bot) {
+            return success(relation.any());
+        }
         let mut fvs = relation.sub_type.free_variables();
         fvs.extend(relation.super_type.free_variables());
-        let key: CacheKey = (relation.clone(), self.context, bounds);
+        // A relation with no free variables, `self`, `instance`, and `class` among them, has
+        // one answer in every context.
+        let key: CacheKey = if fvs.is_empty() {
+            (relation.clone(), NO_CONTEXT, Vec::new())
+        } else {
+            (relation.clone(), self.context, self.cache_bounds(&relation))
+        };
         if let Some(cached) = self.cache.get(&key)
             && !fvs
                 .iter()
@@ -315,7 +359,7 @@ impl<'h> Check<'h> {
             .insert(relation.clone());
         let result = self.check_type0(&relation);
         let kept = if result.success() {
-            settled(&result)
+            success(relation.any())
         } else {
             result.clone()
         };
@@ -369,20 +413,6 @@ impl<'h> Check<'h> {
         let true_false = || Ty::union(vec![builtin::true_type(), builtin::false_type()]);
 
         if self.same_type(relation) {
-            return success(any_rel);
-        }
-        if matches!(sub, Ty::Any) || matches!(sup, Ty::Any) {
-            // Steep adds no bound for untyped, so `both: [A] (A, A) -> A` gives `both(1, x)` the
-            // type `Integer`. That is a join that leaves an untyped arm out.
-            if crate::exact_joins::enabled()
-                && let Ty::Var(name) = sup
-                && self.unknown(name)
-            {
-                self.constraints().add(name, Some(sub), None, false);
-            }
-            return success(any_rel);
-        }
-        if matches!(sup, Ty::Void) || matches!(sup, Ty::Top) || matches!(sub, Ty::Bot) {
             return success(any_rel);
         }
         if matches!(sup, Ty::Boolean) {
@@ -497,6 +527,14 @@ impl<'h> Check<'h> {
             return any.finish();
         }
         if let Ty::Union(sups) = sup {
+            // A literal is a member of a union of literals without a test of the branches,
+            // unless a free variable of the union could take a bound from one.
+            if matches!(sub, Ty::Literal(_))
+                && sup.free_variables().is_empty()
+                && sups.contains(sub)
+            {
+                return success(any_rel);
+            }
             let mut any = AnyBuilder::new(any_rel);
             for s in self.sort_by_hole_path(sups) {
                 let r = rel(sub.clone(), s.clone());

@@ -1,4 +1,4 @@
-//! `RBS::DefinitionBuilder` of the rbs gem 4.2.0: the definition of a
+//! `RBS::DefinitionBuilder` of the rbs gem 4.3.0: the definition of a
 //! class's instances (`build_instance`), of the class object
 //! (`build_singleton`, with the typed `new` it derives from `initialize`),
 //! and of an interface (`build_interface`), merged from the ancestors, plus
@@ -7,10 +7,9 @@
 //! It reads an `Environment` through `AncestorBuilder` and `MethodBuilder`;
 //! it writes nothing back.
 
-use std::sync::Arc;
 use std::cell::Cell;
 use std::collections::HashSet;
-
+use std::sync::Arc;
 
 use super::ancestors::{AncestorBuilder, OneAncestors};
 use super::ast::*;
@@ -162,7 +161,10 @@ impl<'e> DefinitionBuilder<'e> {
 
     /// A builder that reads and adds to `store`, which holds what is built of `env`. It
     /// numbers fresh names on its own, as a builder of its own does.
-    pub fn shared(env: &'e Environment, store: Option<&'e DefinitionStore>) -> DefinitionBuilder<'e> {
+    pub fn shared(
+        env: &'e Environment,
+        store: Option<&'e DefinitionStore>,
+    ) -> DefinitionBuilder<'e> {
         DefinitionBuilder {
             env,
             ancestor_builder: AncestorBuilder::shared(env, store.map(|s| &s.ancestors)),
@@ -210,7 +212,11 @@ impl<'e> DefinitionBuilder<'e> {
         format!("{v}@{n}")
     }
 
-    fn ensure_namespace(&self, ns: &Namespace, location: Location) -> Result<(), Box<RbsError>> {
+    pub fn ensure_namespace(
+        &self,
+        ns: &Namespace,
+        location: Location,
+    ) -> Result<(), Box<RbsError>> {
         for n in ns.ascend() {
             if let Some(t) = n.to_type_name()
                 && !self.env.type_name(&t)
@@ -288,7 +294,9 @@ impl<'e> DefinitionBuilder<'e> {
         self.validate_type_params(&definition, &decl_loc(&entry.decl), &one, &methods)?;
         self.define_interface(&mut definition, type_name, &subst)?;
         let d = Arc::new(definition);
-        Ok(self.interface_cache.put_marked(type_name.clone(), d, built.drew()))
+        Ok(self
+            .interface_cache
+            .put_marked(type_name.clone(), d, built.drew()))
     }
 
     /// `tapp_subst`: a type's parameters given `args`, defaults filled in.
@@ -320,6 +328,28 @@ impl<'e> DefinitionBuilder<'e> {
         Ok(types::type_param_application(params, args).unwrap_or_default())
     }
 
+    /// `class_subst`: `instance` and `class` in a method of a self type are the ones of the
+    /// self type, not of the module that names it.
+    fn class_subst(&self, name: &TypeName) -> Result<Subst, Box<RbsError>> {
+        let entry = self
+            .env
+            .class_decls
+            .get(name)
+            .ok_or_else(|| runtime(format!("Unknown module name: {name}")))?;
+        let any = types::mk(TypeKind::Any { todo: false });
+        Ok(Subst {
+            instance_type: Some(types::class_instance(
+                name.clone(),
+                vec![any; entry.type_params()?.len()],
+            )),
+            class_type: Some(types::mk(TypeKind::ClassSingleton {
+                name: name.clone(),
+                args: vec![],
+            })),
+            ..Subst::new()
+        })
+    }
+
     // ---- instances --------------------------------------------------------
 
     fn define_instance(
@@ -334,18 +364,23 @@ impl<'e> DefinitionBuilder<'e> {
 
         let mut self_type_methods = SelfTypeMethods { sources: vec![] };
         for st in one.self_types.iter().flatten() {
-            let Ancestor::Instance { name, args, .. } = st else {
-                continue;
+            let (defn, own) = match st {
+                Ancestor::Singleton { name, .. } => {
+                    (self.build_singleton(name)?, self.class_subst(name)?)
+                }
+                Ancestor::Instance { name, args, .. } => {
+                    for a in args {
+                        self.validate_type_presence(a)?;
+                    }
+                    let s = self.tapp_subst(name, args)?;
+                    if name.is_interface() {
+                        (self.build_interface(name)?, s)
+                    } else {
+                        (self.build_instance(name)?, s.plus(&self.class_subst(name)?))
+                    }
+                }
             };
-            for a in args {
-                self.validate_type_presence(a)?;
-            }
-            let defn = if name.is_interface() {
-                self.build_interface(name)?
-            } else {
-                self.build_instance(name)?
-            };
-            let s = subst.plus(&self.tapp_subst(name, args)?);
+            let s = subst.plus(&own);
             self_type_methods.sources.push((defn, s));
         }
 
@@ -511,9 +546,25 @@ impl<'e> DefinitionBuilder<'e> {
                 merge(&mut definition.class_variables, &defn.class_variables);
             }
         } else {
+            // The methods of a singleton self type come first, wherever it is written.
+            let mut of_singletons = Vec::new();
             for st in one.self_types.iter().flatten() {
-                let Ancestor::Instance { name, args, .. } = st else {
-                    continue;
+                if let Ancestor::Singleton { name, .. } = st {
+                    let defn = self.build_singleton(name)?.sub(&self.class_subst(name)?);
+                    Arc::make_mut(&mut definition.methods).merge(&defn.methods);
+                    of_singletons.push(defn);
+                }
+            }
+            let mut of_singletons = of_singletons.into_iter();
+            for st in one.self_types.iter().flatten() {
+                let (name, args, source) = match st {
+                    Ancestor::Instance { name, args, source } => (name, args, source),
+                    Ancestor::Singleton { .. } => {
+                        if let Some(defn) = of_singletons.next() {
+                            merge(&mut definition.instance_variables, &defn.instance_variables);
+                        }
+                        continue;
+                    }
                 };
                 for a in args {
                     self.validate_type_presence(a)?;
@@ -521,7 +572,11 @@ impl<'e> DefinitionBuilder<'e> {
                 let s = self.tapp_subst(name, args)?;
                 if name.is_interface() {
                     self.define_interface(&mut definition, name, &s)?;
+                } else if source.is_none() {
+                    // `Object`, where the module names no self type.
+                    self.define_instance(&mut definition, name, &s, true)?;
                 } else {
+                    let s = s.plus(&self.class_subst(name)?);
                     self.define_instance(&mut definition, name, &s, true)?;
                 }
             }
@@ -568,7 +623,7 @@ impl<'e> DefinitionBuilder<'e> {
         if let Some(sup) = &one.super_class {
             let defn = match sup {
                 Ancestor::Instance { name, .. } => self.build_instance(name)?,
-                Ancestor::Singleton { name } => self.build_singleton0(name)?,
+                Ancestor::Singleton { name, .. } => self.build_singleton0(name)?,
             };
             Arc::make_mut(&mut definition.methods).merge(&defn.methods);
             merge(&mut definition.instance_variables, &defn.instance_variables);
@@ -653,7 +708,9 @@ impl<'e> DefinitionBuilder<'e> {
         let instance = self.build_instance(type_name)?;
         definition.class_variables = instance.class_variables.clone();
         let d = Arc::new(definition);
-        Ok(self.singleton0_cache.put_marked(type_name.clone(), d, built.drew()))
+        Ok(self
+            .singleton0_cache
+            .put_marked(type_name.clone(), d, built.drew()))
     }
 
     pub fn build_singleton(&self, type_name: &TypeName) -> Result<Arc<Definition>, Box<RbsError>> {
@@ -682,7 +739,19 @@ impl<'e> DefinitionBuilder<'e> {
                 .cloned()
                 .ok_or_else(|| runtime("undefined method `defs' for nil"))?;
             let class_name = TypeName::root("Class");
-            if new_method.defs.iter().all(|d| d.defined_in == class_name) {
+            // `def self.new` in `::Class`, as the core signatures of 4.4 have it, is the
+            // `new` of `::Class` itself and stays.
+            let singleton_member = |d: &TypeDef| match d.member.member() {
+                Member::MethodDefinition { kind, .. } | Member::Attribute { kind, .. } => {
+                    super::gem_version::is_4_4() && *kind != MethodKind::Instance
+                }
+                _ => false,
+            };
+            if new_method
+                .defs
+                .iter()
+                .all(|d| d.defined_in == class_name && !singleton_member(d))
+            {
                 // `new` is still `Class#new`, untyped: derive a typed one
                 // from `initialize`.
                 let mut alias_methods: Vec<Arc<str>> = Vec::new();
@@ -714,7 +783,11 @@ impl<'e> DefinitionBuilder<'e> {
                         .iter()
                         .map(|init| {
                             Arc::new(TypeDef {
-                                ty: Arc::new(self.typed_new_type(&init.ty, &class_params, &instance_type)),
+                                ty: Arc::new(self.typed_new_type(
+                                    &init.ty,
+                                    &class_params,
+                                    &instance_type,
+                                )),
                                 member: init.member.clone(),
                                 defined_in: init.defined_in.clone(),
                                 implemented_in: init.implemented_in.clone(),
@@ -1091,7 +1164,10 @@ impl<'e> DefinitionBuilder<'e> {
                     return Err(RbsError::InvalidOverloadMethod {
                         type_name: definition.type_name.clone(),
                         method_name: key.to_string(),
-                        kind: ErrMethodKind::Instance,
+                        kind: match definition.self_type.kind {
+                            TypeKind::ClassSingleton { .. } => ErrMethodKind::Singleton,
+                            _ => ErrMethodKind::Instance,
+                        },
                         members: method.overloads.iter().map(|(m, _)| m.location()).collect(),
                     }
                     .into());
@@ -1176,6 +1252,10 @@ impl<'e> DefinitionBuilder<'e> {
         methods: &BuiltMethods,
     ) -> Result<(), Box<RbsError>> {
         let type_params = &definition.type_params;
+        // Nothing can break the variance of no parameter, and no type is looked up for it.
+        if type_params.is_empty() {
+            return Ok(());
+        }
         let calculator = VarianceCalculator { env: self.env };
         let names: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
         let decl: Arc<Decl> = match definition.kind {
@@ -1211,9 +1291,10 @@ impl<'e> DefinitionBuilder<'e> {
                 continue;
             }
             let method_types: Vec<MethodType> = match defn.original() {
-                Some(Original::Method { overloads, .. }) => {
-                    overloads.iter().map(|o| MethodType::clone(&o.method_type)).collect()
-                }
+                Some(Original::Method { overloads, .. }) => overloads
+                    .iter()
+                    .map(|o| MethodType::clone(&o.method_type))
+                    .collect(),
                 Some(Original::Attribute { member, ty }) => {
                     vec![attribute_method_type(&defn.name, member.member(), ty)]
                 }
@@ -1267,7 +1348,13 @@ impl<'e> DefinitionBuilder<'e> {
         let mut vars: Vec<&Variable> = Vec::new();
         let mut tmp: Option<&Arc<Variable>> = Some(var);
         while let Some(v) = tmp {
-            if !matches!(v.source.member(), Member::Attribute { .. }) {
+            // A module included twice brings the same declaration again, which 4.4 no longer
+            // takes for a duplicate.
+            let again = super::gem_version::is_4_4()
+                && vars.iter().any(|w| {
+                    Arc::ptr_eq(&w.source.decl, &v.source.decl) && w.source.index == v.source.index
+                });
+            if !again && !matches!(v.source.member(), Member::Attribute { .. }) {
                 vars.push(v);
             }
             tmp = v.parent_variable.as_ref();
@@ -1309,14 +1396,14 @@ impl<'e> DefinitionBuilder<'e> {
             | TypeKind::ClassSingleton { name, .. }
             | TypeKind::Interface { name, .. }
             | TypeKind::Alias { name, .. } => {
-                let n = if name.absolute {
+                let absolute = if name.absolute {
                     name.clone()
                 } else {
                     name.absolute()
                 };
-                if !self.env.type_name(&self.env.normalize_type_name(&n)) {
+                if !self.env.type_name(&self.env.normalize_type_name(&absolute)) {
                     return Err(RbsError::NoTypeFound {
-                        type_name: n,
+                        type_name: name.clone(),
                         location: types::type_location(t),
                     }
                     .into());

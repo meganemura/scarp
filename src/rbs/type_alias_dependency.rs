@@ -1,4 +1,4 @@
-//! `RBS::TypeAliasDependency` of the rbs gem 4.2.0: which type aliases
+//! `RBS::TypeAliasDependency` of the rbs gem 4.3.0: which type aliases
 //! stand for themselves through unions, intersections, and optionals only
 //! (`type a = b | Integer`, `type b = a`), which no type can satisfy.
 //!

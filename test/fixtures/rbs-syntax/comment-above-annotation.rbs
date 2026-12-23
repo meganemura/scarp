@@ -1,0 +1,7 @@
+# hello
+%a{x}
+FOO: Integer
+
+# g
+%a{y}
+$g: Integer

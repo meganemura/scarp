@@ -1,0 +1,23 @@
+module Tagged
+  @tag: String
+  self.@tags: Array[String]
+end
+
+class Base
+  include Tagged
+  extend Tagged
+end
+
+class Item < Base
+  include Tagged
+  extend Tagged
+end
+
+module Marked
+  include Tagged
+end
+
+class Both
+  include Tagged
+  include Marked
+end

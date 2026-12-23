@@ -52,9 +52,9 @@ pub fn parse_method_type(src: &str, vars: &[String]) -> Option<RbsMethodType> {
     let sig = parse_signature(&file).ok()?;
     match sig.decls.first()? {
         Decl::Class { members, .. } => match members.first()? {
-            Member::MethodDefinition { overloads, .. } if overloads.len() == 1 => {
-                Some(crate::rbs::ast::MethodType::clone(&overloads[0].method_type))
-            }
+            Member::MethodDefinition { overloads, .. } if overloads.len() == 1 => Some(
+                crate::rbs::ast::MethodType::clone(&overloads[0].method_type),
+            ),
             _ => None,
         },
         _ => None,

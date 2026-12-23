@@ -7,10 +7,10 @@
 //! upstream; nothing here looks a name up. What needs declarations goes
 //! through `Hierarchy`.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::cell::Cell;
 
 use super::block::Block;
 use super::function::Function;

@@ -1,0 +1,6 @@
+# The project declares `Label`, which this library only names.
+class Shelf
+  def label: () -> Label
+  def width: () -> Integer
+  def missing: () -> NeverDeclared
+end

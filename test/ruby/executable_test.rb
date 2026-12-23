@@ -65,7 +65,7 @@ class ExecutableTest < Minitest::Test
     refute env.key?("SCARP_RBS_DIR")
     assert_equal Gem.path.join(File::PATH_SEPARATOR), env["SCARP_GEM_PATH"] unless ENV["SCARP_GEM_PATH"]
     assert_equal RbConfig::CONFIG["ruby_version"], env["SCARP_RUBY_VERSION"] unless ENV["SCARP_GEM_PATH"]
-    rbs = Gem::Specification.find_by_name("rbs", "4.2.0").full_gem_path
+    rbs = Gem::Specification.find_by_name("rbs", "4.3.0").full_gem_path
     assert_equal rbs, env["SCARP_DEFAULT_RBS_DIR"] unless ENV["SCARP_RBS_DIR"] || ENV["SCARP_DEFAULT_RBS_DIR"]
   rescue Gem::MissingSpecError
     assert_nil env["SCARP_DEFAULT_RBS_DIR"]
@@ -86,30 +86,30 @@ class ExecutableTest < Minitest::Test
     with_rbs_project do |dir, env|
       lock = File.join(dir, "Gemfile.lock")
       # The lock must also win when the wrapper's default is unusable.
-      File.write(lock, "GEM\n  specs:\n    rbs (4.2.0)\n")
-      out, err, status = run_exe(dir, "check", env: env.merge("SCARP_DEFAULT_RBS_DIR" => dir))
-      assert_equal 1, status.exitstatus, err
-      assert_includes out, "Ruby::ArgumentTypeMismatch"
-
       File.write(lock, "GEM\n  specs:\n    rbs (4.3.0)\n")
+      out, err, status = run_exe(dir, "check", env: env.merge("SCARP_DEFAULT_RBS_DIR" => dir))
+      assert_equal 0, status.exitstatus, err + out
+
+      File.write(lock, "GEM\n  specs:\n    rbs (4.4.0)\n")
       _, err, status = run_exe(dir, "check", env: env.merge("SCARP_GEM_PATH" => dir))
       assert_equal 2, status.exitstatus
-      assert_includes err, "locked rbs 4.3.0"
+      assert_includes err, "locked rbs 4.4.0"
 
       File.write(lock, "GEM\n  specs:\n    rbs (9.0.0)\n")
       _, err, status = run_exe(dir, "check", env: env)
       assert_equal 2, status.exitstatus
       assert_includes err, "rbs 9.0.0"
 
-      rbs = Gem::Specification.find_by_name("rbs", "4.2.0").full_gem_path
+      rbs = Gem::Specification.find_by_name("rbs", "4.3.0").full_gem_path
       out, err, status = run_exe(dir, "check", env: env.merge("SCARP_RBS_DIR" => rbs))
-      assert_equal 1, status.exitstatus, err
-      assert_includes out, "Ruby::ArgumentTypeMismatch"
+      assert_equal 0, status.exitstatus, err + out
     end
   end
 
   def test_the_project_lock_selects_the_core_signature_of_dir
-    skip "install rbs 4.3.0 alongside 4.2.0" unless Gem::Specification.find_all_by_name("rbs", "4.3.0").any?
+    versions = %w[4.2.0 4.3.0]
+    installed = versions.all? { |version| Gem::Specification.find_all_by_name("rbs", version).any? }
+    skip "install rbs #{versions.join(" and ")}" unless installed
     with_rbs_project do |dir, env|
       {"4.2.0" => 1, "4.3.0" => 0}.each do |version, expected|
         File.write(File.join(dir, "Gemfile.lock"), "GEM\n  specs:\n    rbs (#{version})\n")

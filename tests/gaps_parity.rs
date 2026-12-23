@@ -447,8 +447,21 @@ fn check_groups() {
 fn mixin_duplicate() {
     if let Some(n) = compat("mixin_duplicate") {
         assert_eq!(
-            n, 3,
-            "the Ruby call, the project duplicate and the later missing type"
+            n, 5,
+            "the Ruby call, both places of the project duplicate and of the core one, and the later missing type"
+        );
+    }
+}
+
+/// What Steep 2.2 changed: the values of `break` and `next`, records narrowed by a key,
+/// `def obj.name` where `obj` is untyped, a module whose self type is `singleton(C)`, names
+/// nothing declares, and a library that names a class the project declares.
+#[test]
+fn steep_2_2() {
+    if let Some(n) = compat("steep_2_2") {
+        assert!(
+            n > 150,
+            "{n} diagnostics: the fixture stopped producing its cases"
         );
     }
 }
@@ -519,7 +532,10 @@ fn validate_library_parity() {
         (&["--validate=library"][..], 4),
         (&["--no-type-check", "--validate=library"][..], 2),
         (&["--group=app", "--validate=library"][..], 2),
-        (&["--group=app", "--no-type-check", "--validate=library"][..], 1),
+        (
+            &["--group=app", "--no-type-check", "--validate=library"][..],
+            1,
+        ),
     ] {
         let expected = run(&["bundle", "exec", "steep"], args);
         assert_eq!(expected.0, Some(1), "{args:?}");

@@ -1,4 +1,4 @@
-//! `RBS::TypeAliasRegularity` of the rbs gem 4.2.0: a generic type alias
+//! `RBS::TypeAliasRegularity` of the rbs gem 4.3.0: a generic type alias
 //! that refers to itself must pass its own parameters along unchanged
 //! (`type t[T] = Array[t[T]]`), so that expanding it ends. An application
 //! with other arguments (`type t[T] = t[Array[T]]`) is *non-regular*.

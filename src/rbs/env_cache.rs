@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 /// Changes whenever the layout below or the tree it encodes changes. The binary's identity
 /// in the key covers a rebuilt scarp; this covers a tree changed in the same build size.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 4;
 const MAGIC: &[u8; 8] = b"SCARPENV";
 /// Entries beyond this many, oldest first, are removed when one is written. One entry holds
 /// one set of library files; a person rarely has more sets than this in use.
@@ -132,63 +132,82 @@ fn entry_path(dir: &Path, key: [u64; 2]) -> PathBuf {
 /// when there is no such entry or it does not read back whole.
 pub fn load(dir: &Path, key: [u64; 2], paths: &[PathBuf], texts: &[String]) -> Option<Environment> {
     let bytes = std::fs::read(entry_path(dir, key)).ok()?;
-let mut r = Reader { bytes: &bytes, at: 0, names: &[] };
-if r.raw(8)? != MAGIC || r.u32()? != FORMAT || r.u64()? != key[0] || r.u64()? != key[1] {
-    return None;
-}
-let names = r.count()?;
-let mut table = Vec::with_capacity(names);
-for _ in 0..names {
-    let absolute = bool::take(&mut r)?;
-    let path = Vec::<String>::take(&mut r)?;
-    let name = String::take(&mut r)?;
-    table.push(TypeName::from_data(TypeNameData { absolute, path, name }));
-}
-let count = r.count()?;
-let mut chunks: Vec<&[u8]> = Vec::with_capacity(count);
-for _ in 0..count {
-    let n = r.len()?;
-    chunks.push(r.raw(n)?);
-}
-if r.at != bytes.len() || chunks.len() != texts.len() {
-    return None;
-}
-// Each source is its own run of bytes, so the sources decode on several threads; the
-// environment is then built from them in order on this one.
-let table = &table;
-let decoded = in_parallel(&chunks, |chunk| {
-    let mut r = Reader { bytes: chunk, at: 0, names: table };
-    let file = r.len()?;
-    let resolve = bool::take(&mut r)?;
-    let uses = Vec::<Vec<UseClause>>::take(&mut r)?;
-    let decls = Vec::<Decl>::take(&mut r)?;
-    (r.at == chunk.len()).then_some((file, uses, decls, resolve))
-});
-let sources = decoded.into_iter().collect::<Option<Vec<_>>>()?;
+    let mut r = Reader {
+        bytes: &bytes,
+        at: 0,
+        names: &[],
+    };
+    if r.raw(8)? != MAGIC || r.u32()? != FORMAT || r.u64()? != key[0] || r.u64()? != key[1] {
+        return None;
+    }
+    let names = r.count()?;
+    let mut table = Vec::with_capacity(names);
+    for _ in 0..names {
+        let absolute = bool::take(&mut r)?;
+        let path = Vec::<String>::take(&mut r)?;
+        let name = String::take(&mut r)?;
+        table.push(TypeName::from_data(TypeNameData {
+            absolute,
+            path,
+            name,
+        }));
+    }
+    let open = r.count()?;
+    let mut open_names = Vec::with_capacity(open);
+    for _ in 0..open {
+        open_names.push(r.u64()?);
+    }
+    let count = r.count()?;
+    let mut chunks: Vec<&[u8]> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = r.len()?;
+        chunks.push(r.raw(n)?);
+    }
+    if r.at != bytes.len() || chunks.len() != texts.len() {
+        return None;
+    }
+    // Each source is its own run of bytes, so the sources decode on several threads; the
+    // environment is then built from them in order on this one.
+    let table = &table;
+    let decoded = in_parallel(&chunks, |chunk| {
+        let mut r = Reader {
+            bytes: chunk,
+            at: 0,
+            names: table,
+        };
+        let file = r.len()?;
+        let resolve = bool::take(&mut r)?;
+        let uses = Vec::<Vec<UseClause>>::take(&mut r)?;
+        let decls = Vec::<Decl>::take(&mut r)?;
+        (r.at == chunk.len()).then_some((file, uses, decls, resolve))
+    });
+    let sources = decoded.into_iter().collect::<Option<Vec<_>>>()?;
     let files = paths
         .iter()
         .zip(texts)
         .map(|(p, t)| Arc::new(SourceFile::new(p.clone(), t.clone())))
         .collect();
-    Environment::from_resolved_sources(files, sources).ok()
+    let mut env = Environment::from_resolved_sources(files, sources).ok()?;
+    env.open_names = Arc::new(open_names);
+    Some(env)
 }
 
 /// Writes `env`, a resolved environment of library files only, as the entry for `key`.
 /// Nothing is reported: a run that cannot write the cache checks as it would without one.
 pub fn store(dir: &Path, key: [u64; 2], env: &Environment) {
-// The names are numbered across the whole entry; each source's bytes follow as one run.
-let mut body = Writer::default();
-let mut runs: Vec<Vec<u8>> = Vec::with_capacity(env.sources.len());
-for s in &env.sources {
-    body.len(s.file);
-    s.resolve_type_names.put(&mut body);
-    s.uses.put(&mut body);
-    body.len(s.decls.len());
-    for d in &s.decls {
-        d.as_ref().put(&mut body);
+    // The names are numbered across the whole entry; each source's bytes follow as one run.
+    let mut body = Writer::default();
+    let mut runs: Vec<Vec<u8>> = Vec::with_capacity(env.sources.len());
+    for s in &env.sources {
+        body.len(s.file);
+        s.resolve_type_names.put(&mut body);
+        s.uses.put(&mut body);
+        body.len(s.decls.len());
+        for d in &s.decls {
+            d.as_ref().put(&mut body);
+        }
+        runs.push(std::mem::take(&mut body.out));
     }
-    runs.push(std::mem::take(&mut body.out));
-}
     let mut out = Writer::default();
     out.out.extend_from_slice(MAGIC);
     out.out.extend_from_slice(&FORMAT.to_le_bytes());
@@ -199,6 +218,10 @@ for s in &env.sources {
         n.absolute.put(&mut out);
         n.path.put(&mut out);
         n.name.put(&mut out);
+    }
+    out.len(env.open_names.len());
+    for h in env.open_names.iter() {
+        out.out.extend_from_slice(&h.to_le_bytes());
     }
     out.len(runs.len());
     for run in &runs {
@@ -502,7 +525,12 @@ wire_struct!(Params {
     rest_keywords,
     forwarding,
 });
-wire_struct!(Block { func, required, self_type, loc });
+wire_struct!(Block {
+    func,
+    required,
+    self_type,
+    loc
+});
 wire_struct!(TypeParam {
     name,
     variance,
@@ -512,19 +540,52 @@ wire_struct!(TypeParam {
     default_type,
     loc,
 });
-wire_struct!(MethodType { type_params, func, block, loc });
+wire_struct!(MethodType {
+    type_params,
+    func,
+    block,
+    loc
+});
 wire_struct!(Annotation { string, loc });
 wire_struct!(Comment { string, loc });
-wire_struct!(Overload { annotations, method_type });
-wire_struct!(ModuleSelf { name, args, loc });
+wire_struct!(Overload {
+    annotations,
+    method_type
+});
+wire_struct!(ModuleSelf {
+    name,
+    args,
+    singleton,
+    loc
+});
 wire_struct!(Super { name, args, loc });
 
 wire_enum!(Function { Typed { params, ret, loc }, Untyped { ret, loc } });
-wire_enum!(Variance { Invariant, Covariant, Contravariant });
-wire_enum!(MethodKind { Instance, Singleton, SingletonInstance });
-wire_enum!(Visibility { Unspecified, Public, Private });
-wire_enum!(AttrKind { Reader, Writer, Accessor });
-wire_enum!(MixinKind { Include, Extend, Prepend });
+wire_enum!(Variance {
+    Invariant,
+    Covariant,
+    Contravariant
+});
+wire_enum!(MethodKind {
+    Instance,
+    Singleton,
+    SingletonInstance
+});
+wire_enum!(Visibility {
+    Unspecified,
+    Public,
+    Private
+});
+wire_enum!(AttrKind {
+    Reader,
+    Writer,
+    Accessor
+});
+wire_enum!(MixinKind {
+    Include,
+    Extend,
+    Prepend
+});
 wire_enum!(UseClause { Single { type_name, new_name }, Wildcard { namespace } });
 wire_enum!(Decl {
     Class { name, type_params, super_class, members, annotations, comment, loc, name_loc },
@@ -641,7 +702,11 @@ impl Wire for TypeKind {
                 w.out.push(16);
                 fs.put(w);
             }
-            TypeKind::Proc { func, block, self_type } => {
+            TypeKind::Proc {
+                func,
+                block,
+                self_type,
+            } => {
                 w.out.push(17);
                 func.put(w);
                 block.put(w);
@@ -671,13 +736,27 @@ impl Wire for TypeKind {
             5 => TypeKind::SelfType,
             6 => TypeKind::Top,
             7 => TypeKind::Void,
-            8 => TypeKind::Any { todo: Wire::take(r)? },
+            8 => TypeKind::Any {
+                todo: Wire::take(r)?,
+            },
             9 => TypeKind::Literal(Wire::take(r)?),
             10 => TypeKind::Variable(Wire::take(r)?),
-            11 => TypeKind::ClassInstance { name: Wire::take(r)?, args: Wire::take(r)? },
-            12 => TypeKind::Interface { name: Wire::take(r)?, args: Wire::take(r)? },
-            13 => TypeKind::Alias { name: Wire::take(r)?, args: Wire::take(r)? },
-            14 => TypeKind::ClassSingleton { name: Wire::take(r)?, args: Wire::take(r)? },
+            11 => TypeKind::ClassInstance {
+                name: Wire::take(r)?,
+                args: Wire::take(r)?,
+            },
+            12 => TypeKind::Interface {
+                name: Wire::take(r)?,
+                args: Wire::take(r)?,
+            },
+            13 => TypeKind::Alias {
+                name: Wire::take(r)?,
+                args: Wire::take(r)?,
+            },
+            14 => TypeKind::ClassSingleton {
+                name: Wire::take(r)?,
+                args: Wire::take(r)?,
+            },
             15 => TypeKind::Tuple(Wire::take(r)?),
             16 => TypeKind::Record(Wire::take(r)?),
             17 => TypeKind::Proc {
@@ -718,28 +797,51 @@ impl Wire for Member {
                 loc.put(w);
                 name_loc.put(w);
             }
-            Member::InstanceVariable { name, ty, comment, loc } => {
+            Member::InstanceVariable {
+                name,
+                ty,
+                comment,
+                loc,
+            } => {
                 w.out.push(1);
                 name.put(w);
                 ty.put(w);
                 comment.put(w);
                 loc.put(w);
             }
-            Member::ClassInstanceVariable { name, ty, comment, loc } => {
+            Member::ClassInstanceVariable {
+                name,
+                ty,
+                comment,
+                loc,
+            } => {
                 w.out.push(2);
                 name.put(w);
                 ty.put(w);
                 comment.put(w);
                 loc.put(w);
             }
-            Member::ClassVariable { name, ty, comment, loc } => {
+            Member::ClassVariable {
+                name,
+                ty,
+                comment,
+                loc,
+            } => {
                 w.out.push(3);
                 name.put(w);
                 ty.put(w);
                 comment.put(w);
                 loc.put(w);
             }
-            Member::Mixin { kind, name, args, annotations, comment, loc, name_loc } => {
+            Member::Mixin {
+                kind,
+                name,
+                args,
+                annotations,
+                comment,
+                loc,
+                name_loc,
+            } => {
                 w.out.push(4);
                 kind.put(w);
                 name.put(w);
@@ -779,7 +881,14 @@ impl Wire for Member {
                 w.out.push(7);
                 loc.put(w);
             }
-            Member::Alias { new_name, old_name, kind, annotations, comment, loc } => {
+            Member::Alias {
+                new_name,
+                old_name,
+                kind,
+                annotations,
+                comment,
+                loc,
+            } => {
                 w.out.push(8);
                 new_name.put(w);
                 old_name.put(w);

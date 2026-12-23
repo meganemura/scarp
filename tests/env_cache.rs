@@ -54,7 +54,12 @@ fn run(project: &Path, cache: Option<&Path>) -> (String, String) {
         None => c.env("SCARP_CACHE", "0"),
     };
     let out = c.output().unwrap();
-    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mut c = Command::new(env!("CARGO_BIN_EXE_scarp"));
     c.args(["check", "--severity-level=hint"])
         .arg(format!("--save-expectations={}", yaml.display()))
@@ -89,7 +94,11 @@ fn the_cache_changes_no_output() {
     let scratch = std::env::temp_dir().join(format!("scarp-env-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let fixture = Path::new(ROOT).join("test/fixtures/json_output");
-    let (a, b, cache) = (scratch.join("a"), scratch.join("b/nested"), scratch.join("cache"));
+    let (a, b, cache) = (
+        scratch.join("a"),
+        scratch.join("b/nested"),
+        scratch.join("cache"),
+    );
     copy_dir(&fixture, &a);
     copy_dir(&fixture, &b);
 
@@ -97,17 +106,33 @@ fn the_cache_changes_no_output() {
     let expected_b = run(&b, None);
     assert!(entries(&cache).is_empty());
 
-    assert_eq!(run(&a, Some(&cache)), expected_a, "the run that writes the entry");
+    assert_eq!(
+        run(&a, Some(&cache)),
+        expected_a,
+        "the run that writes the entry"
+    );
     let written = entries(&cache);
     assert_eq!(written.len(), 1);
-    assert_eq!(run(&a, Some(&cache)), expected_a, "a run that reads the entry");
+    assert_eq!(
+        run(&a, Some(&cache)),
+        expected_a,
+        "a run that reads the entry"
+    );
     assert_eq!(run(&b, Some(&cache)), expected_b, "a run in another copy");
     assert_eq!(entries(&cache), written, "the copies share one entry");
 
     let bytes = std::fs::read(&written[0]).unwrap();
     std::fs::write(&written[0], &bytes[..bytes.len() / 2]).unwrap();
-    assert_eq!(run(&a, Some(&cache)), expected_a, "a run over a damaged entry");
-    assert_eq!(std::fs::read(&written[0]).unwrap(), bytes, "the entry is written again");
+    assert_eq!(
+        run(&a, Some(&cache)),
+        expected_a,
+        "a run over a damaged entry"
+    );
+    assert_eq!(
+        std::fs::read(&written[0]).unwrap(),
+        bytes,
+        "the entry is written again"
+    );
 
     std::fs::remove_dir_all(&scratch).unwrap();
 }

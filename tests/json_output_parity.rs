@@ -319,6 +319,20 @@ fn mixin_duplicate_calls() {
     assert!(count.differences.is_empty(), "{:?}", count.differences);
 }
 
+/// The types of `break` and `next`, of narrowed records, and of `self` in a `def obj.name`.
+#[test]
+fn what_steep_2_2_types_in_a_new_way() {
+    if !bundle_available() {
+        eprintln!("skipped: steep is not installed (run `bundle install`)");
+        return;
+    }
+    let mut count = Count::default();
+    let project = Path::new(ROOT).join("test/fixtures/steep_2_2");
+    let text = compare(&project, &mut count);
+    assert!(text.contains("\"method_name\":\"filter_map\""));
+    assert!(count.differences.is_empty(), "{:?}", count.differences);
+}
+
 /// Duplicate keyword arguments and duplicate hash literal keys must be deduplicated
 /// (last-write-wins, first-seen key order) so strict JSON parsers such as Ruby's JSON 3.3+
 /// can parse `--format=json --calls` without `JSON::ParserError: duplicate key`.
@@ -419,16 +433,18 @@ fn core_singleton_method_redeclaration_no_panic() {
     )
     .unwrap();
 
-    let check = Command::new(env!("CARGO_BIN_EXE_scarp"))
-        .args(["check", "-j1"])
-        .env("BUNDLE_GEMFILE", gemfile())
-        .current_dir(&dir)
-        .output()
-        .expect("run scarp check");
-    assert!(
-        check.status.success(),
-        "scarp check failed: {}",
-        String::from_utf8_lossy(&check.stderr)
+    let status = |command: &[&str]| {
+        Command::new(command[0])
+            .args(&command[1..])
+            .env("BUNDLE_GEMFILE", gemfile())
+            .current_dir(&dir)
+            .output()
+            .expect("run check")
+            .status
+    };
+    assert_eq!(
+        status(&[env!("CARGO_BIN_EXE_scarp"), "check", "-j1"]).code(),
+        status(&["bundle", "exec", "steep", "check", "-j1"]).code(),
     );
 
     let mut count = Count::default();

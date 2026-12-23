@@ -61,7 +61,6 @@ ReturnTypeMismatch	return 1	return#0	t1=::String	t2=::Integer
 SetterReturnTypeMismatch	return 1	return#0	method=x=	t1=::String	t2=::Integer
 BlockBodyTypeMismatch	foo { 1 }	block#0	t1=::String	t2=::Integer
 BlockBodyTypeMismatch	foo do |x|\n 1\nend	block#0	t1=::String	t2=::Integer
-ImplicitBreakValueMismatch	foo { break }	break#0	t1=::String	t2=nil
 UnexpectedJumpValue	def foo\n  next 1\nend	next#0
 ClassModuleMismatch	class Foo::Bar; end	class#0	name=::Foo::Bar
 ClassModuleMismatch	module Foo; end	module#0	name=::Foo

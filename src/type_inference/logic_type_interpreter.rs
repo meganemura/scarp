@@ -78,6 +78,14 @@ fn union_or_bot(types: Vec<Ty>) -> Ty {
     }
 }
 
+/// `LogicTypeInterpreter::RecordDiscriminant`: a variable whose type is a union, read by a literal
+/// key as `value[:kind]`, with the types each member of the union holds under the key. `None` for
+/// a member the key does not tell apart.
+pub struct RecordDiscriminant {
+    name: String,
+    entries: Vec<(Ty, Option<Vec<Ty>>)>,
+}
+
 /// `LogicTypeInterpreter`.
 pub struct LogicTypeInterpreter<'c, 'a> {
     pub subtyping: &'c RefCell<Check<'a>>,
@@ -123,11 +131,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         node: &'a Node,
         ty: Option<NodeType<'a>>,
     ) -> Pair<'a> {
-        let ty = ty.unwrap_or_else(|| {
-            self.typing
-                .node_type_of(node)
-                .unwrap_or_else(|e| e.raise())
-        });
+        let ty = ty.unwrap_or_else(|| self.typing.node_type_of(node).unwrap_or_else(|e| e.raise()));
         let mut ty = match ty {
             NodeType::Env { truthy, falsy, ty } => {
                 let (t, f) = self.factory.partition_union(&ty);
@@ -308,14 +312,14 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             if let Some(t) = &t {
                 truthy_result = LogicResult::new(
                     t.clone(),
-                    truthy_result.env.refine_types(&[], &[(node, t.clone())]),
+                    self.refine_pure_call(&truthy_result.env, node, t),
                     false,
                 );
             }
             if let Some(f) = &f {
                 falsy_result = LogicResult::new(
                     f.clone(),
-                    falsy_result.env.refine_types(&[], &[(node, f.clone())]),
+                    self.refine_pure_call(&falsy_result.env, node, f),
                     false,
                 );
             }
@@ -404,9 +408,10 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             }
             "send" => {
                 if env.node(node).is_some() {
+                    let discriminant = self.record_discriminant(env, node);
                     (
-                        env.refine_types(&[], &[(node, truthy_type.clone())]),
-                        env.refine_types(&[], &[(node, falsy_type.clone())]),
+                        self.refine_pure_call_with(env, node, truthy_type, discriminant.as_ref()),
+                        self.refine_pure_call_with(env, node, falsy_type, discriminant.as_ref()),
                     )
                 } else {
                     (env.clone(), env.clone())
@@ -605,6 +610,139 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             LogicResult::new(ty.clone(), te, false),
             LogicResult::new(ty.clone(), fe, false),
         ))
+    }
+
+    /// `refine_pure_call(env, node, type)`: the pure call `node` has `ty`, and where it reads a
+    /// record's discriminant the record narrows with it.
+    pub fn refine_pure_call(&self, env: &TypeEnv<'a>, node: &'a Node, ty: &Ty) -> TypeEnv<'a> {
+        self.refine_pure_call_with(env, node, ty, self.record_discriminant(env, node).as_ref())
+    }
+
+    fn refine_pure_call_with(
+        &self,
+        env: &TypeEnv<'a>,
+        node: &'a Node,
+        ty: &Ty,
+        discriminant: Option<&RecordDiscriminant>,
+    ) -> TypeEnv<'a> {
+        let mut locals = Vec::new();
+        if let Some(d) = discriminant
+            && let Some(narrowed) = self.narrow_record_receiver(d, ty)
+        {
+            locals.push((d.name.clone(), narrowed));
+        }
+        env.narrow_types(&locals, &[(node, ty.clone())])
+    }
+
+    /// `record_discriminant(env, node)`.
+    fn record_discriminant(&self, env: &TypeEnv<'a>, node: &Node) -> Option<RecordDiscriminant> {
+        if node.children.len() != 3 || node.children[1].sym() != Some("[]") {
+            return None;
+        }
+        let receiver = node.child_node(0).filter(|r| r.ty == "lvar")?;
+        let key_node = node
+            .child_node(2)
+            .filter(|k| matches!(k.ty, "sym" | "str"))?;
+        let name = sym0(receiver)?;
+        let key = node_literal(key_node)?;
+        if SPECIAL_LVAR_NAMES.contains(&name) {
+            return None;
+        }
+        let members = self.union_members(&env.var(name)?, &[])?;
+        let entries = members
+            .into_iter()
+            .map(|member| {
+                let types = self.discriminant_key_types(&member, &key);
+                (member, types)
+            })
+            .collect();
+        Some(RecordDiscriminant {
+            name: name.to_string(),
+            entries,
+        })
+    }
+
+    /// `discriminant_key_types(member, key)`: `None` unless each type under the key is a literal
+    /// or `nil`, since a member with a wider type there may match any value.
+    fn discriminant_key_types(&self, member: &Ty, key: &Lit) -> Option<Vec<Ty>> {
+        let Ty::Record(record) = self.factory.deep_expand_alias(member)? else {
+            return None;
+        };
+        let key_type = record.get(key)?;
+        let mut key_types = self.flat_union(key_type);
+        if !key_types
+            .iter()
+            .all(|t| matches!(t, Ty::Literal(_) | Ty::Nil))
+        {
+            return None;
+        }
+        if record.optional(key) && !key_types.contains(&Ty::Nil) {
+            key_types.push(Ty::Nil);
+        }
+        Some(key_types)
+    }
+
+    /// `factory.flatten_union(factory.deep_expand_alias(type) || type)`.
+    fn flat_union(&self, ty: &Ty) -> Vec<Ty> {
+        let expanded = self.factory.deep_expand_alias(ty);
+        Factory::flatten_union(expanded.as_ref().unwrap_or(ty))
+    }
+
+    /// `narrow_record_receiver(discriminant, type)`: the members whose key can hold `ty`, or
+    /// `None` where that is all of them.
+    fn narrow_record_receiver(&self, discriminant: &RecordDiscriminant, ty: &Ty) -> Option<Ty> {
+        if let Ty::Bot = ty {
+            return Some(Ty::Bot);
+        }
+        let types = self.flat_union(ty);
+        let kept: Vec<Ty> = discriminant
+            .entries
+            .iter()
+            .filter(|(_, key_types)| {
+                key_types
+                    .as_ref()
+                    .is_none_or(|key_types| !self.disjoint(key_types, &types))
+            })
+            .map(|(member, _)| member.clone())
+            .collect();
+        (kept.len() != discriminant.entries.len()).then(|| union_or_bot(kept))
+    }
+
+    /// `union_members(type)`: the members of a union, through the aliases that name a union.
+    fn union_members(&self, ty: &Ty, visited: &[crate::rbs::ast::TypeName]) -> Option<Vec<Ty>> {
+        match ty {
+            Ty::Union(types) => Some(
+                types
+                    .iter()
+                    .flat_map(|t| {
+                        self.union_members(t, visited)
+                            .unwrap_or_else(|| vec![t.clone()])
+                    })
+                    .collect(),
+            ),
+            Ty::Name {
+                kind: NameKind::Alias,
+                name,
+                ..
+            } => {
+                if visited.contains(name) {
+                    return None;
+                }
+                let mut visited = visited.to_vec();
+                visited.push(name.clone());
+                self.union_members(&self.factory.expand_alias(ty), &visited)
+            }
+            _ => None,
+        }
+    }
+
+    /// `disjoint?(key_types, type_expanded)`.
+    fn disjoint(&self, key_types: &[Ty], types: &[Ty]) -> bool {
+        !key_types.iter().any(|k| {
+            types
+                .iter()
+                .any(|t| self.subtyping_ok(k, t) || self.subtyping_ok(t, k))
+        })
     }
 
     /// `decompose_value(node)`: the value node under assignments, and the

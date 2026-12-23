@@ -1,5 +1,5 @@
-//! `RBS::Substitution`: a map from type variables to types, plus the type
-//! that `instance` stands for. Applying it to a type is `types::sub`.
+//! `RBS::Substitution`: a map from type variables to types, plus the types
+//! that `instance` and `class` stand for. Applying it to a type is `types::sub`.
 
 use std::collections::HashMap;
 
@@ -9,6 +9,7 @@ use super::ast::{Type, TypeKind};
 pub struct Subst {
     pub mapping: HashMap<String, Type>,
     pub instance_type: Option<Type>,
+    pub class_type: Option<Type>,
 }
 
 impl Subst {
@@ -17,7 +18,7 @@ impl Subst {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.mapping.is_empty() && self.instance_type.is_none()
+        self.mapping.is_empty() && self.instance_type.is_none() && self.class_type.is_none()
     }
 
     pub fn add(&mut self, from: &str, to: Type) {
@@ -35,11 +36,12 @@ impl Subst {
         s
     }
 
-    /// `Substitution#apply`: only a variable and `instance` change.
+    /// `Substitution#apply`: only a variable, `instance`, and `class` change.
     pub fn apply(&self, t: &Type) -> Type {
         match &t.kind {
             TypeKind::Variable(v) => self.mapping.get(v).cloned().unwrap_or_else(|| t.clone()),
             TypeKind::Instance => self.instance_type.clone().unwrap_or_else(|| t.clone()),
+            TypeKind::Class => self.class_type.clone().unwrap_or_else(|| t.clone()),
             _ => t.clone(),
         }
     }
@@ -52,9 +54,7 @@ impl Subst {
         s
     }
 
-    /// `Substitution#+`: `other`'s types go through `self` when `self` maps
-    /// the same variable. Like the gem, the result has no instance type
-    /// unless one side is empty.
+    /// `Substitution#+`: `other` first, then `self`.
     pub fn plus(&self, other: &Subst) -> Subst {
         if other.is_empty() {
             return self.clone();
@@ -62,14 +62,18 @@ impl Subst {
         if self.is_empty() {
             return other.clone();
         }
-        let mut s = Subst::new();
-        s.mapping = self.mapping.clone();
+        let after = |t: &Type| super::types::sub(t, self);
+        let either = |theirs: &Option<Type>, ours: &Option<Type>| match theirs {
+            Some(t) => Some(after(t)),
+            None => ours.clone(),
+        };
+        let mut s = Subst {
+            mapping: self.mapping.clone(),
+            instance_type: either(&other.instance_type, &self.instance_type),
+            class_type: either(&other.class_type, &self.class_type),
+        };
         for (v, t) in &other.mapping {
-            if self.mapping.contains_key(v) {
-                s.add(v, self.apply(t));
-            } else {
-                s.add(v, t.clone());
-            }
+            s.add(v, after(t));
         }
         s
     }

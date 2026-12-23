@@ -23,14 +23,14 @@ use crate::diagnostic::ruby::Kind as RubyKind;
 use crate::diagnostic::signature::{SignatureDiagnostic, from_rbs_error, syntax_error};
 use crate::interface::EnvHierarchy;
 use crate::project::Steepfile;
-use crate::rbs::ast::{Decl, Member, Signature, TypeName};
+use crate::rbs::ast::Signature;
 use crate::rbs::builder::DefinitionBuilder;
 use crate::rbs::env::{Environment, FileId, SourceFile};
 use crate::rbs::errors::RbsError;
-use crate::rbs::store::DefinitionStore;
 use crate::rbs::loader::{
     CollectionLockfile, LibrarySources, LoadError, Loader, TargetLibraries, lockfile_path_of,
 };
+use crate::rbs::store::DefinitionStore;
 use crate::source::LineIndex;
 use crate::types::subtyping::Check;
 use crate::types::subtyping::cache::Cache;
@@ -84,13 +84,13 @@ impl LoadedTarget<'_, '_> {
         {
             let mut validator = Validator::new(&mut checker, &self.hierarchy.definitions);
             validate_file(&mut validator, self.hierarchy.env, file);
-            for d in validator.errors() {
-                if d.file() == Some(file)
-                    && let Some(lsp) = d.to_lsp(&self.files[i].2)
-                {
-                    out.push(lsp);
-                }
-            }
+            out.extend(
+                validator
+                    .errors()
+                    .iter()
+                    .flat_map(|d| d.in_file(file))
+                    .filter_map(|d| d.to_lsp(&self.files[i].2)),
+            );
         }
         *cache = checker.cache;
         out
@@ -106,20 +106,23 @@ impl LoadedTarget<'_, '_> {
         let mut checker = Check::new(self.hierarchy);
         checker.cache = std::mem::take(cache);
         let mut results = Vec::new();
-        let canonical_base = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+        let canonical_base =
+            std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
         for file in 0..self.base {
             let mut out = Vec::new();
             {
                 let mut validator = Validator::new(&mut checker, &self.hierarchy.definitions);
-                validate_file(&mut validator, self.hierarchy.env, file);
-                let index = self.hierarchy.env.files[file].line_index();
-                for d in validator.errors() {
-                    if d.file() == Some(file)
-                        && let Some(lsp) = d.to_lsp(index)
-                    {
-                        out.push(lsp);
-                    }
+                for source in self.hierarchy.env.sources.iter().filter(|s| s.file == file) {
+                    validator.validate_source(&source.decls);
                 }
+                let index = self.hierarchy.env.files[file].line_index();
+                out.extend(
+                    validator
+                        .errors()
+                        .iter()
+                        .flat_map(|d| d.in_file(file))
+                        .filter_map(|d| d.to_lsp(index)),
+                );
             }
             if !out.is_empty() {
                 let raw = &self.hierarchy.env.files[file].path;
@@ -229,25 +232,27 @@ pub fn stop_keeping_libraries() {
 fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadError> {
     let paths = loader.signature_files()?;
     let kept = LIBRARIES.with(|c| {
-        c.borrow()
-            .as_ref()
-            .and_then(|kept| kept.iter().find(|(p, _)| *p == paths).map(|(_, e)| e.clone()))
+        c.borrow().as_ref().and_then(|kept| {
+            kept.iter()
+                .find(|(p, _)| *p == paths)
+                .map(|(_, e)| e.clone())
+        })
     });
     if kept.is_some() {
         return Ok(kept);
     }
-let env = match cached_libraries(&paths)? {
-    Cached::Resolved(env) => env,
-    Cached::Unresolved => return Ok(None),
-    Cached::Off => {
-        let mut library_env = Environment::new();
-        Loader::load_files(&paths, &mut library_env)?;
-        let Ok(env) = library_env.resolve_type_names() else {
-            return Ok(None);
-        };
-        env
-    }
-};
+    let env = match cached_libraries(&paths)? {
+        Cached::Resolved(env) => env,
+        Cached::Unresolved => return Ok(None),
+        Cached::Off => {
+            let mut library_env = Environment::new();
+            Loader::load_files(&paths, &mut library_env)?;
+            let Ok(env) = library_env.resolve_library() else {
+                return Ok(None);
+            };
+            env
+        }
+    };
     LIBRARIES.with(|c| {
         if let Some(kept) = c.borrow_mut().as_mut() {
             kept.push((paths, env.clone()));
@@ -271,17 +276,17 @@ fn cached_libraries(paths: &[PathBuf]) -> Result<Cached, LoadError> {
     let Some(dir) = env_cache::cache_dir() else {
         return Ok(Cached::Off);
     };
-// A file that does not read leaves the error to `load_files`, which reports the first
-// failing file in order, as without a cache.
-let Some((texts, key)) = env_cache::read_and_key(paths) else {
-    return Ok(Cached::Off);
-};
+    // A file that does not read leaves the error to `load_files`, which reports the first
+    // failing file in order, as without a cache.
+    let Some((texts, key)) = env_cache::read_and_key(paths) else {
+        return Ok(Cached::Off);
+    };
     if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
         return Ok(Cached::Resolved(env));
     }
     let mut library_env = Environment::new();
     Loader::load_texts(paths, &texts, &mut library_env)?;
-    let Ok(env) = library_env.resolve_type_names() else {
+    let Ok(env) = library_env.resolve_library() else {
         return Ok(Cached::Unresolved);
     };
     env_cache::store(&dir, key, &env);
@@ -529,9 +534,17 @@ pub fn load_target(
         });
     }
     let unresolved_env = env;
-    let env = unresolved_env
-        .resolve_new_sources(&library_env)
-        .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
+    let env = if unresolved_env.reopens(&library_env) {
+        let mut library = Environment::new();
+        Loader::load_again(&library_env.files, &mut library)
+            .map_err(|e| format!("cannot load the library signatures again: {e:?}"))?;
+        unresolved_env
+            .with_unresolved_library(library)
+            .and_then(|env| env.resolve_type_names())
+    } else {
+        unresolved_env.resolve_new_sources(&library_env)
+    }
+    .map_err(|e| format!("cannot resolve the signatures: {}", e.class_name()))?;
 
     // "Pre-loading one ancestors" of every class and interface. A target that loads
     // no signature file is never updated, so its library's ancestors are not built up front.
@@ -624,55 +637,15 @@ fn files_path(files: &[(String, String, LineIndex)], i: usize) -> String {
     files[i].0.clone()
 }
 
-/// `TypeCheckService#validate_signature` of a loaded target: the types the
-/// file declares, then its constants, then its globals.
+/// `TypeCheckService#validate_signature` of a loaded target: the declarations of the file.
+/// The master sends a project's file with its text, so the text is resolved again
+/// (`resolve_source`), which does not ask whether the file turns resolution off.
 fn validate_file(validator: &mut Validator, env: &Environment, file: FileId) {
-    let mut names: Vec<TypeName> = Vec::new();
     for source in env.sources.iter().filter(|s| s.file == file) {
-        for d in &source.decls {
-            each_declaration_type_name(d, &mut names);
+        if source.resolve_type_names {
+            validator.validate_source(&source.decls);
+        } else {
+            validator.validate_source(&env.resolve_unresolved_source(source));
         }
-    }
-    for name in &names {
-        validator.validate_declaration(|v| {
-            if name.is_class() {
-                v.validate_one_class(name);
-            } else if name.is_interface() {
-                v.validate_one_interface(name);
-            } else if name.is_alias() {
-                v.validate_one_alias(name);
-            }
-        });
-    }
-    for entry in env.constant_decls.values() {
-        if entry.file == file {
-            validator.validate_declaration(|v| v.validate_one_constant(entry));
-        }
-    }
-    for entry in env.global_decls.values() {
-        if entry.file == file {
-            validator.validate_declaration(|v| v.validate_one_global(entry));
-        }
-    }
-}
-
-/// `Source::RBS#each_declaration_type_name`: a module's nested
-/// declarations before the module, each name once.
-fn each_declaration_type_name(d: &Decl, names: &mut Vec<TypeName>) {
-    let name = match d {
-        Decl::Class { name, members, .. } | Decl::Module { name, members, .. } => {
-            for m in members {
-                if let Member::Decl(inner) = m {
-                    each_declaration_type_name(inner, names);
-                }
-            }
-            name
-        }
-        Decl::Interface { name, .. } | Decl::TypeAlias { name, .. } => name,
-        Decl::ClassAlias { new_name, .. } | Decl::ModuleAlias { new_name, .. } => new_name,
-        Decl::Constant { .. } | Decl::Global { .. } => return,
-    };
-    if !names.contains(name) {
-        names.push(name.clone());
     }
 }

@@ -120,10 +120,6 @@ fn run(fields: &[String], declared: &Declared) -> Option<String> {
             actual: t2(),
             result: result(),
         },
-        "ImplicitBreakValueMismatch" => ImplicitBreakValueMismatch {
-            jump_type: t1(),
-            result: result(),
-        },
         "UnexpectedJump" => UnexpectedJump,
         "UnexpectedJumpValue" => UnexpectedJumpValue,
         "ClassModuleMismatch" => ClassModuleMismatch { name: type_name() },

@@ -1,4 +1,4 @@
-//! The errors the rbs gem 4.2.0 raises while it builds an environment and
+//! The errors the rbs gem 4.3.0 raises while it builds an environment and
 //! its definitions (`errors.rb`), as values with the same data. Steep turns
 //! them into `RBS::*` diagnostics; `message` writes the gem's own text.
 
@@ -323,7 +323,7 @@ impl RbsError {
                 ancestors
                     .iter()
                     .map(|a| match a {
-                        Ancestor::Singleton { name } => format!("singleton({name})"),
+                        Ancestor::Singleton { name, .. } => format!("singleton({name})"),
                         Ancestor::Instance { name, args, .. } if args.is_empty() => name.to_s(),
                         Ancestor::Instance { name, args, .. } => format!("{name}[{}]", ts(args)),
                     })

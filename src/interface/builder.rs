@@ -1,4 +1,4 @@
-//! `Steep::Interface::Builder` of Steep 2.1.0: the shape of every Steep
+//! `Steep::Interface::Builder` of Steep 2.2.0: the shape of every Steep
 //! type, the methods it answers with their overloads, built from the RBS
 //! definitions and rewritten as Steep rewrites them (the logic return types
 //! of `is_a?`, `nil?`, `!`, `===`, `==`, `<`, `<=`, the class `Kernel#class`
@@ -18,7 +18,6 @@ use std::rc::Rc;
 use super::hierarchy::EnvHierarchy;
 use crate::rbs::ast::{Member, MethodKind, TypeName};
 use crate::rbs::definition::{Definition, TypeDef};
-use crate::types::{Factory, Hierarchy};
 use crate::types::builtin::{self, Builtin};
 use crate::types::factory::name_kind;
 use crate::types::function::{Function, Params};
@@ -28,6 +27,7 @@ use crate::types::shape::{
 use crate::types::subtyping::Check;
 use crate::types::subtyping::cache::Cache;
 use crate::types::{Block, FreeVar, Lit, Logic, MethodType, NameKind, Substitution, Ty, TypeParam};
+use crate::types::{Factory, Hierarchy};
 
 /// The caches of one builder. Every lookup copies its answer out, because
 /// building one shape can ask for another (a union's overloads run the
@@ -37,6 +37,9 @@ pub struct Builder {
     object_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     singleton_shape_cache: RefCell<HashMap<TypeName, Option<Shape>>>,
     union_shape_cache: RefCell<HashMap<Ty, Option<Shape>>>,
+    /// The shapes no configuration changes (`closed_shape_cache`). Their joined entries are
+    /// joined once, so the cache also decides how the fresh variables are numbered.
+    closed_shape_cache: RefCell<HashMap<Ty, Shape>>,
     /// The answers of `TypeConstruction#calculate_interface`, by type, config, and privacy.
     /// Steep builds a new substituted shape on every call; building one draws no fresh
     /// variable and the lazy entries it reads are shared, so the shape built the first time
@@ -71,7 +74,12 @@ impl MethodSource for DefinitionMethods {
     }
 
     fn is_private(&self, i: usize) -> bool {
-        self.definition.methods.get_index(i).expect("in range").1.is_private()
+        self.definition
+            .methods
+            .get_index(i)
+            .expect("in range")
+            .1
+            .is_private()
     }
 
     fn convert(&self, i: usize, h: &dyn Hierarchy) -> Rc<Vec<MethodOverload>> {
@@ -193,6 +201,7 @@ impl Builder {
             object_shape_cache: RefCell::default(),
             singleton_shape_cache: RefCell::default(),
             union_shape_cache: RefCell::default(),
+            closed_shape_cache: RefCell::default(),
             interface_cache: RefCell::default(),
             subtyping_cache: RefCell::default(),
         }
@@ -204,6 +213,7 @@ impl Builder {
         self.object_shape_cache.borrow_mut().clear();
         self.singleton_shape_cache.borrow_mut().clear();
         self.union_shape_cache.borrow_mut().clear();
+        self.closed_shape_cache.borrow_mut().clear();
         self.interface_cache.borrow_mut().clear();
         *self.subtyping_cache.borrow_mut() = Cache::default();
     }
@@ -225,6 +235,9 @@ impl Builder {
 
     /// `shape(type, config)`.
     pub fn shape(&self, h: &EnvHierarchy<'_>, ty: &Ty, config: &BuilderConfig) -> Option<Shape> {
+        if self.closed_shape(h, ty) {
+            return self.cached_raw_shape(h, ty, config);
+        }
         let shape = self.raw_shape(h, ty, config)?;
         // Steep skips the substitution when the type names `self`: the
         // shape already says what `self` is.
@@ -235,6 +248,61 @@ impl Builder {
             Some(s) => shape.subst(&s, None),
             None => shape,
         })
+    }
+
+    /// `closed_shape?`: the shape is the same whatever the configuration.
+    fn closed_shape(&self, h: &EnvHierarchy<'_>, ty: &Ty) -> bool {
+        self.closed_shape_cache.borrow().contains_key(ty)
+            || (ty.free_variables().is_empty() && Self::config_free_shape(h, ty))
+    }
+
+    /// `cached_raw_shape`.
+    fn cached_raw_shape(
+        &self,
+        h: &EnvHierarchy<'_>,
+        ty: &Ty,
+        config: &BuilderConfig,
+    ) -> Option<Shape> {
+        if !self.closed_shape(h, ty) {
+            return self.raw_shape(h, ty, config);
+        }
+        if let Some(s) = self.closed_shape_cache.borrow().get(ty) {
+            return Some(s.clone());
+        }
+        let shape = self.raw_shape(h, ty, config)?;
+        self.closed_shape_cache
+            .borrow_mut()
+            .insert(ty.clone(), shape.clone());
+        Some(shape)
+    }
+
+    /// `config_free_shape?`.
+    fn config_free_shape(h: &EnvHierarchy<'_>, ty: &Ty) -> bool {
+        match ty {
+            Ty::Name {
+                kind: NameKind::Instance | NameKind::Singleton,
+                ..
+            }
+            | Ty::Literal(_)
+            | Ty::Nil
+            | Ty::Boolean
+            | Ty::Logic(_)
+            | Ty::Proc(_)
+            | Ty::Tuple(_)
+            | Ty::Record(_) => true,
+            Ty::Union(ts) | Ty::Intersection(ts) => {
+                ts.iter().all(|t| Self::config_free_shape(h, t))
+            }
+            Ty::Name {
+                kind: NameKind::Alias,
+                ..
+            } => {
+                // The free variables of an alias do not include those of its expansion.
+                let expanded = h.factory().expand_alias(ty);
+                expanded.free_variables().is_empty() && Self::config_free_shape(h, &expanded)
+            }
+            _ => false,
+        }
     }
 
     fn raw_shape(&self, h: &EnvHierarchy<'_>, ty: &Ty, config: &BuilderConfig) -> Option<Shape> {
@@ -314,7 +382,7 @@ impl Builder {
                         }
                         None => {
                             for t in &types {
-                                shapes.push(self.raw_shape(h, t, config)?);
+                                shapes.push(self.cached_raw_shape(h, t, config)?);
                             }
                         }
                     }
@@ -331,7 +399,7 @@ impl Builder {
             Ty::Intersection(types) => {
                 let shapes = types
                     .iter()
-                    .map(|t| self.raw_shape(h, t, config))
+                    .map(|t| self.cached_raw_shape(h, t, config))
                     .collect::<Option<Vec<_>>>()?;
                 Some(intersection_shape(h, ty, shapes))
             }
@@ -345,7 +413,10 @@ impl Builder {
                 if expanded == *ty {
                     return None;
                 }
-                Some(self.raw_shape(h, &expanded, config)?.with_type(ty.clone()))
+                Some(
+                    self.cached_raw_shape(h, &expanded, config)?
+                        .with_type(ty.clone()),
+                )
             }
             Ty::Literal(l) => {
                 let back = Ty::literal_back_type(l);
@@ -679,18 +750,19 @@ impl Builder {
         if let Some(s) = self.object_shape_cache.borrow().get(name) {
             return s.clone();
         }
-        let shape =
-            match name_kind(name) {
-                NameKind::Instance => h.definitions.build_instance(name).ok().map(|d| {
-                    self.definition_shape(Ty::Bot, &d, Some(Ty::singleton(name.clone())))
-                }),
-                NameKind::Interface => h
-                    .definitions
-                    .build_interface(name)
-                    .ok()
-                    .map(|d| self.definition_shape(Ty::Bot, &d, None)),
-                _ => None,
-            };
+        let shape = match name_kind(name) {
+            NameKind::Instance => h
+                .definitions
+                .build_instance(name)
+                .ok()
+                .map(|d| self.definition_shape(Ty::Bot, &d, Some(Ty::singleton(name.clone())))),
+            NameKind::Interface => h
+                .definitions
+                .build_interface(name)
+                .ok()
+                .map(|d| self.definition_shape(Ty::Bot, &d, None)),
+            _ => None,
+        };
         self.object_shape_cache
             .borrow_mut()
             .insert(name.clone(), shape.clone());
@@ -826,8 +898,8 @@ impl Builder {
         (!out.is_empty()).then_some(out)
     }
 
-    /// `MethodOverload.new`: the definitions sorted by `"<file>:<start>"`, as
-    /// a string, and without duplicates.
+    /// `MethodOverload.new`: the definitions sorted by file and position, and without
+    /// duplicates.
     fn overload(
         &self,
         h: &EnvHierarchy<'_>,
@@ -837,13 +909,9 @@ impl Builder {
         let key = |d: &TypeDef| {
             let loc = d.ty.loc;
             let file = h.env.file(loc.file as usize);
-            format!(
-                "{}:{}",
-                file.path.display(),
-                file.line_index().char_pos(loc.start)
-            )
+            (file.path.to_string_lossy().into_owned(), loc.start)
         };
-        let mut keyed: Vec<(String, std::sync::Arc<TypeDef>)> =
+        let mut keyed: Vec<((String, usize), std::sync::Arc<TypeDef>)> =
             defs.into_iter().map(|d| (key(&d), d)).collect();
         keyed.sort_by(|a, b| a.0.cmp(&b.0));
         let mut method_defs: Vec<std::sync::Arc<TypeDef>> = Vec::new();

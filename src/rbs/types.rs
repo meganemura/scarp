@@ -1,5 +1,5 @@
 //! Operations on the RBS tree that the environment and definition layers
-//! need, ported from the rbs gem 4.2.0 (`types.rb`, `method_type.rb`,
+//! need, ported from the rbs gem 4.3.0 (`types.rb`, `method_type.rb`,
 //! `type_name.rb`, `namespace.rb`, `ast/type_param.rb`): name kinds and
 //! prefixes, structural equality, `to_s`, `sub`, `map_type`,
 //! `map_type_name`, `each_type`, `free_variables`, and the type parameter
@@ -47,11 +47,13 @@ impl Namespace {
     /// `Namespace#to_type_name`; `None` for an empty namespace.
     pub fn to_type_name(&self) -> Option<TypeName> {
         let (name, path) = self.path.split_last()?;
-        Some(crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
-            absolute: self.absolute,
-            path: path.to_vec(),
-            name: name.clone(),
-        }))
+        Some(crate::rbs::ast::TypeName::from_data(
+            crate::rbs::ast::TypeNameData {
+                absolute: self.absolute,
+                path: path.to_vec(),
+                name: name.clone(),
+            },
+        ))
     }
 
     /// `Namespace#ascend`: this namespace, then each parent down to the empty one.
@@ -991,10 +993,9 @@ pub fn sub(t: &Type, s: &Subst) -> Type {
         return t.clone();
     }
     match &t.kind {
-        TypeKind::Variable(_) | TypeKind::Instance => s.apply(t),
+        TypeKind::Variable(_) | TypeKind::Instance | TypeKind::Class => s.apply(t),
         TypeKind::Bool
         | TypeKind::Bot
-        | TypeKind::Class
         | TypeKind::Nil
         | TypeKind::SelfType
         | TypeKind::Top
@@ -1027,12 +1028,14 @@ pub fn method_type_sub(m: &MethodType, s: &Subst) -> MethodType {
             .map(|p| type_param_map_type(p, &mut |b| map_type(b, &mut |t| sub(t, &s))))
             .collect(),
         func: func_sub(&m.func, &s),
-        block: m.block.as_ref().map(|b| Box::new(Block {
-            func: func_sub(&b.func, &s),
-            required: b.required,
-            self_type: b.self_type.as_ref().map(|t| sub(t, &s)),
-            loc: Loc::default(),
-        })),
+        block: m.block.as_ref().map(|b| {
+            Box::new(Block {
+                func: func_sub(&b.func, &s),
+                required: b.required,
+                self_type: b.self_type.as_ref().map(|t| sub(t, &s)),
+                loc: Loc::default(),
+            })
+        }),
         loc: m.loc,
     }
 }

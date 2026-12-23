@@ -150,7 +150,7 @@ fn first_difference(steep: &str, scarp: &str) -> String {
 #[test]
 fn fixtures_match_steeps_type_check_service() {
     let Some(core) = factory_core() else {
-        eprintln!("skipped: the rbs gem 4.2.0 is not installed");
+        eprintln!("skipped: the rbs gem 4.3.0 is not installed");
         return;
     };
     let dir = Path::new(ROOT).join("test/fixtures/type_check_service");
@@ -222,7 +222,7 @@ fn prism_error_sources(out_dir: &Path) -> Vec<String> {
 #[test]
 fn syntax_errors_match_steeps_on_prisms_error_fixtures() {
     let Some(core) = factory_core() else {
-        eprintln!("skipped: the rbs gem 4.2.0 is not installed");
+        eprintln!("skipped: the rbs gem 4.3.0 is not installed");
         return;
     };
     let dir = std::env::temp_dir().join(format!("scarp-syntax-errors-{}", std::process::id()));

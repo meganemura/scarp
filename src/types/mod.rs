@@ -4,7 +4,7 @@
 //! (`Steep::Subtyping`).
 //!
 //! The boundary: declarations come in only through `Hierarchy`, which the
-//! environment implements. Each file follows one Ruby file of Steep 2.1.0,
+//! environment implements. Each file follows one Ruby file of Steep 2.2.0,
 //! so a disagreement with Steep points at one place.
 
 pub mod block;

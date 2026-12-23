@@ -406,7 +406,13 @@ impl<'a> Dumper<'a> {
                 self.type_params(type_params),
                 self_types
                     .iter()
-                    .map(|s| format!("({} [{}])", s.name.to_s(), self.tys(&s.args)))
+                    .map(|s| {
+                        if s.singleton {
+                            format!("(singleton {}){}", s.name.to_s(), self.l(s.loc))
+                        } else {
+                            format!("({} [{}])", s.name.to_s(), self.tys(&s.args))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(" "),
                 self.anns(annotations),
@@ -521,10 +527,11 @@ impl<'a> Dumper<'a> {
         }
     }
 
-pub fn signature(&mut self, s: &Signature) {
-    if let Some(value) = s.resolve_type_names {
-        self.out.push_str(&format!("(resolve-type-names {value})\n"));
-    }
+    pub fn signature(&mut self, s: &Signature) {
+        if let Some(value) = s.resolve_type_names {
+            self.out
+                .push_str(&format!("(resolve-type-names {value})\n"));
+        }
         for u in &s.uses {
             let v: Vec<String> = u
                 .iter()
@@ -565,4 +572,16 @@ pub fn dump(src: &str, s: &Signature) -> String {
     };
     d.signature(s);
     d.out
+}
+
+/// A parse error, as `test/support/rbs_dump.rb` prints the gem's.
+pub fn dump_error(src: &str, e: &super::convert::ParseError) -> String {
+    let idx = LineIndex::new(src);
+    format!(
+        "(error {} {})@{}-{}\n",
+        q(&e.message),
+        e.token_type,
+        idx.char_pos(e.token.start),
+        idx.char_pos(e.token.end)
+    )
 }

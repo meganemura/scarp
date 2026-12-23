@@ -1,4 +1,4 @@
-//! Steep's interface builder, ported, must build the shapes Steep 2.1.0
+//! Steep's interface builder, ported, must build the shapes Steep 2.2.0
 //! builds: for every class, module, and interface of core and of
 //! `test/steep_types/subtyping.rbs`, and for the types of
 //! `test/steep_types/shapes.txt` (unions, intersections, tuples, records,

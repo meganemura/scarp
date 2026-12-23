@@ -1,4 +1,4 @@
-# Type checks Ruby files with Steep 2.1.0's TypeCheckService.type_check and prints every Ruby
+# Type checks Ruby files with Steep 2.2.0's TypeCheckService.type_check and prints every Ruby
 # diagnostic of each, in the form `scarp steep-typecheck` prints (src/construction/debug.rs):
 #
 #   bundle exec ruby test/support/steep_typecheck.rb [--sig PATH]... [--lib NAME]... FILE...

@@ -1,4 +1,4 @@
-# Prints, from Steep 2.1.0 driven in-process the way a tool that embeds it does, the Ruby files
+# Prints, from Steep 2.2.0 driven in-process the way a tool that embeds it does, the Ruby files
 # of `scarp check --format=json` (docs/json-output.md) in the same text, so
 # `tests/json_output_parity.rs` can compare the two line by line.
 #
@@ -326,8 +326,9 @@ calls = {}
 reruns = []
 ruby_paths.each do |path, target|
   counter = fresh_counter
-  diagnostics = service.typecheck_source(path: path, target: target) || []
-  file = service.source_files[path]
+  # 2.2 hands the typing back and keeps none itself.
+  file = service.typecheck_source(path: path, target: target) || service.source_files[path]
+  diagnostics = file.diagnostics || []
   group = project.group_for_source_path(path) || target
   formatter = Steep::Diagnostic::LSPFormatter.new(group.code_diagnostics_config)
   typing = file.typing

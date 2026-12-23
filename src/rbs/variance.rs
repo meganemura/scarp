@@ -1,4 +1,4 @@
-//! `RBS::VarianceCalculator` of the rbs gem 4.2.0: in which positions
+//! `RBS::VarianceCalculator` of the rbs gem 4.3.0: in which positions
 //! (covariant, contravariant, invariant) a type uses each type variable.
 //! The definition builder checks the result against the declared variance
 //! of a class's parameters. It reads the parameters' variance from the

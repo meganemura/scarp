@@ -1,4 +1,4 @@
-# Prints what Steep 2.1.0's type layer makes of RBS types and method types,
+# Prints what Steep 2.2.0's type layer makes of RBS types and method types,
 # in the text form that `scarp steep-types` prints (src/types/debug.rs).
 # Run with the Steep and rbs gems of the Gemfile:
 #
@@ -89,7 +89,8 @@ module SteepTypes
 end
 
 env = RBS::Environment.from_loader(RBS::EnvironmentLoader.new).resolve_type_names
-factory = Steep::AST::Types::Factory.new(builder: RBS::DefinitionBuilder.new(env: env))
+# The cases write relative names, which the plain factory of 2.2 reads as untyped.
+factory = Steep::AST::Types::Factory.new(builder: RBS::DefinitionBuilder.new(env: env)).for_unresolved_type_names
 
 File.foreach(ARGV.fetch(0), chomp: true) do |l|
   next if l.empty?

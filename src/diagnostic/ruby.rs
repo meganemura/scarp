@@ -89,10 +89,6 @@ pub enum Kind {
         actual: Ty,
         result: Res,
     },
-    ImplicitBreakValueMismatch {
-        jump_type: Ty,
-        result: Res,
-    },
     UnexpectedJump,
     UnexpectedJumpValue,
     ClassModuleMismatch {
@@ -391,7 +387,6 @@ impl Kind {
             BlockTypeMismatch { .. } => "BlockTypeMismatch",
             BlockBodyTypeMismatch { .. } => "BlockBodyTypeMismatch",
             BreakTypeMismatch { .. } => "BreakTypeMismatch",
-            ImplicitBreakValueMismatch { .. } => "ImplicitBreakValueMismatch",
             UnexpectedJump => "UnexpectedJump",
             UnexpectedJumpValue => "UnexpectedJumpValue",
             ClassModuleMismatch { .. } => "ClassModuleMismatch",
@@ -554,9 +549,6 @@ impl RubyDiagnostic {
                     "Cannot break with a value of type `{actual}` because type `{expected}` is assumed"
                 )
             }
-            ImplicitBreakValueMismatch { jump_type, .. } => format!(
-                "Breaking without a value may result an error because a value of type `{jump_type}` is expected"
-            ),
             UnexpectedJump => "Cannot jump from here".into(),
             UnexpectedJumpValue => format!("The value given to {} will be ignored", node_type()),
             ClassModuleMismatch { name } => match node_type() {
@@ -766,7 +758,6 @@ impl RubyDiagnostic {
             | BlockTypeMismatch { result, .. }
             | BlockBodyTypeMismatch { result, .. }
             | BreakTypeMismatch { result, .. }
-            | ImplicitBreakValueMismatch { result, .. }
             | MethodReturnTypeAnnotationMismatch { result, .. }
             | MethodBodyTypeMismatch { result, .. }
             | SetterBodyTypeMismatch { result, .. }

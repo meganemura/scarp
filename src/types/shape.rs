@@ -95,7 +95,10 @@ impl MethodOverload {
 
 /// Ruby's `Array#==` over `TypeDef#==`.
 pub fn same_defs(a: &[std::sync::Arc<TypeDef>], b: &[std::sync::Arc<TypeDef>]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x.same(y))
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| std::sync::Arc::ptr_eq(x, y) || x.same(y))
 }
 
 impl PartialEq for MethodOverload {
@@ -374,10 +377,7 @@ impl DefinitionTable {
                         )))
                     })
                     .clone(),
-                None => Rc::new(LazyOverloads::new(Pending::Convert(
-                    self.source.clone(),
-                    i,
-                ))),
+                None => Rc::new(LazyOverloads::new(Pending::Convert(self.source.clone(), i))),
             };
             Box::new(Slot {
                 entry: Entry {
@@ -514,10 +514,7 @@ impl Methods {
             ),
             Table::Definition(t) => {
                 if public_only {
-                    Box::new(
-                        t.names()
-                            .filter(move |n| t.slot_private(n) == Some(false)),
-                    )
+                    Box::new(t.names().filter(move |n| t.slot_private(n) == Some(false)))
                 } else {
                     Box::new(t.names())
                 }
@@ -733,9 +730,7 @@ impl Methods {
             return true;
         }
         match self.slot(name) {
-            Some(Slot {
-                lazy: Some(l), ..
-            }) => l.value.get().is_none_or(|v| v.is_some()),
+            Some(Slot { lazy: Some(l), .. }) => l.value.get().is_none_or(|v| v.is_some()),
             Some(Slot { entry, lazy: None }) => entry.has_method_type(),
             None => false,
         }
@@ -748,7 +743,8 @@ impl DefinitionTable {
         if let Some(s) = self.own.get_by(name) {
             return Some(s.entry.private_method);
         }
-        self.source_position(name).map(|i| self.source.is_private(i))
+        self.source_position(name)
+            .map(|i| self.source.is_private(i))
     }
 }
 

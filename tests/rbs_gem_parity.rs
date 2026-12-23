@@ -19,12 +19,9 @@ fn rbs_gem_dir() -> Option<String> {
         .then(|| String::from_utf8(out.stdout).unwrap())
 }
 
-fn rbs_files(dir: &str) -> Vec<String> {
+fn rbs_files(dirs: &[String]) -> Vec<String> {
     let mut v = Vec::new();
-    let mut stack = vec![
-        std::path::PathBuf::from(format!("{dir}/core")),
-        std::path::PathBuf::from(format!("{dir}/stdlib")),
-    ];
+    let mut stack: Vec<_> = dirs.iter().map(std::path::PathBuf::from).collect();
     while let Some(p) = stack.pop() {
         for e in std::fs::read_dir(&p).unwrap() {
             let path = e.unwrap().path();
@@ -45,16 +42,32 @@ fn core_and_stdlib_match_the_gem() {
         eprintln!("skipped: the rbs gem is not installed (run `bundle install`)");
         return;
     };
-    let files = rbs_files(&dir);
+    let files = rbs_files(&[format!("{dir}/core"), format!("{dir}/stdlib")]);
     assert!(files.len() > 200, "found {} files", files.len());
+    compare(&files);
+}
+
+/// The syntax the crate's parser reads in another way than the gem, or refuses with another
+/// error.
+#[test]
+fn the_syntax_fixtures_match_the_gem() {
+    if rbs_gem_dir().is_none() {
+        eprintln!("skipped: the rbs gem is not installed (run `bundle install`)");
+        return;
+    }
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/test/fixtures/rbs-syntax");
+    compare(&rbs_files(&[dir.to_string()]));
+}
+
+fn compare(files: &[String]) {
     let ours = Command::new(env!("CARGO_BIN_EXE_scarp"))
         .arg("rbs-dump")
-        .args(&files)
+        .args(files)
         .output()
         .unwrap();
     let gem = Command::new("bundle")
         .args(["exec", "ruby", "test/support/rbs_dump.rb"])
-        .args(&files)
+        .args(files)
         .env("LANG", "C.UTF-8")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()

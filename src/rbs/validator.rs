@@ -1,4 +1,4 @@
-//! `RBS::Validator` of the rbs gem 4.2.0: the checks of a type as written
+//! `RBS::Validator` of the rbs gem 4.3.0: the checks of a type as written
 //! (every name declared, every application of the right arity), of a type
 //! alias (not recursive through unions, regular, its variance honored), of
 //! type parameter bounds (no cycle), and of a class or module alias.
@@ -56,16 +56,23 @@ impl<'b, 'e> Validator<'b, 'e> {
         name: &TypeName,
         location: Option<Location>,
     ) -> Result<(), Box<RbsError>> {
-        let name = if name.absolute {
+        let absolute = if name.absolute {
             name.clone()
         } else {
             name.absolute()
         };
-        if self.env().type_name(&self.env().normalize_type_name(&name)) {
+        // To 4.4 a relative name is one the resolution left unresolved, and the type at the top
+        // level with that name is another one.
+        let resolved = name.absolute || !super::gem_version::is_4_4();
+        if resolved
+            && self
+                .env()
+                .type_name(&self.env().normalize_type_name(&absolute))
+        {
             Ok(())
         } else {
             Err(RbsError::NoTypeFound {
-                type_name: name,
+                type_name: name.clone(),
                 location,
             }
             .into())

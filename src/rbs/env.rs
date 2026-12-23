@@ -1,4 +1,4 @@
-//! `RBS::Environment` of the rbs gem 4.2.0: the declarations of every loaded
+//! `RBS::Environment` of the rbs gem 4.3.0: the declarations of every loaded
 //! signature file, by kind and name, with the merged class and module
 //! entries, the name normalization through class aliases, and
 //! `resolve_type_names`, which writes every type name absolute.
@@ -184,15 +184,17 @@ impl ClassEntry {
                     Some(s) if !self_types.is_empty() => ModuleSelf {
                         name: st.name.clone(),
                         args: st.args.iter().map(|t| types::sub(t, s)).collect(),
+                        singleton: st.singleton,
                         loc: st.loc,
                     },
                     _ => st.clone(),
                 };
                 // `uniq` compares name and args, not the location.
-                if !out
-                    .iter()
-                    .any(|(o, _)| o.name == st.name && types::types_eq(&o.args, &st.args))
-                {
+                if !out.iter().any(|(o, _)| {
+                    o.singleton == st.singleton
+                        && o.name == st.name
+                        && types::types_eq(&o.args, &st.args)
+                }) {
                     out.push((st, d.file));
                 }
             }
@@ -332,6 +334,11 @@ pub struct Environment {
     /// The names of class aliases whose old name did not resolve, which take a resolver of
     /// the whole environment to explain. Behind a lock: worker threads share an environment.
     normalize_module_name_cache: Mutex<HashMap<TypeName, Option<TypeName>>>,
+    /// What the names of a library environment depend on that it does not declare: each name
+    /// its resolution tested and did not find, and each namespace a wildcard `use` read, as
+    /// sorted hashes (`resolve_library`). A clash of two hashes costs a second resolution and
+    /// changes no answer.
+    pub(super) open_names: Arc<Vec<u64>>,
 }
 
 // The worker threads of `scarp check` share one environment per target.
@@ -353,6 +360,7 @@ impl Clone for Environment {
             global_decls: self.global_decls.clone(),
             class_alias_decls: self.class_alias_decls.clone(),
             normalize_module_name_cache: Mutex::default(),
+            open_names: self.open_names.clone(),
         }
     }
 }
@@ -586,23 +594,23 @@ impl Environment {
     /// Adds a file, as `add_source` adds a `Source::RBS`: its declarations
     /// are entered one by one, and the first duplicate stops it, leaving
     /// the ones before it in place.
-/// The environment resolution builds from `files`, given what it resolved of each: the
-/// same `add_source_in` calls, in the same order. `env_cache` reads such sources back.
-pub(crate) fn from_resolved_sources(
-    files: Vec<Arc<SourceFile>>,
-    sources: Vec<(FileId, Vec<Vec<UseClause>>, Vec<Decl>, bool)>,
-) -> Result<Environment, Box<RbsError>> {
-    let mut env = Environment {
-        files,
-        ..Environment::default()
-    };
-    for (file, uses, decls, resolve) in sources {
-        env.add_source_in(file, uses, decls, resolve)?;
+    /// The environment resolution builds from `files`, given what it resolved of each: the
+    /// same `add_source_in` calls, in the same order. `env_cache` reads such sources back.
+    pub(crate) fn from_resolved_sources(
+        files: Vec<Arc<SourceFile>>,
+        sources: Vec<(FileId, Vec<Vec<UseClause>>, Vec<Decl>, bool)>,
+    ) -> Result<Environment, Box<RbsError>> {
+        let mut env = Environment {
+            files,
+            ..Environment::default()
+        };
+        for (file, uses, decls, resolve) in sources {
+            env.add_source_in(file, uses, decls, resolve)?;
+        }
+        Ok(env)
     }
-    Ok(env)
-}
 
-pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
+    pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box<RbsError>> {
         let id = self.files.len();
         self.files.push(Arc::new(file));
         let resolve = sig.resolve_type_names.unwrap_or(true);
@@ -772,11 +780,8 @@ pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box
         self.resolve_type_names_after(Some(resolved))
     }
 
-    fn resolve_type_names_after(
-        &self,
-        resolved: Option<&Environment>,
-    ) -> Result<Environment, Box<RbsError>> {
-        let resolver = TypeNameResolver::build(self);
+    /// `UseMap::Table#compute_children` over every declared type name.
+    fn use_table(&self) -> UseTable {
         let mut table = UseTable::default();
         for k in self
             .class_decls
@@ -793,6 +798,114 @@ pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box
                     .push(k.clone());
             }
         }
+        table
+    }
+
+    /// The declarations of a file that turns resolution off, resolved in this environment as
+    /// if it did not. `SignatureService#resolve_source` does so: it validates the text of a
+    /// project's file and never asks for the directive.
+    pub fn resolve_unresolved_source(&self, source: &Source) -> Vec<Arc<Decl>> {
+        let table = self.use_table();
+        Self::resolved_decls(&TypeNameResolver::build(self), &table, source)
+            .into_iter()
+            .map(Arc::new)
+            .collect()
+    }
+
+    fn resolved_decls(resolver: &TypeNameResolver, table: &UseTable, source: &Source) -> Vec<Decl> {
+        let mut map = UseMap::default();
+        for clauses in &source.uses {
+            for c in clauses {
+                map.build_map(c, table);
+            }
+        }
+        let r = Resolution {
+            resolver,
+            map: &map,
+        };
+        source
+            .decls
+            .iter()
+            .map(|d| r.declaration(d, &None, &Namespace::root()))
+            .collect()
+    }
+
+    /// `resolve_type_names(dependencies:)` of a library environment: resolved, with what a
+    /// file added later can change (`open_names`).
+    pub fn resolve_library(&self) -> Result<Environment, Box<RbsError>> {
+        let resolver = TypeNameResolver::build(self).recording();
+        let mut env = self.resolve_type_names_with(&resolver, None)?;
+        let mut open: Vec<u64> = resolver.into_missed().iter().map(name_hash).collect();
+        for source in self.sources.iter().filter(|s| s.resolve_type_names) {
+            for clause in source.uses.iter().flatten() {
+                if let UseClause::Wildcard { namespace } = clause {
+                    open.push(namespace_hash(&namespace.1));
+                }
+            }
+        }
+        open.sort_unstable();
+        open.dedup();
+        env.open_names = Arc::new(open);
+        Ok(env)
+    }
+
+    /// Whether a name this environment adds to `library`, which it was made from, is one the
+    /// library's files looked for (`TypeNameDependencies#affected_paths`).
+    pub fn reopens(&self, library: &Environment) -> bool {
+        let open = |name: &TypeName| {
+            let has = |h: u64| library.open_names.binary_search(&h).is_ok();
+            has(name_hash(name)) || has(namespace_hash(&name.path))
+        };
+        macro_rules! added {
+            ($($table:ident),*) => {
+                $(self.$table.keys().any(|n| !library.$table.contains_key(n) && open(n)))||*
+            };
+        }
+        added!(
+            class_decls,
+            class_alias_decls,
+            interface_decls,
+            type_alias_decls
+        )
+    }
+
+    /// This environment with its first files, a library's, as `library` has them: not yet
+    /// resolved. Steep replaces only the files that looked for an added name; a file that did
+    /// not resolves to what it was, so resolving them all gives the same environment.
+    pub fn with_unresolved_library(
+        &self,
+        library: Environment,
+    ) -> Result<Environment, Box<RbsError>> {
+        let kept = library.sources.len();
+        let mut env = Environment {
+            files: self.files.clone(),
+            ..library
+        };
+        for source in &self.sources[kept..] {
+            let decls = source.decls.iter().map(|d| (**d).clone()).collect();
+            env.add_source_in(
+                source.file,
+                source.uses.clone(),
+                decls,
+                source.resolve_type_names,
+            )?;
+        }
+        Ok(env)
+    }
+
+    fn resolve_type_names_after(
+        &self,
+        resolved: Option<&Environment>,
+    ) -> Result<Environment, Box<RbsError>> {
+        self.resolve_type_names_with(&TypeNameResolver::build(self), resolved)
+    }
+
+    fn resolve_type_names_with(
+        &self,
+        resolver: &TypeNameResolver,
+        resolved: Option<&Environment>,
+    ) -> Result<Environment, Box<RbsError>> {
+        let table = self.use_table();
         let (mut env, kept) = match resolved {
             Some(r) => (
                 Environment {
@@ -805,6 +918,7 @@ pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box
                     global_decls: r.global_decls.clone(),
                     class_alias_decls: r.class_alias_decls.clone(),
                     normalize_module_name_cache: Mutex::default(),
+                    open_names: Arc::default(),
                 },
                 r.sources.len(),
             ),
@@ -824,25 +938,28 @@ pub fn add_source(&mut self, file: SourceFile, sig: Signature) -> Result<(), Box
                 env.add_source_in(source.file, source.uses.clone(), decls, false)?;
                 continue;
             }
-            let mut map = UseMap::default();
-            for clauses in &source.uses {
-                for c in clauses {
-                    map.build_map(c, &table);
-                }
-            }
-            let r = Resolution {
-                resolver: &resolver,
-                map: &map,
-            };
-            let decls = source
-                .decls
-                .iter()
-                .map(|d| r.declaration(d, &None, &Namespace::root()))
-                .collect();
+            let decls = Self::resolved_decls(resolver, &table, source);
             env.add_source_in(source.file, source.uses.clone(), decls, true)?;
         }
         Ok(env)
     }
+}
+
+fn name_hash(name: &TypeName) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    name.path.hash(&mut h);
+    name.name.hash(&mut h);
+    h.finish()
+}
+
+/// Of the names directly under a namespace, apart from the hash of any one name.
+fn namespace_hash(path: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    0xa5u8.hash(&mut h);
+    path.hash(&mut h);
+    h.finish()
 }
 
 /// `UseMap::Table`: the known type names under each namespace.
@@ -1046,6 +1163,7 @@ impl Resolution<'_> {
                         .map(|s| ModuleSelf {
                             name: self.name(&s.name, &inner),
                             args: self.types(&s.args, &inner),
+                            singleton: s.singleton,
                             loc: s.loc,
                         })
                         .collect(),

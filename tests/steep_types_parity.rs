@@ -1,5 +1,5 @@
 //! Steep's type layer, ported, must print every type and method type the
-//! rbs gem ships as Steep 2.1.0 prints it, and normalise unions,
+//! rbs gem ships as Steep 2.2.0 prints it, and normalise unions,
 //! intersections, and substitutions as Steep does. This runs Steep.
 
 use std::process::Command;

@@ -139,11 +139,31 @@ pub struct SignatureDiagnostic {
     /// `None` where Steep's diagnostic has no location; Steep raises on one
     /// when it reports it, so it is never reported.
     pub location: Option<Loc>,
+    /// `related_locations`: the other places the same error is about.
+    pub related_locations: Vec<Loc>,
 }
 
 impl SignatureDiagnostic {
     pub fn new(kind: Kind, location: Option<Loc>) -> SignatureDiagnostic {
-        SignatureDiagnostic { kind, location }
+        SignatureDiagnostic {
+            kind,
+            location,
+            related_locations: Vec::new(),
+        }
+    }
+
+    /// The diagnostic at each of its places in `file`: a duplicated method may be found from
+    /// a file that does not hold the first definition.
+    pub fn in_file(&self, file: FileId) -> impl Iterator<Item = SignatureDiagnostic> + '_ {
+        self.location
+            .iter()
+            .chain(&self.related_locations)
+            .filter(move |l| l.file as FileId == file)
+            .map(|l| SignatureDiagnostic {
+                kind: self.kind.clone(),
+                location: Some(*l),
+                related_locations: Vec::new(),
+            })
     }
 
     /// `error_name`: the class name, which `diagnostic_code` prefixes with `RBS::`.
@@ -527,13 +547,16 @@ pub fn from_rbs_error(error: &RbsError) -> Option<SignatureDiagnostic> {
             self_type,
             method_name,
             members,
-        } => d(
-            Kind::DuplicatedMethodDefinition {
-                class_name: self_type_name(self_type)?,
-                method_name: method_name.clone(),
-            },
-            members.first().copied(),
-        ),
+        } => Some(SignatureDiagnostic {
+            related_locations: members.iter().skip(1).copied().collect(),
+            ..SignatureDiagnostic::new(
+                Kind::DuplicatedMethodDefinition {
+                    class_name: self_type_name(self_type)?,
+                    method_name: method_name.clone(),
+                },
+                members.first().copied(),
+            )
+        }),
         E::DuplicatedInterfaceMethodDefinition {
             self_type,
             method_name,
@@ -685,7 +708,7 @@ fn self_type_name(t: &crate::rbs::ast::Type) -> Option<TypeName> {
 /// An ancestor as `RecursiveAncestor#header_line` writes it.
 fn ancestor_to_s(a: &Ancestor) -> String {
     match a {
-        Ancestor::Singleton { name } => format!("singleton({name})"),
+        Ancestor::Singleton { name, .. } => format!("singleton({name})"),
         Ancestor::Instance { name, args, .. } if args.is_empty() => name.to_s(),
         Ancestor::Instance { name, args, .. } => format!(
             "{name}[{}]",

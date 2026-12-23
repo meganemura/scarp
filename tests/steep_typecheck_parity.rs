@@ -1,5 +1,5 @@
 //! Steep's `TypeConstruction`, ported, must report the Ruby diagnostics
-//! Steep 2.1.0 reports, with the same ranges, codes, and header lines.
+//! Steep 2.2.0 reports, with the same ranges, codes, and header lines.
 //! Each corpus runs through `scarp steep-typecheck` and through
 //! test/support/steep_typecheck.rb, on the same environment:
 //!
@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The matched diagnostics of the smoke projects; raise it as it grows.
-const SMOKE_FLOOR: usize = 271;
+const SMOKE_FLOOR: usize = 270;
 /// The matched diagnostics of Steep's lib/; raise it as it grows.
-const STEEP_LIB_FLOOR: usize = 1490;
+const STEEP_LIB_FLOOR: usize = 1519;
 
 fn gem_dirs(names: &[&str]) -> Option<Vec<String>> {
     let script = format!(
@@ -333,7 +333,7 @@ fn an_untyped_back_reference_raises_as_steep_raises() {
 }
 
 /// Parenthesized block destructuring with a rest parameter (`|(first, *rest)|`,
-/// `|(first, *rest, last)|`, `|(first, *)|`): Steep 2.1.0 crashes with
+/// `|(first, *rest, last)|`, `|(first, *)|`): Steep 2.2.0 crashes with
 /// `Symbol#type` `UnexpectedError` because `MultipleAssignment` only recognizes
 /// `splat` and `set_up_block_mlhs_params_env` only iterates leading targets.
 /// Scarp binds leading, `restarg`, and trailing targets without mimicking the

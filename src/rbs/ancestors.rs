@@ -1,4 +1,4 @@
-//! `RBS::DefinitionBuilder::AncestorBuilder` of the rbs gem 4.2.0: the
+//! `RBS::DefinitionBuilder::AncestorBuilder` of the rbs gem 4.3.0: the
 //! direct ancestors of one declaration (`one_*_ancestors`) and the whole
 //! linearized chain (`instance_ancestors`, `singleton_ancestors`,
 //! `interface_ancestors`), with the errors the gem raises on the way. It
@@ -13,6 +13,7 @@ use super::definition::{
 };
 use super::env::{ClassEntry, Environment, decl_loc, decl_members, decl_super};
 use super::errors::{Location, MixinKind, RbsError};
+use super::gem_version;
 use super::store::{AncestorShelves, Cache};
 use super::subst::Subst;
 use super::types;
@@ -290,13 +291,22 @@ impl<'e> AncestorBuilder<'e> {
             Some(s) => s.name.clone(),
             None => TypeName::root("Object"),
         };
-        let super_name = self.env.normalize_module_name(&super_name);
-        if !self.env.module_name(&super_name) {
-            return Err(RbsError::NoSuperclassFound {
-                type_name: super_name,
+        let not_found = |type_name: TypeName| -> Box<RbsError> {
+            RbsError::NoSuperclassFound {
+                type_name,
                 location: decl_loc(&primary.decl),
             }
-            .into());
+            .into()
+        };
+        // 4.4 names the class as it is written, and does not look for a relative name, which
+        // the resolution left unresolved, at the top level.
+        let written = super_name.clone();
+        let super_name = self.env.normalize_module_name(&super_name);
+        if gem_version::is_4_4() && !(written.absolute && self.env.module_name(&super_name)) {
+            return Err(not_found(written));
+        }
+        if !self.env.module_name(&super_name) {
+            return Err(not_found(super_name));
         }
         if let Some(s) = super_class {
             let n = self.env.normalize_type_name(&s.name);
@@ -365,12 +375,30 @@ impl<'e> AncestorBuilder<'e> {
             } else {
                 for (module_self, _) in entry_self_types {
                     let self_name = self.env.normalize_type_name(&module_self.name);
-                    if !(self.env.module_name(&self_name) || self.env.interface_name(&self_name)) {
+                    let resolved = module_self.name.absolute || !gem_version::is_4_4();
+                    let found = resolved
+                        && (self.env.module_name(&self_name)
+                            || !module_self.singleton && self.env.interface_name(&self_name));
+                    if !found {
                         return Err(RbsError::NoSelfTypeFound {
                             type_name: module_self.name.clone(),
                             location: module_self.loc,
                         }
                         .into());
+                    }
+                    if module_self.singleton {
+                        let e = self
+                            .env
+                            .normalized_module_class_entry(&module_self.name)
+                            .ok_or_else(|| {
+                                let name = &module_self.name;
+                                runtime(format!("unknown module {name}"))
+                            })?;
+                        self_types.push(Ancestor::Singleton {
+                            name: e.name.clone(),
+                            source: AncestorSource::SelfType(module_self.loc),
+                        });
+                        continue;
                     }
                     check_type_application2(
                         self.env,
@@ -443,7 +471,10 @@ impl<'e> AncestorBuilder<'e> {
             self.validate_super_class(&type_name, entry)?;
             if type_name != TypeName::root("BasicObject") {
                 let super_name = self.super_name(entry)?;
-                a.super_class = Some(Ancestor::Singleton { name: super_name });
+                a.super_class = Some(Ancestor::Singleton {
+                    name: super_name,
+                    source: AncestorSource::Super,
+                });
             } else {
                 a.super_class = Some(Ancestor::Instance {
                     name: TypeName::root("Class"),
@@ -732,9 +763,15 @@ impl<'e> AncestorBuilder<'e> {
         }
         if let Some(self_types) = &one.self_types {
             for m in self_types {
-                if m.name().is_class() {
-                    // Only to find a loop in the chain.
-                    self.instance_ancestors_in(m.name(), building)?;
+                // Only to find a loop in the chain.
+                match m {
+                    Ancestor::Singleton { name, .. } => {
+                        self.singleton_ancestors_in(name, building)?;
+                    }
+                    Ancestor::Instance { name, .. } if name.is_class() => {
+                        self.instance_ancestors_in(name, building)?;
+                    }
+                    Ancestor::Instance { .. } => {}
                 }
             }
         }
@@ -794,6 +831,7 @@ impl<'e> AncestorBuilder<'e> {
         let entry = self.entry(type_name, "singleton_ancestors")?;
         let self_ancestor = Ancestor::Singleton {
             name: type_name.clone(),
+            source: AncestorSource::None,
         };
         check_recursive(
             &self_ancestor,
@@ -814,11 +852,9 @@ impl<'e> AncestorBuilder<'e> {
                     .map(|a| fill_ancestor_source(a, name, &AncestorSource::Super))
                     .collect();
             }
-            Some(Ancestor::Singleton { name }) => {
-                // The gem starts a new chain here, which is why a cyclic
-                // superclass recurses until the stack runs out.
+            Some(Ancestor::Singleton { name, .. }) => {
                 ancestors = self
-                    .singleton_ancestors_in(name, &mut Vec::new())?
+                    .singleton_ancestors_in(name, building)?
                     .ancestors
                     .clone();
             }

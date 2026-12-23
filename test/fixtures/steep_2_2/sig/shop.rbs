@@ -1,0 +1,57 @@
+class Label
+  def text: () -> String
+end
+
+type circle = { kind: :circle, radius: Integer }
+type square = { kind: :square, side: String }
+type shape = circle | square
+type reply = { ok: true, value: Integer } | { ok: false, error: String }
+type tagged = [:a, Integer] | [:b, String]
+type size = :small | :medium | :large | 1 | 2
+
+module Tools : singleton(Desk)
+  def build_all: () -> Array[Desk]
+end
+
+class Desk
+
+
+  attr_reader name: String
+  attr_reader shape: shape
+
+  def self.build: (String) -> instance
+  def self.klass: () -> class
+  def initialize: (String) -> void
+  def itself_again: () -> self
+end
+
+class Loops
+  @label: untyped
+  @desk: Desk
+
+  def find: (Array[Integer]) -> Integer?
+  def stop: () { (Integer) -> String } -> Integer
+  def each_name: () { (String) -> void } -> Symbol
+  def fold: [T] (T) { (T) -> T } -> T
+  def pick: [A] () { () -> A } -> A
+  def either: [A, B] () { () -> A } -> (A | B)
+  def run: () -> void
+  def shapes: (shape, reply, tagged) -> void
+  def sizes: (size) -> void
+  def names: (Unknown, Array[Lost]) -> Gone
+end
+
+class Bench < Desk
+  extend Tools
+end
+
+class Chair
+  extend Tools
+end
+
+class Holder
+  @any: untyped
+  @desk: Desk
+  @maybe: Desk?
+  @kind: singleton(Desk)
+end

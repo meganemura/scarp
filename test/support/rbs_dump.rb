@@ -132,7 +132,13 @@ module RbsDump
       sup = d.super_class ? "(#{d.super_class.name} [#{tys(d.super_class.args)}])" : "-"
       "#{ind}(class #{d.name} #{type_params(d.type_params)} #{sup} #{anns(d.annotations)} #{comment(d.comment)})#{l(d.location)}#{members(d.members, depth + 1)}"
     when RBS::AST::Declarations::Module
-      st = d.self_types.map { "(#{_1.name} [#{tys(_1.args)}])" }.join(" ")
+      st = d.self_types.map do |s|
+        if s.is_a?(RBS::AST::Declarations::Module::SingletonSelf)
+          "(singleton #{s.name})#{l(s.location)}"
+        else
+          "(#{s.name} [#{tys(s.args)}])"
+        end
+      end.join(" ")
       "#{ind}(module #{d.name} #{type_params(d.type_params)} [#{st}] #{anns(d.annotations)} #{comment(d.comment)})#{l(d.location)}#{members(d.members, depth + 1)}"
     when RBS::AST::Declarations::Interface
       "#{ind}(interface #{d.name} #{type_params(d.type_params)} #{anns(d.annotations)} #{comment(d.comment)})#{l(d.location)}#{members(d.members, depth + 1)}"
@@ -177,6 +183,6 @@ if $PROGRAM_NAME == __FILE__
     puts "== #{path}" if ARGV.size > 1
     print RbsDump.signature(File.read(path, encoding: "UTF-8"))
   rescue RBS::ParsingError => e
-    puts "error: #{e.message}"
+    puts "(error #{RbsDump.q(e.error_message)} #{e.token_type})#{RbsDump.l(e.location)}"
   end
 end

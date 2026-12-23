@@ -392,6 +392,8 @@ pub enum Member {
 pub struct ModuleSelf {
     pub name: TypeName,
     pub args: Vec<Type>,
+    /// `singleton(C)`, a `SingletonSelf` of the gem: the module is mixed in a class object.
+    pub singleton: bool,
     pub loc: Loc,
 }
 

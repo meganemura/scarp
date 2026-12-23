@@ -61,7 +61,7 @@ fn ancestor(a: &RbsAncestor) -> Ancestor {
             name: name.clone(),
             args: args.clone(),
         },
-        RbsAncestor::Singleton { name } => Ancestor::Singleton { name: name.clone() },
+        RbsAncestor::Singleton { name, .. } => Ancestor::Singleton { name: name.clone() },
     }
 }
 
@@ -88,6 +88,10 @@ impl Hierarchy for EnvHierarchy<'_> {
         if let Err(e) = self.definitions.build_singleton(name) {
             std::panic::resume_unwind(e);
         }
+    }
+
+    fn undefined_type_name(&self, name: &TypeName) -> bool {
+        !self.env.type_name(name)
     }
 
     fn type_params(&self, name: &TypeName) -> Option<Vec<RbsTypeParam>> {
@@ -119,7 +123,9 @@ impl Hierarchy for EnvHierarchy<'_> {
             NameKind::Interface => {
                 Some(decl_type_params(&self.env.interface_decls.get(name)?.decl).len())
             }
-            NameKind::Alias => Some(decl_type_params(&self.env.type_alias_decls.get(name)?.decl).len()),
+            NameKind::Alias => {
+                Some(decl_type_params(&self.env.type_alias_decls.get(name)?.decl).len())
+            }
             NameKind::Singleton => None,
         }
     }

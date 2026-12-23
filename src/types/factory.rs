@@ -126,11 +126,24 @@ fn lit_1(l: &Lit) -> Literal {
 
 pub struct Factory<'h> {
     pub hierarchy: &'h dyn Hierarchy,
+    resolved_type_names: bool,
 }
 
 impl<'h> Factory<'h> {
     pub fn new(hierarchy: &'h dyn Hierarchy) -> Factory<'h> {
-        Factory { hierarchy }
+        Factory {
+            hierarchy,
+            resolved_type_names: true,
+        }
+    }
+
+    /// A factory that keeps names no declaration has, for types whose names are resolved
+    /// later: the types of annotations.
+    pub fn for_unresolved_type_names(&self) -> Factory<'h> {
+        Factory {
+            hierarchy: self.hierarchy,
+            resolved_type_names: false,
+        }
     }
 
     pub fn normalize_args(&self, name: &TypeName, args: &[RbsType]) -> Vec<RbsType> {
@@ -161,6 +174,14 @@ impl<'h> Factory<'h> {
     /// `type`: an RBS type as Steep sees it.
     pub fn ty(&self, t: &RbsType) -> Ty {
         match &t.kind {
+            TypeKind::ClassSingleton { name, .. }
+            | TypeKind::ClassInstance { name, .. }
+            | TypeKind::Interface { name, .. }
+            | TypeKind::Alias { name, .. }
+                if self.resolved_type_names && self.hierarchy.undefined_type_name(name) =>
+            {
+                Ty::Any
+            }
             TypeKind::Any { .. } => Ty::Any,
             TypeKind::Class => Ty::Class,
             TypeKind::Instance => Ty::Instance,
@@ -173,8 +194,12 @@ impl<'h> Factory<'h> {
             TypeKind::Variable(n) => Ty::Var(n.clone()),
             // Steep drops the arguments of a generic singleton.
             TypeKind::ClassSingleton { name, .. } => Ty::singleton(name.clone()),
-            TypeKind::ClassInstance { name, args } => Ty::instance(name.clone(), self.args(name, args)),
-            TypeKind::Interface { name, args } => Ty::interface(name.clone(), self.args(name, args)),
+            TypeKind::ClassInstance { name, args } => {
+                Ty::instance(name.clone(), self.args(name, args))
+            }
+            TypeKind::Interface { name, args } => {
+                Ty::interface(name.clone(), self.args(name, args))
+            }
             TypeKind::Alias { name, args } => Ty::alias(name.clone(), self.args(name, args)),
             TypeKind::Union(ts) => Ty::union(ts.iter().map(|t| self.ty(t)).collect()),
             TypeKind::Intersection(ts) => Ty::intersection(ts.iter().map(|t| self.ty(t)).collect()),
@@ -411,12 +436,14 @@ impl<'h> Factory<'h> {
                 .map(|p| self.type_param_1(p))
                 .collect::<Option<_>>()?,
             func: self.function_1(&m.ty),
-            block: m.block.as_ref().map(|b| Box::new(ast::Block {
-                func: self.function_1(&b.ty),
-                required: !b.optional,
-                self_type: b.self_type.as_ref().map(|t| self.type_1(t)),
-                loc: Loc::default(),
-            })),
+            block: m.block.as_ref().map(|b| {
+                Box::new(ast::Block {
+                    func: self.function_1(&b.ty),
+                    required: !b.optional,
+                    self_type: b.self_type.as_ref().map(|t| self.type_1(t)),
+                    loc: Loc::default(),
+                })
+            }),
             loc: Loc::default(),
         })
     }

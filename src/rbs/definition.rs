@@ -1,4 +1,4 @@
-//! `RBS::Definition` of the rbs gem 4.2.0 and the values it holds:
+//! `RBS::Definition` of the rbs gem 4.3.0 and the values it holds:
 //! ancestors, methods with their overloads, and variables. The builders in
 //! `ancestors`, `methods`, and `builder` make them; this module holds data
 //! and the substitution over it, nothing that reads an environment.
@@ -75,13 +75,14 @@ pub enum Ancestor {
     },
     Singleton {
         name: TypeName,
+        source: AncestorSource,
     },
 }
 
 impl Ancestor {
     pub fn name(&self) -> &TypeName {
         match self {
-            Ancestor::Instance { name, .. } | Ancestor::Singleton { name } => name,
+            Ancestor::Instance { name, .. } | Ancestor::Singleton { name, .. } => name,
         }
     }
 
@@ -93,15 +94,14 @@ impl Ancestor {
                     name: n2, args: a2, ..
                 },
             ) => name == n2 && types::types_eq(args, a2),
-            (Ancestor::Singleton { name }, Ancestor::Singleton { name: n2 }) => name == n2,
+            (Ancestor::Singleton { name, .. }, Ancestor::Singleton { name: n2, .. }) => name == n2,
             _ => false,
         }
     }
 
     pub fn source(&self) -> Option<&AncestorSource> {
         match self {
-            Ancestor::Instance { source, .. } => Some(source),
-            Ancestor::Singleton { .. } => None,
+            Ancestor::Instance { source, .. } | Ancestor::Singleton { source, .. } => Some(source),
         }
     }
 }

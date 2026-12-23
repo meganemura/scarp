@@ -256,9 +256,9 @@ impl Gems {
             return Ok(None);
         };
         let version = &spec.version;
-        if !matches!(version.as_str(), "4.2.0" | "4.3.0") {
+        if !matches!(version.as_str(), "4.2.0" | "4.3.0" | "4.4.0") {
             return Err(format!(
-                "the bundle locks rbs {version}; scarp supports 4.2.0 and 4.3.0 (set SCARP_RBS_DIR to choose signatures explicitly)"
+                "the bundle locks rbs {version}; scarp supports 4.2.0, 4.3.0, and 4.4.0 (set SCARP_RBS_DIR to choose signatures explicitly)"
             ));
         }
         self.find_by_name("rbs", Some(version))

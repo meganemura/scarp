@@ -1,0 +1,3 @@
+class A
+  def こんにちは: (Integer 値) -> void
+end

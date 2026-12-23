@@ -65,7 +65,7 @@ module Scarp
 
     # The supported reference versions for a project without a locked rbs.
     def rbs_dir
-      %w[4.2.0 4.3.0].each do |version|
+      %w[4.3.0 4.4.0 4.2.0].each do |version|
         return Gem::Specification.find_by_name("rbs", version).full_gem_path
       rescue Gem::MissingSpecError
         next

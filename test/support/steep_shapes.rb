@@ -1,4 +1,4 @@
-# Prints the shapes Steep 2.1.0's Interface::Builder builds, in the text
+# Prints the shapes Steep 2.2.0's Interface::Builder builds, in the text
 # form that `scarp steep-shapes` prints (src/interface/debug.rs). Run with
 # the Steep and rbs gems of the Gemfile:
 #

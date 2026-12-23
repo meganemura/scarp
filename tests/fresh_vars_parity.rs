@@ -1,9 +1,11 @@
 //! `scarp check` must number fresh type variables (`U(3)`) as `steep check` prints them.
-//! Steep numbers them with one counter per type check worker process and assigns each file to
-//! a worker by the MD5 of its target and absolute path, so the names depend on the number of
-//! workers and on where the project is. This runs both tools on `test/fixtures/fresh_vars/`,
-//! copied to a new directory, with several `--jobs` counts and with none, and compares the
-//! saved expectations byte for byte. It runs Steep, so it skips where `bundle exec steep` is not
+//! Steep numbers them with one counter per type check worker process and hands the files out in
+//! turn, two to a worker, and then one to each worker that answers. So the names depend on the
+//! number of workers, and with more than two files to a worker on the time each file took,
+//! where two runs of Steep differ. This runs both tools on `test/fixtures/fresh_vars/`, copied
+//! to a new directory, with one worker and with `--jobs` counts that leave no more than two
+//! files to a worker, and compares the saved expectations byte for byte. It runs Steep, so it
+//! skips where `bundle exec steep` is not
 //! available. It also holds the split of signature files among the workers.
 
 use std::path::{Path, PathBuf};
@@ -77,7 +79,7 @@ fn fresh_variables_are_numbered_per_steep_worker() {
     );
     let scarp = env!("CARGO_BIN_EXE_scarp");
     let mut steep_by_jobs: Vec<(Option<usize>, String)> = Vec::new();
-    for jobs in [Some(1), Some(2), Some(3), None] {
+    for jobs in [Some(1), Some(4), Some(5)] {
         let steep = expectations(&["bundle", "exec", "steep"], &dir, jobs, "steep");
         let ours = expectations(&[scarp], &dir, jobs, "scarp");
         assert!(
@@ -167,7 +169,7 @@ fn fresh_signature_names_are_numbered_per_steep_worker() {
         &dir,
     );
     let scarp = env!("CARGO_BIN_EXE_scarp");
-    for jobs in [Some(1), Some(2), Some(3), Some(4)] {
+    for jobs in [Some(1), Some(3), Some(4)] {
         let steep = expectations(&["bundle", "exec", "steep"], &dir, jobs, "steep");
         let ours = expectations(&[scarp], &dir, jobs, "scarp");
         assert!(

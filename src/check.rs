@@ -13,7 +13,6 @@ use crate::jobs_option::JobsOption;
 use crate::project::{Steepfile, steepfile};
 use crate::rbs::gems::Gems;
 use crate::rbs::loader::LibrarySources;
-use crate::services::path_assignment;
 use crate::services::type_check::{self, RubyChecker};
 use crate::signature::service::{LibraryError, TargetLoad};
 use crate::types::Ty;
@@ -160,13 +159,9 @@ pub struct Job {
     pub library: bool,
 }
 
-/// The jobs of each of `steep check`'s `workers` type check workers, in the order the worker
-/// runs them. `Drivers::Check#build_typecheck_params` lists each target's Ruby files, then
-/// each target's signature files; the master sends each worker the ones `PathAssignment`
-/// gives it, keyed by target name and absolute path; and `enqueue_typecheck_jobs` queues all
-/// of a worker's code jobs before its signature jobs.
-pub fn worker_jobs(project: &Steepfile, workers: usize) -> Vec<Vec<Job>> {
-    let workers = workers.max(1);
+/// The jobs of a type check in the order of `TypeCheckController::Request#jobs`: each target's
+/// Ruby files, then each target's signature files.
+fn ordered_jobs(project: &Steepfile) -> Vec<Job> {
     let ruby = ruby_paths(project);
     let signatures = crate::signature::service::signature_paths(project);
     let mut ordered: Vec<Job> = Vec::new();
@@ -184,11 +179,19 @@ pub fn worker_jobs(project: &Steepfile, workers: usize) -> Vec<Vec<Job>> {
             }
         }
     }
-    let mut out: Vec<Vec<Job>> = vec![Vec::new(); workers];
-    for job in ordered {
-        let absolute = path_assignment::absolute_path(&project.base_dir, &job.path);
-        let key = path_assignment::stringify(&project.targets[job.target].name, &absolute);
-        out[path_assignment::index_for(&key, workers)].push(job);
+    ordered
+}
+
+/// The jobs of each of `workers` type check workers, in the order the worker runs them.
+/// `Master#dispatch_typecheck_jobs` hands the jobs out in turn, two to a worker, and then one
+/// to each worker that answers. The first round decides what a small project prints and is
+/// the same here; after it Steep's assignment follows the time each file took, which differs
+/// from run to run, and here the turns go on.
+fn deal(jobs: Vec<Job>, workers: usize) -> Vec<Vec<Job>> {
+    let mut out: Vec<Vec<Job>> = vec![Vec::new(); workers.max(1)];
+    let workers = out.len();
+    for (i, job) in jobs.into_iter().enumerate() {
+        out[i % workers].push(job);
     }
     out
 }
@@ -247,7 +250,7 @@ fn check_paths(
     selection: &FileSelection,
 ) -> Result<Vec<Checked>, String> {
     let started = std::time::Instant::now();
-    let mut jobs = worker_jobs(project, workers);
+    let mut jobs = ordered_jobs(project);
     // Drivers::Check#build_typecheck_params limits the jobs, not the signature
     // environment. The order of the arguments decides the fresh variable numbers.
     let base = project.absolute_path(Path::new("."));
@@ -283,20 +286,20 @@ fn check_paths(
         // validation. Only an active subgroup also adds its siblings and parent.
         active.contains(&(target, group))
             || (signature
-                && matches!(selection.validation, Validation::Project | Validation::Library)
+                && matches!(
+                    selection.validation,
+                    Validation::Project | Validation::Library
+                )
                 && active.iter().any(|(t, g)| *t != target || g.is_some()))
     };
-    for worker in &mut jobs {
-        worker.retain(|job| include(job.target, &job.path, job.signature));
-        if !selected.is_empty() {
-            worker.sort_by_cached_key(|job| (job.signature, position(&job.path)));
-        }
+    jobs.retain(|job| include(job.target, &job.path, job.signature));
+    if !selected.is_empty() {
+        jobs.sort_by_cached_key(|job| (job.signature, position(&job.path)));
     }
     if selection.validation == Validation::Library && selected.is_empty() {
-        let worker_count = jobs.len().max(1);
         for t in 0..project.targets.len() {
             if selection.groups.is_empty() || active.iter().any(|(at, _)| *at == t) {
-                jobs[t % worker_count].push(Job {
+                jobs.push(Job {
                     target: t,
                     path: String::new(),
                     signature: true,
@@ -305,6 +308,7 @@ fn check_paths(
             }
         }
     }
+    let jobs = deal(jobs, workers);
     timing("jobs assigned", started);
     let mut found = Found::default();
     let loaded = load_targets(project, sources, &jobs)?;
@@ -347,7 +351,10 @@ fn check_paths(
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().unwrap_or_else(|_| Err("a worker thread panicked".to_string())))
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("a worker thread panicked".to_string()))
+            })
             .collect()
     });
     if leave_to_exit() {
@@ -503,7 +510,9 @@ fn run_workers(
     mut work: Vec<Option<TargetWork<'_>>>,
     found: &mut Found,
 ) -> Result<(), String> {
-    let started = THREAD_START.with(|c| c.get()).unwrap_or_else(std::time::Instant::now);
+    let started = THREAD_START
+        .with(|c| c.get())
+        .unwrap_or_else(std::time::Instant::now);
     timing("targets loaded", started);
     let saved = Ty::swap_fresh_counter(0);
     let result = (|| {
@@ -644,13 +653,13 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
     let out = std::process::Command::new("ruby")
         .args([
             "-e",
-            "spec = %w[4.2.0 4.3.0].filter_map { |v| Gem::Specification.find_all_by_name(%q(rbs), v).first }.first; print spec.full_gem_path if spec",
+            "spec = %w[4.3.0 4.4.0 4.2.0].filter_map { |v| Gem::Specification.find_all_by_name(%q(rbs), v).first }.first; print spec.full_gem_path if spec",
         ])
         .output()
         .map_err(|e| format!("cannot run ruby to find the rbs gem (set SCARP_RBS_DIR): {e}"))?;
     if !out.status.success() || out.stdout.is_empty() {
         return Err(
-            "the rbs gem 4.2.0 or 4.3.0 is not installed (set SCARP_RBS_DIR to its directory)"
+            "no rbs gem 4.3.0, 4.3.0, or 4.4.0 is installed (set SCARP_RBS_DIR to its directory)"
                 .into(),
         );
     }

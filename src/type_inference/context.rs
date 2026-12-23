@@ -70,15 +70,30 @@ impl BlockContext {
 /// `Context::BreakContext`.
 #[derive(Clone, Debug)]
 pub struct BreakContext {
-    pub break_type: Ty,
+    /// The type of a `@type break` annotation, which the value of a `break` is checked against.
+    pub break_type: Option<Ty>,
+    /// What the value of a `break` is typed with where no annotation gives a type.
+    pub break_hint: Option<Ty>,
     pub next_type: Option<Ty>,
 }
 
 impl BreakContext {
-    pub fn subst(&self, s: &Substitution) -> BreakContext {
+    /// The context of the body of a loop with `hint`: a `break` gives the loop its value, and the
+    /// value of a `next` is lost.
+    pub fn of_loop(hint: Option<&Ty>) -> BreakContext {
         BreakContext {
-            break_type: self.break_type.subst(s),
-            next_type: self.next_type.as_ref().map(|t| t.subst(s)),
+            break_type: None,
+            break_hint: hint.cloned(),
+            next_type: None,
+        }
+    }
+
+    pub fn subst(&self, s: &Substitution) -> BreakContext {
+        let subst = |t: &Option<Ty>| t.as_ref().map(|t| t.subst(s));
+        BreakContext {
+            break_type: subst(&self.break_type),
+            break_hint: subst(&self.break_hint),
+            next_type: subst(&self.next_type),
         }
     }
 }
@@ -137,6 +152,11 @@ impl ModuleContext {
                 })
             })
             .as_deref()
+    }
+
+    /// What `instance` and `class` are in the body of this module.
+    pub fn instance_and_module_types(&self) -> (Ty, Ty) {
+        (self.instance_type.clone(), self.module_type.clone())
     }
 
     /// `update(...)`: a new context with fresh method sets.
@@ -257,6 +277,11 @@ pub struct Context<'a> {
     pub break_context: Option<BreakContext>,
     pub module_context: Rc<ModuleContext>,
     pub self_type: Ty,
+    /// What `instance` is here. It is not always `module_context.instance_type`: a method of
+    /// `def obj.foo` has the class of `obj`, and `class << self` the class it opens.
+    pub instance_type: Ty,
+    /// What `class` is here, by the same rule.
+    pub class_type: Ty,
     pub type_env: TypeEnv<'a>,
     pub variable_context: Rc<TypeVariableContext>,
 }
@@ -271,6 +296,8 @@ impl<'a> Context<'a> {
         break_context: Option<BreakContext>,
         module_context: Rc<ModuleContext>,
         self_type: Ty,
+        instance_type: Ty,
+        class_type: Ty,
         type_env: TypeEnv<'a>,
         call_context: CallContext,
         variable_context: Rc<TypeVariableContext>,
@@ -286,6 +313,8 @@ impl<'a> Context<'a> {
             break_context,
             module_context,
             self_type,
+            instance_type,
+            class_type,
             type_env,
             variable_context,
         }
@@ -299,6 +328,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env,
             variable_context: self.variable_context.clone(),
         }
@@ -311,6 +342,8 @@ impl<'a> Context<'a> {
             self.break_context.clone(),
             self.module_context.clone(),
             self_type,
+            self.instance_type.clone(),
+            self.class_type.clone(),
             self.type_env.clone(),
             self.call_context.clone(),
             self.variable_context.clone(),
@@ -325,6 +358,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context: self.variable_context.clone(),
         }
@@ -338,6 +373,8 @@ impl<'a> Context<'a> {
             break_context,
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context: self.variable_context.clone(),
         }
@@ -351,6 +388,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context: self.variable_context.clone(),
         }
@@ -364,6 +403,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context,
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context: self.variable_context.clone(),
         }
@@ -377,6 +418,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context,
         }
@@ -390,6 +433,8 @@ impl<'a> Context<'a> {
             break_context: self.break_context.clone(),
             module_context: self.module_context.clone(),
             self_type: self.self_type.clone(),
+            instance_type: self.instance_type.clone(),
+            class_type: self.class_type.clone(),
             type_env: self.type_env.clone(),
             variable_context: self.variable_context.clone(),
         }

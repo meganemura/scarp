@@ -1,0 +1,6 @@
+class A
+ @あ: 1
+ attr_reader あ: 1
+ attr_reader a (@あ): 1
+ alias あ い
+ end

@@ -24,7 +24,9 @@ use crate::type_inference::send_args::{ArgItem, SendArgs};
 use crate::types::builtin::{ARRAY, HASH};
 use crate::types::subtyping::relation::Relation;
 use crate::types::subtyping::{Constraints, VariableVariance};
-use crate::types::{Entry, FreeVar, MethodOverload, MethodType, Substitution, Ty, TypeParam};
+use crate::types::{
+    Entry, FreeVar, FreeVars, MethodOverload, MethodType, Params, Substitution, Ty, TypeParam,
+};
 
 /// `KNOWN_PURE_METHODS`.
 const KNOWN_PURE_METHODS: [&str; 2] = ["::Array#[]", "::Hash#[]"];
@@ -112,6 +114,20 @@ fn var_names(fvs: impl IntoIterator<Item = FreeVar>) -> Vec<String> {
         }
     }
     out
+}
+
+/// `param_variable?(method_type, var)`: whether the parameters, the block's parameters, or the
+/// block's `self` hold the variable, so that it is solved before the block's body.
+fn param_variable(method_type: &MethodType, var: &str) -> bool {
+    let holds = |fvs: FreeVars| fvs.contains(&FreeVar::Var(var.to_string()));
+    let params = |p: &Option<Params>| p.as_ref().is_some_and(|p| holds(p.free_variables()));
+    params(&method_type.ty.params)
+        || method_type.block.as_ref().is_some_and(|b| {
+            params(&b.ty.params)
+                || b.self_type
+                    .as_ref()
+                    .is_some_and(|t| holds(t.free_variables()))
+        })
 }
 
 impl<'c, 'a> TypeConstruction<'c, 'a> {
@@ -469,7 +485,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     let pure = constr.type_env().pure_method_calls.get(node).cloned();
                     match pure {
                         Some((pure_call, ty)) => {
-                            if let Some(ty) = ty {
+                            // The type of this call stands where a narrowed receiver made it
+                            // narrower; `untyped`, a subtype of everything, does not.
+                            if let Some(ty) = ty
+                                && (matches!(call.return_type, Ty::Any)
+                                    || constr.no_subtyping(&call.return_type, &ty).is_some())
+                            {
                                 call = pure_call.update(node, ty);
                                 constr.add_typing(node, call.return_type.clone());
                             }
@@ -902,8 +923,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         check.push_bounds(self.upper_bounds());
                         let r = check.with_context(
                             self.self_type().clone(),
-                            Some(self.module_context().instance_type.clone()),
-                            Some(self.module_context().module_type.clone()),
+                            Some(self.context.instance_type.clone()),
+                            Some(self.context.class_type.clone()),
                             constraints,
                             |c| {
                                 c.check_method_params(
@@ -1053,7 +1074,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
         }
 
-        let _bounds = super::BoundsGuard::push(&self.shared.check, upper_bounds);
+        let _bounds = super::BoundsGuard::push(&self.shared.check, upper_bounds.clone());
         self.try_method_type_body(
             constr,
             node,
@@ -1068,6 +1089,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             &variance,
             &mut constraints,
             &type_param_names,
+            &upper_bounds,
         )
     }
 
@@ -1114,6 +1136,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         variance: &VariableVariance,
         constraints: &mut Constraints,
         type_param_names: &[String],
+        upper_bounds: &[(String, Option<Ty>)],
     ) -> (MethodCall<'a>, TypeConstruction<'c, 'a>) {
         let mut errors: Vec<RubyDiagnostic> = Vec::new();
         let mut return_type: Option<Ty> = None;
@@ -1151,24 +1174,44 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         constraints.add(var, Some(ty), None, false);
                     }
                     let mut hinted = Substitution::empty();
+                    // What the hint gives the variables that occur in the return types alone. It
+                    // types the body; the value of the block solves them, and the hint after.
+                    let mut hint_subst: Option<Substitution> = None;
                     let fvs = var_names(method_type.ty.return_type.free_variables());
                     if let Some(hint) = hint
                         && !fvs.is_empty()
                         && hint
                             .free_variables()
                             .is_subset(&self.self_type().free_variables())
-                        && self
+                    {
+                        if !fvs.iter().any(|v| param_variable(&method_type, v)) {
+                            let mut hint_constraints = Constraints::new(type_param_names);
+                            for (name, upper_bound) in upper_bounds {
+                                hint_constraints.add(name, None, upper_bound.as_ref(), true);
+                            }
+                            if self
+                                .check_relation(
+                                    &method_type.ty.return_type,
+                                    hint,
+                                    &mut hint_constraints,
+                                )
+                                .success()
+                            {
+                                hint_subst = solve(&hint_constraints, &fvs).ok();
+                            }
+                        } else if self
                             .check_relation(&method_type.ty.return_type, hint, constraints)
                             .success()
-                    {
-                        let (mt, _, s) = Self::apply_solution(
-                            &mut errors,
-                            node,
-                            method_type.clone(),
-                            solve(constraints, &fvs),
-                        );
-                        method_type = mt;
-                        hinted = s;
+                        {
+                            let (mt, _, s) = Self::apply_solution(
+                                &mut errors,
+                                node,
+                                method_type.clone(),
+                                solve(constraints, &fvs),
+                            );
+                            method_type = mt;
+                            hinted = s;
+                        }
                     }
 
                     let block = method_type.block.clone().expect("block");
@@ -1181,7 +1224,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         Some(block.ty.return_type.clone()),
                         None,
                         &block_annotations,
-                        Some(method_type.ty.return_type.clone()),
+                        Some(
+                            hint.cloned()
+                                .unwrap_or_else(|| method_type.ty.return_type.clone()),
+                        ),
                         block.self_type.clone(),
                     );
                     let mut block_constr = block_constr.with_child_typing();
@@ -1268,22 +1314,38 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     let block = method_type.block.clone().expect("block");
 
                     if solved {
-                        let env = block_constr.type_env().subst(&s);
+                        let block_subst = match &hint_subst {
+                            Some(h) => s.merge(h),
+                            None => s.clone(),
+                        };
+                        let env = block_constr.type_env().subst(&block_subst);
                         block_constr = block_constr.update_type_env(env);
                         let ctx = &block_constr.context;
                         let new_context = crate::type_inference::context::Context {
-                            self_type: ctx.self_type.subst(&s),
-                            type_env: ctx.type_env.subst(&s),
-                            block_context: ctx.block_context.as_ref().map(|b| b.subst(&s)),
-                            break_context: ctx.break_context.as_ref().map(|b| b.subst(&s)),
+                            self_type: ctx.self_type.subst(&block_subst),
+                            type_env: ctx.type_env.subst(&block_subst),
+                            block_context: ctx
+                                .block_context
+                                .as_ref()
+                                .map(|b| b.subst(&block_subst)),
+                            break_context: ctx
+                                .break_context
+                                .as_ref()
+                                .map(|b| b.subst(&block_subst)),
                             ..(**ctx).clone()
                         };
                         block_constr = block_constr.with_context(new_context);
 
+                        let block_type_hint = match &hint_subst {
+                            Some(h) => block.ty.return_type.subst(h),
+                            None => block.ty.return_type.clone(),
+                        };
                         let mut block_body_type = block_constr.synthesize_block(
                             node,
-                            Some(&block.ty.return_type),
+                            Some(&block_type_hint),
                             block_body,
+                            Some(&block.ty.return_type),
+                            constraints,
                         );
 
                         if let Some(bst) = &block.self_type {
@@ -1321,23 +1383,30 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                             &block.ty.return_type,
                             constraints,
                         );
+                        let mut solution = None;
                         if result.success() {
-                            let (mt, solved, _) = Self::apply_solution(
-                                &mut errors,
-                                node,
-                                method_type.clone(),
-                                solve(constraints, type_param_names),
-                            );
+                            // Solved without the hint first, because the relation to the hint
+                            // stays in `constraints`. There is a solution without it where there
+                            // is one with it.
+                            let mut subst = solve(constraints, type_param_names);
+                            if subst.is_ok()
+                                && hint_subst.is_some()
+                                && let Some(hint) = hint
+                                && self
+                                    .check_relation(&method_type.ty.return_type, hint, constraints)
+                                    .success()
+                                && let Ok(with_hint) = solve(constraints, type_param_names)
+                            {
+                                subst = Ok(with_hint);
+                            }
+                            let (mt, solved, s) =
+                                Self::apply_solution(&mut errors, node, method_type.clone(), subst);
+                            solution = Some(s);
                             method_type = if solved {
                                 mt
                             } else {
                                 Self::eliminate_vars(mt, type_param_names)
                             };
-                            let mut rt = method_type.ty.return_type.clone();
-                            if let Some(break_type) = block_annotations.break_type() {
-                                rt = Self::union_type(vec![break_type, rt]);
-                            }
-                            return_type = Some(rt);
                         } else {
                             errors.push(RubyDiagnostic::new(
                                 node,
@@ -1348,8 +1417,23 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 },
                             ));
                             method_type = Self::eliminate_vars(method_type, type_param_names);
-                            return_type = Some(method_type.ty.return_type.clone());
                         }
+                        // A `break` gives the call its value: the annotated type, or the type of
+                        // each value with the variables solved.
+                        let mut types = vec![method_type.ty.return_type.clone()];
+                        match block_annotations.break_type() {
+                            Some(break_type) => types.push(break_type),
+                            None => {
+                                for (_, ty) in block_constr.jump_values(block_body, "break") {
+                                    let ty = match &solution {
+                                        Some(s) => ty.subst(s),
+                                        None => ty,
+                                    };
+                                    types.push(Self::eliminate_vars_in(ty, type_param_names));
+                                }
+                            }
+                        }
+                        return_type = Some(Self::union_type(types));
                         block_constr.save();
                     } else {
                         constr.type_block_without_hint(

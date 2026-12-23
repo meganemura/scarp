@@ -24,6 +24,38 @@ pub fn each_descendant_node(node: &Node) -> Vec<&Node> {
     out
 }
 
+/// `each_jump_node`: the `break` and `next` nodes that leave `node`, where `node` is the body of
+/// a block or a loop. One in an inner block or loop leaves that one, and none leaves a
+/// definition.
+pub fn jump_nodes(node: &Node) -> Vec<&Node> {
+    let mut out = Vec::new();
+    fn walk<'a>(n: &'a Node, out: &mut Vec<&'a Node>) {
+        // The part of an inner block or loop that runs outside its body: the call, the condition,
+        // or the collection.
+        let outside = match n.ty {
+            "block" | "numblock" | "itblock" | "while" | "until" | "while_post" | "until_post" => {
+                n.child_node(0)
+            }
+            "for" => n.child_node(1),
+            "def" | "defs" | "class" | "module" | "sclass" => None,
+            ty => {
+                if matches!(ty, "break" | "next") {
+                    out.push(n);
+                }
+                for c in each_child_node(n) {
+                    walk(c, out);
+                }
+                return;
+            }
+        };
+        if let Some(outside) = outside {
+            walk(outside, out);
+        }
+    }
+    walk(node, &mut out);
+    out
+}
+
 /// `value_node?`: whether evaluating the node twice gives the same value with no effect.
 pub fn value_node(node: &Node) -> bool {
     match node.ty {
@@ -184,11 +216,13 @@ pub fn module_name_from_node(
     name: &str,
 ) -> Option<crate::rbs::ast::TypeName> {
     let (absolute, path) = namespace_from_node(parent)?;
-    Some(crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
-        absolute,
-        path,
-        name: name.to_string(),
-    }))
+    Some(crate::rbs::ast::TypeName::from_data(
+        crate::rbs::ast::TypeNameData {
+            absolute,
+            path,
+            name: name.to_string(),
+        },
+    ))
 }
 
 /// `ModuleHelper#namespace_from_node`: whether the namespace is absolute, and its path.

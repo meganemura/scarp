@@ -1,0 +1,19 @@
+# resolve-type-names: false
+
+class ::Shop
+end
+
+class ::Store < Shop
+end
+
+module ::Selling : Shop
+end
+
+class ::Counter
+  include Selling
+
+  def shop: () -> Shop
+end
+
+class ::Till < Missing
+end

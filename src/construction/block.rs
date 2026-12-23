@@ -20,6 +20,7 @@ use crate::type_inference::node_key::StructMap;
 use crate::type_inference::type_env::{SPECIAL_LVAR_NAMES, Table};
 use crate::type_inference::type_env_builder::{self, Command};
 use crate::types::builtin::PROC;
+use crate::types::subtyping::constraints::Constraints;
 use crate::types::{Block, Factory, Function, NameKind, Params, Proc, Substitution, Ty};
 
 impl<'c, 'a> TypeConstruction<'c, 'a> {
@@ -159,8 +160,13 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
         let return_type = match body_node {
             Some(body) => {
-                let return_type =
-                    block_constr.synthesize_block(node, return_hint.as_ref(), Some(body));
+                let return_type = block_constr.synthesize_block(
+                    node,
+                    return_hint.as_ref(),
+                    Some(body),
+                    return_hint.as_ref(),
+                    &mut Constraints::empty(),
+                );
                 let mut return_type = return_type.subst(&Substitution::build(
                     &[],
                     Some(vec![]),
@@ -168,11 +174,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     None,
                     Some(block_constr.self_type().clone()),
                 ));
-                if let Some(expected) = block_constr
-                    .block_context_or_raise()
-                    .body_type
-                    .clone()
-                {
+                if let Some(expected) = block_constr.block_context_or_raise().body_type.clone() {
                     let type_vars: Vec<String> = expected
                         .free_variables()
                         .into_iter()
@@ -274,13 +276,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
         }
 
-        let block_type = block_constr.synthesize_block(node, None, block_body);
+        let block_type =
+            block_constr.synthesize_block(node, None, block_body, None, &mut Constraints::empty());
 
-        if let Some(expected) = block_constr
-            .block_context_or_raise()
-            .body_type
-            .clone()
-        {
+        if let Some(expected) = block_constr.block_context_or_raise().body_type.clone() {
             let result = block_constr.check_relation0(&block_type, &expected);
             if result.failure() {
                 let error = RubyDiagnostic::new(
@@ -314,7 +313,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let Some(assignments) = multiple_assignment::expand(node, &arrayish, false) else {
                     return;
                 };
-                // Steep 2.1.0 only iterated `leading_assignments` and crashed
+                // Steep 2.2.0 only iterated `leading_assignments` and crashed
                 // with `Symbol#type` when `mlhs` contained a `restarg`; we
                 // bind leading, splat (`restarg`), and trailing targets.
                 for (n, t) in assignments.each() {
@@ -476,26 +475,25 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             type_env,
         );
 
-        let break_type = match block_annotations.break_type() {
-            Some(bt) => Some(match node_type_hint {
-                Some(h) => Self::union_type(vec![h, bt]),
-                None => bt,
-            }),
-            None => node_type_hint,
-        };
+        let break_type = block_annotations.break_type();
         let block_context = BlockContext {
             body_type: block_annotations.block_type(),
         };
         let break_context = BreakContext {
-            break_type: break_type.unwrap_or(Ty::Any),
+            break_hint: break_type.clone().or(node_type_hint),
+            break_type,
             next_type: Some(block_next_type.unwrap_or(Ty::Any)),
         };
 
         let mut self_type = block_self_hint.unwrap_or_else(|| self.self_type().clone());
         let mut module_context = self.module_context().clone();
+        let mut instance_type = self.context.instance_type.clone();
+        let mut class_type = self.context.class_type.clone();
         if let Some(implements) = block_annotations.implement_module_annotation() {
             module_context = Rc::new(self.default_module_context(Some(implements), self.nesting()));
             self_type = module_context.module_type.clone();
+            instance_type = module_context.instance_type.clone();
+            class_type = module_context.module_type.clone();
         }
         if let Some(t) = block_annotations.self_type() {
             self_type = t;
@@ -508,6 +506,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             Some(break_context),
             module_context,
             self_type,
+            instance_type,
+            class_type,
             type_env,
             self.context.call_context.clone(),
             self.context.variable_context.clone(),
@@ -520,12 +520,16 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    /// `synthesize_block(node:, block_type_hint:, block_body:)`.
+    /// `synthesize_block(node:, block_type_hint:, block_body:, next_type:, constraints:)`: the
+    /// type of a block's value, which `next` in the body gives too. With `next_type`, a value of
+    /// `next` that does not fit it is reported there and left out of the type.
     pub fn synthesize_block(
         &self,
         node: &'a Node,
         block_type_hint: Option<&Ty>,
         block_body: Option<&'a Node>,
+        next_type: Option<&Ty>,
+        constraints: &mut Constraints,
     ) -> Ty {
         let Some(block_body) = block_body else {
             return Ty::Nil;
@@ -538,6 +542,25 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let pair = self.synthesize(block_body, annotated.as_ref().or(block_type_hint), false);
         let mut body_type = pair.ty();
         crate::json_results::block(self, node, block_body, &body_type);
+        let mut types = vec![body_type];
+        for (next_node, ty) in self.jump_values(Some(block_body), "next") {
+            if let Some(next_type) = next_type {
+                let result = self.check_relation(&ty, next_type, constraints);
+                if result.failure() {
+                    self.add_error(RubyDiagnostic::new(
+                        next_node,
+                        Kind::BreakTypeMismatch {
+                            expected: next_type.clone(),
+                            actual: ty,
+                            result,
+                        },
+                    ));
+                    continue;
+                }
+            }
+            types.push(ty);
+        }
+        body_type = Self::union_type(types);
         if let Some(annotated_body_type) = annotated {
             if let Some(result) = self.no_subtyping(&body_type, &annotated_body_type) {
                 self.add_error(RubyDiagnostic::new(
@@ -551,7 +574,6 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
             body_type = annotated_body_type;
         }
-        let _ = node;
         body_type
     }
 }

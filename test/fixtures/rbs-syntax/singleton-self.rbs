@@ -1,0 +1,2 @@
+module Foo : singleton(String), _Bar, singleton(::Foo::Bar)
+end

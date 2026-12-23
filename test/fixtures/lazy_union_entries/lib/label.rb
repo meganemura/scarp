@@ -12,6 +12,8 @@ class Label
 
   # @type method pick: (Array[Integer]) -> void
   def pick(numbers)
-    numbers.filter_map { next "" if numbers; 1 }
+    numbers.each_with_object("") do |_number, memo| # @type var memo: Hash[Symbol, String]
+      memo
+    end
   end
 end

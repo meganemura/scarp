@@ -1,4 +1,4 @@
-# Prints what Steep 2.1.0's subtyping check answers for relations between
+# Prints what Steep 2.2.0's subtyping check answers for relations between
 # types, in the text form that `scarp steep-subtyping` prints
 # (src/types/debug.rs). Run with the Steep and rbs gems of the Gemfile:
 #

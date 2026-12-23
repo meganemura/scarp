@@ -1,4 +1,4 @@
-//! Steep's subtyping check, ported, must answer as Steep 2.1.0 answers on
+//! Steep's subtyping check, ported, must answer as Steep 2.2.0 answers on
 //! the relations of `test/steep_types/subtyping.txt` over the core
 //! signatures and the classes of `subtyping.rbs`: the result, its failure
 //! path, its error, and the constraints it leaves. Both read the signatures

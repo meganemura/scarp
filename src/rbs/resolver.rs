@@ -1,5 +1,5 @@
 //! `RBS::Resolver::TypeNameResolver` and `RBS::Resolver::ConstantResolver`
-//! of the rbs gem 4.2.0: which declared type name a relative name means in
+//! of the rbs gem 4.3.0: which declared type name a relative name means in
 //! a context of nested modules, and which constants a context sees.
 //!
 //! The type name resolver reads only the names of an `Environment`; the
@@ -37,6 +37,9 @@ pub struct TypeNameResolver {
     all_names: std::rc::Rc<HashSet<TypeName>>,
     aliases: std::rc::Rc<HashMap<TypeName, (TypeName, Context)>>,
     cache: RefCell<HashMap<(Context, TypeName), Option<TypeName>>>,
+    /// The names tested and not found, where someone asked for them (`recording`): what
+    /// `TypeNameDependencies` records of the names a later file can still declare.
+    missed: Option<RefCell<HashSet<TypeName>>>,
 }
 
 impl TypeNameResolver {
@@ -59,6 +62,7 @@ impl TypeNameResolver {
             all_names: std::rc::Rc::new(all_names),
             aliases: std::rc::Rc::new(aliases),
             cache: RefCell::new(HashMap::new()),
+            missed: None,
         }
     }
 
@@ -72,11 +76,33 @@ impl TypeNameResolver {
             all_names: self.all_names.clone(),
             aliases: self.aliases.clone(),
             cache: RefCell::new(HashMap::new()),
+            missed: None,
         }
     }
 
+    /// The resolver, keeping each name it tests and does not find.
+    pub fn recording(self) -> TypeNameResolver {
+        TypeNameResolver {
+            missed: Some(RefCell::default()),
+            ..self
+        }
+    }
+
+    /// What a `recording` resolver tested and did not find.
+    pub fn into_missed(self) -> HashSet<TypeName> {
+        self.missed.map(RefCell::into_inner).unwrap_or_default()
+    }
+
+    fn known(&self, name: &TypeName) -> bool {
+        let known = self.all_names.contains(name);
+        if !known && let Some(missed) = &self.missed {
+            missed.borrow_mut().insert(name.clone());
+        }
+        known
+    }
+
     fn has(&self, name: &TypeName) -> Option<TypeName> {
-        self.all_names.contains(name).then(|| name.clone())
+        self.known(name).then(|| name.clone())
     }
 
     fn aliased(&self, name: &TypeName) -> Option<TypeName> {
@@ -85,7 +111,7 @@ impl TypeNameResolver {
 
     /// `resolve`: the absolute name `type_name` means in `context`.
     pub fn resolve(&self, type_name: &TypeName, context: &Context) -> Option<TypeName> {
-        if type_name.absolute && self.all_names.contains(type_name) {
+        if type_name.absolute && self.known(type_name) {
             return Some(type_name.clone());
         }
         let key = (context.clone(), type_name.clone());
@@ -97,6 +123,8 @@ impl TypeNameResolver {
                 .name()
         } else {
             match type_name.parent() {
+                // The name is directly under the root, and was tested above.
+                None if type_name.absolute => None,
                 None => self.resolve_type_name(&type_name.name, context),
                 Some(ns) => match self.resolve_namespace0(&ns, context, &mut Vec::new()) {
                     NsResult::Name(ns) => self.has(&ns.child(&type_name.name)),
@@ -202,7 +230,7 @@ impl TypeNameResolver {
         }
         for name in parts {
             let t = head.child(name);
-            if self.all_names.contains(&t) {
+            if self.known(&t) {
                 head = t;
             } else if let Some((rhs, ctx)) = self.aliases.get(&t) {
                 match self.normalize_namespace(&t, rhs, ctx, visited) {

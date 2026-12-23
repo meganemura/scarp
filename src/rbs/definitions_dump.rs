@@ -42,7 +42,7 @@ fn ancestor(a: &Ancestor, env: &Environment) -> String {
                 format!("{name}[{}]{src}", a.join(", "))
             }
         }
-        Ancestor::Singleton { name } => format!("singleton({name})"),
+        Ancestor::Singleton { name, .. } => format!("singleton({name})"),
     }
 }
 

@@ -63,6 +63,12 @@ pub trait Hierarchy {
         self.type_params(name).map(|ps| ps.len())
     }
 
+    /// Whether no declaration has the name (`Factory#undefined_type_name?`), so the factory
+    /// reads it as `untyped`. A hierarchy that lists no declared names answers no.
+    fn undefined_type_name(&self, _name: &TypeName) -> bool {
+        false
+    }
+
     /// `DefinitionBuilder#build_singleton(name)` where `Factory#instance_type` calls it for
     /// the type parameters: a definition that does not build raises there. A hierarchy
     /// without definitions has nothing to raise.

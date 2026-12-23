@@ -3,15 +3,12 @@
 //! `MethodCall` is `Typed` (or `Special`), `Untyped` (its receiver is `untyped`), or `Error` and
 //! `NoMethodError`.
 //!
-//! The boundary: it runs `check` with the file facts recorded and prints them. Rows come in the
-//! order `steep stats` collects them from its workers (`TypeCheckWorker#stats_result`): worker
-//! by worker, target by target within a worker, and each Ruby file the target could own and
-//! the worker is assigned for that target, in the order the files were loaded.
+//! The boundary: it runs `check` with the file facts recorded and prints them, one row for each
+//! Ruby file, sorted by path (`Master#stats_result`).
 
 use std::path::PathBuf;
 
 use crate::json_facts::RubyFacts;
-use crate::services::path_assignment;
 
 pub struct Options {
     pub steepfile: PathBuf,
@@ -61,40 +58,22 @@ fn row(target: &str, path: &str, facts: Option<&RubyFacts>) -> String {
     cells.join(",")
 }
 
-/// The CSV text `steep stats --format=csv` prints with `workers` type check workers.
-pub fn csv(
-    project: &crate::project::Steepfile,
-    checked: &[crate::check::Checked],
-    workers: usize,
-) -> String {
-    let workers = workers.max(1);
+/// The CSV text `steep stats --format=csv`.
+pub fn csv(project: &crate::project::Steepfile, checked: &[crate::check::Checked]) -> String {
     let mut facts: std::collections::HashMap<&str, &RubyFacts> = std::collections::HashMap::new();
     for c in checked {
         if let Some(f) = &c.facts {
             facts.entry(c.path.as_str()).or_insert(f);
         }
     }
-    // Every Ruby file of the project, in the order the type check service loaded them.
-    let ruby: Vec<String> = crate::check::ruby_paths(project)
-        .into_iter()
-        .map(|(p, _)| p)
-        .collect();
+    // `Master#stats_result`: one row a file, of the target that checks it, sorted by path.
+    let mut ruby = crate::check::ruby_paths(project);
+    ruby.sort();
     let mut out = String::from("Target,File,Status,Typed calls,Untyped calls,All calls,Typed %\n");
-    for worker in 0..workers {
-        for target in &project.targets {
-            for path in &ruby {
-                if !target.owns_source(path) {
-                    continue;
-                }
-                let absolute = path_assignment::absolute_path(&project.base_dir, path);
-                let key = path_assignment::stringify(&target.name, &absolute);
-                if path_assignment::index_for(&key, workers) != worker {
-                    continue;
-                }
-                out.push_str(&row(&target.name, path, facts.get(path.as_str()).copied()));
-                out.push('\n');
-            }
-        }
+    for (path, target) in &ruby {
+        let target = &project.targets[*target].name;
+        out.push_str(&row(target, path, facts.get(path.as_str()).copied()));
+        out.push('\n');
     }
     out
 }
@@ -114,6 +93,6 @@ pub fn run(options: &Options) -> Result<i32, String> {
     eprintln!("# Calculating stats:");
     eprintln!();
     // `CSVPrinter` prints the generated text with `puts`, which adds no second newline.
-    print!("{}", csv(&project, &checked, workers));
+    print!("{}", csv(&project, &checked));
     Ok(0)
 }

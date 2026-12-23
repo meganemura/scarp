@@ -1,0 +1,12 @@
+D = Steep::Diagnostic
+
+target :app do
+  check "app"
+  signature "sig"
+  repo_path "lib_sig"
+  library "shelf"
+
+  configure_code_diagnostics(D::Ruby.all_error) do |hash|
+    hash[D::Ruby::ImplicitBreakValueMismatch] = :hint
+  end
+end

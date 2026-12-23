@@ -369,11 +369,13 @@ impl Hierarchy for Declared {
             }),
             DeclKind::Class { super_class: None } if key_of(name) != "BasicObject" => {
                 Some(Ancestor::Instance {
-                    name: absolute(&crate::rbs::ast::TypeName::from_data(crate::rbs::ast::TypeNameData {
-                        absolute: true,
-                        path: vec![],
-                        name: "Object".into(),
-                    })),
+                    name: absolute(&crate::rbs::ast::TypeName::from_data(
+                        crate::rbs::ast::TypeNameData {
+                            absolute: true,
+                            path: vec![],
+                            name: "Object".into(),
+                        },
+                    )),
                     args: vec![],
                 })
             }

@@ -1,0 +1,5 @@
+class A
+  def "foo bar": () -> void
+ def `x`: () -> void
+  alias "a" "b"
+end

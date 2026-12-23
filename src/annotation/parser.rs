@@ -26,8 +26,8 @@ pub enum ParseFailure {
     Runtime,
 }
 
-pub struct AnnotationParser<'f, 'h> {
-    pub factory: &'f Factory<'h>,
+pub struct AnnotationParser<'h> {
+    factory: Factory<'h>,
 }
 
 fn ws() -> Re {
@@ -142,9 +142,11 @@ fn split_commas(s: &str) -> Vec<String> {
     out
 }
 
-impl<'f, 'h> AnnotationParser<'f, 'h> {
-    pub fn new(factory: &'f Factory<'h>) -> Self {
-        AnnotationParser { factory }
+impl<'h> AnnotationParser<'h> {
+    pub fn new(factory: &Factory<'h>) -> Self {
+        AnnotationParser {
+            factory: factory.for_unresolved_type_names(),
+        }
     }
 
     /// `parse(src, location:)`: `src` is the text of `location` in the file, whose first line

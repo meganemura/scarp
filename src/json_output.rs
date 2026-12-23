@@ -178,7 +178,8 @@ impl Arguments {
                     out.keywords = Self::symbol_pairs(arg, type_of);
                     for item in arg.children.iter().filter_map(Value::node) {
                         if item.ty == "kwsplat" {
-                            out.keyword_splats.push(item.child_node(0).and_then(type_of));
+                            out.keyword_splats
+                                .push(item.child_node(0).and_then(type_of));
                         }
                     }
                 }

@@ -319,6 +319,31 @@ impl<'a> TypeEnv<'a> {
         self.merge_locals(&locals, &updates)
     }
 
+    /// `narrow_types(local_variable_types:, pure_call_types:)`: `refine_types` that keeps what the
+    /// env knows of the other pure calls on the variables, which a narrower type does not undo.
+    pub fn narrow_types(
+        &self,
+        local_variable_types: &[(String, Ty)],
+        pure_call_types: &[(&'a Node, Ty)],
+    ) -> TypeEnv<'a> {
+        let mut locals = Table::default();
+        for (name, ty) in local_variable_types {
+            locals.insert(name, (ty.clone(), self.enforced_type(name)));
+        }
+        let mut pure = StructMap::new();
+        for (node, ty) in pure_call_types {
+            // `fetch` raises when the node is not a pure call; a caller only
+            // refines nodes it found in this env.
+            let (call, _) = self
+                .pure_method_calls
+                .get(node)
+                .cloned()
+                .expect("narrowing a node that is not a pure call");
+            pure.insert(node, (call, Some(ty.clone())));
+        }
+        self.merge_locals(&locals, &pure)
+    }
+
     /// `constant(module_name, name)`: a child constant of a module.
     pub fn constant_child(
         &self,

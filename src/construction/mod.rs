@@ -262,7 +262,7 @@ pub fn type_check_with_cursors<'a>(
     );
     let module_context = ModuleContext::new(
         instance_type.clone(),
-        module_type,
+        module_type.clone(),
         None,
         module_name.clone(),
         definitions.build_instance(&module_name).ok(),
@@ -274,7 +274,9 @@ pub fn type_check_with_cursors<'a>(
         None,
         None,
         Rc::new(module_context),
+        instance_type.clone(),
         instance_type,
+        module_type,
         type_env,
         CallContext::TopLevel,
         Rc::new(TypeVariableContext::empty()),
@@ -474,10 +476,26 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         definition: Option<&std::sync::Arc<Definition>>,
         method_name: &str,
     ) -> Option<MethodType> {
-        let method = definition?.methods.get_by(method_name.to_string().as_str())?;
+        let method = definition?
+            .methods
+            .get_by(method_name.to_string().as_str())?;
         let mut types = method.method_types().map(|t| self.factory().method_type(t));
         let first = types.next()?;
         Some(types.fold(first, |a, b| a.unify_overload(&b)))
+    }
+
+    /// `method_instance_and_class_types(self_type)`: what `instance` and `class` are in a method
+    /// whose `self` is `self_type`. They are the context's, but for `def obj.foo` with an object
+    /// of another class.
+    fn method_instance_and_class_types(&self, self_type: Option<&Ty>) -> (Ty, Ty) {
+        let (instance, class) = (&self.context.instance_type, &self.context.class_type);
+        if let Some(t) = self_type.filter(|t| *t != instance && *t != class)
+            && let Some(instance) = self.instance_type_of(t)
+            && let Some(class) = self.singleton_type(t)
+        {
+            return (instance, class);
+        }
+        (instance.clone(), class.clone())
     }
 
     /// `for_new_method(method_name, node, args:, self_type:, definition:)`.
@@ -489,6 +507,13 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         definition: Option<std::sync::Arc<Definition>>,
     ) -> TypeConstruction<'c, 'a> {
         let annots = self.annotations_of(Some(node), self.nesting());
+        let (instance_type, class_type) = self.method_instance_and_class_types(self_type.as_ref());
+        // The annotations of the method are tested with its own `instance` and `class`.
+        let method_constr = self.with_context(Context {
+            instance_type: instance_type.clone(),
+            class_type: class_type.clone(),
+            ..(*self.context).clone()
+        });
         let definition_method_type =
             self.method_definition_method_type(definition.as_ref(), method_name);
         let annotation_method_type = self.annotations.method_type(method_name);
@@ -513,7 +538,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
 
         if let (Some(annotation_return_type), Some(mt)) = (annots.return_type(), &method_type) {
-            let result = self.check_relation0(&annotation_return_type, &mt.ty.return_type);
+            let result = method_constr.check_relation0(&annotation_return_type, &mt.ty.return_type);
             if result.failure() {
                 self.add_error(RubyDiagnostic::new(
                     node,
@@ -614,7 +639,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             let on_duplicate = |name: &str, original: &Ty, annotated: &Ty| {
                 if method_params.has_param(Some(name)) {
                     let param = method_params.get(Some(name)).expect("param");
-                    if let Some(result) = self.no_subtyping(original, annotated) {
+                    if let Some(result) = method_constr.no_subtyping(original, annotated) {
                         let relation = relation_of(&result);
                         self.add_error(RubyDiagnostic::new(
                             param.node,
@@ -652,7 +677,6 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
 
         let call_context = match &self_type {
-            None => CallContext::Unknown,
             Some(Ty::Name {
                 kind: NameKind::Singleton,
                 ..
@@ -668,12 +692,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 type_name: self.module_context().class_name.clone(),
                 method_name: method_name.to_string(),
             }),
-            // Steep raises on any other self type; the instance context is
-            // the nearest answer that keeps the check going.
-            Some(_) => CallContext::Method(MethodName::Instance {
-                type_name: self.module_context().class_name.clone(),
-                method_name: method_name.to_string(),
-            }),
+            // `def obj.foo` where the type of `obj` names no class or module, `untyped` included.
+            _ => CallContext::Unknown,
         };
 
         let new_self = annots
@@ -686,6 +706,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             None,
             self.module_context().clone(),
             new_self,
+            instance_type,
+            class_type,
             type_env,
             call_context,
             variable_context,
@@ -805,6 +827,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let mut types = vec![OBJECT.instance_type(vec![])];
                 if let Ok(self_types) = entry.self_types() {
                     for (module_self, _) in self_types {
+                        if module_self.singleton {
+                            types.push(Ty::singleton(module_self.name.clone()));
+                            continue;
+                        }
                         let kind = if crate::types::factory::name_kind(&module_self.name)
                             == NameKind::Interface
                         {
@@ -894,12 +920,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         );
 
         let class_name = module_context.class_name.clone();
-        let module_type = module_context.module_type.clone();
+        let (instance_type, module_type) = module_context.instance_and_module_types();
         let context = Context::new(
             None,
             None,
             None,
             Rc::new(module_context),
+            module_type.clone(),
+            instance_type,
             module_type,
             module_type_env,
             CallContext::Module(class_name),
@@ -1002,12 +1030,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         );
 
         let class_name = module_context.class_name.clone();
-        let module_type = module_context.module_type.clone();
+        let (instance_type, module_type) = module_context.instance_and_module_types();
         let context = Context::new(
             None,
             None,
             None,
             Rc::new(module_context),
+            module_type.clone(),
+            instance_type,
             module_type,
             class_type_env,
             CallContext::Module(class_name),
@@ -1089,6 +1119,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             } => Some(self.raise_on(definitions.build_singleton(name))),
             _ => None,
         };
+        // The body has `instance` and `class` of the class whose singleton class it opens.
+        let opened = match &instance_type {
+            Ty::Name {
+                kind: NameKind::Singleton,
+                name,
+                ..
+            } => Some((
+                self.factory().instance_type(name, None),
+                instance_type.clone(),
+            )),
+            _ => None,
+        };
         let module_context = ModuleContext::new(
             annots.instance_type().unwrap_or(instance_type),
             annots
@@ -1126,12 +1168,16 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let self_type = Self::meta_type(&annots.self_type().unwrap_or_else(|| ty.clone()))
             .unwrap_or_else(|| crate::types::builtin::CLASS.module_type());
         let class_name = module_context.class_name.clone();
+        let (body_instance_type, body_class_type) =
+            opened.unwrap_or_else(|| module_context.instance_and_module_types());
         let context = Context::new(
             None,
             None,
             None,
             Rc::new(module_context),
             self_type,
+            body_instance_type,
+            body_class_type,
             type_env,
             CallContext::Module(class_name),
             Rc::new(TypeVariableContext::empty()),

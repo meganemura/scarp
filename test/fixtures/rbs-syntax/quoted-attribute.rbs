@@ -1,0 +1,3 @@
+class A
+  attr_reader "x": Integer
+end

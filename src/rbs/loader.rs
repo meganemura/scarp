@@ -1,4 +1,4 @@
-//! `RBS::EnvironmentLoader` and `RBS::Repository` of the rbs gem 4.2.0:
+//! `RBS::EnvironmentLoader` and `RBS::Repository` of the rbs gem 4.3.0:
 //! which signature files make up an environment. The core directory, the
 //! libraries named (each with the dependencies its `manifest.yaml` lists),
 //! an rbs collection's libraries, and the project's own paths, read in the
@@ -10,6 +10,7 @@
 //! only turns a target's library options into a loader.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::convert::{ParseError, parse_signature_in};
 use super::env::{Environment, SourceFile};
@@ -277,6 +278,7 @@ impl Loader {
     /// A loader of `<rbs_dir>/core` with `<rbs_dir>/stdlib` as its repository,
     /// as the gem's defaults are its own `core/` and `stdlib/`.
     pub fn new(rbs_dir: &Path) -> Loader {
+        super::gem_version::follow(rbs_dir);
         let mut repository = Repository::default();
         repository.add(rbs_dir.join("stdlib"));
         Loader {
@@ -453,26 +455,38 @@ impl Loader {
     }
 
     /// The second half of `load`: reads `paths`, which `signature_files` listed, into `env`.
-/// `load_files` with each file's text already read.
-pub fn load_texts(
-    paths: &[PathBuf],
-    texts: &[String],
-    env: &mut Environment,
-) -> Result<(), LoadError> {
-    for (path, text) in paths.iter().zip(texts) {
-        let sig = parse_signature_in(text, env.files.len() as u32).map_err(|error| {
-            LoadError::Parse {
-                path: path.clone(),
-                error,
-            }
-        })?;
-        env.add_source(SourceFile::new(path.clone(), text.clone()), sig)
-            .map_err(LoadError::Environment)?;
+    /// `load_texts` of files another environment holds.
+    pub fn load_again(files: &[Arc<SourceFile>], env: &mut Environment) -> Result<(), LoadError> {
+        for file in files {
+            Self::load_texts(
+                std::slice::from_ref(&file.path),
+                std::slice::from_ref(&file.text),
+                env,
+            )?;
+        }
+        Ok(())
     }
-    Ok(())
-}
 
-pub fn load_files(paths: &[PathBuf], env: &mut Environment) -> Result<(), LoadError> {
+    /// `load_files` with each file's text already read.
+    pub fn load_texts(
+        paths: &[PathBuf],
+        texts: &[String],
+        env: &mut Environment,
+    ) -> Result<(), LoadError> {
+        for (path, text) in paths.iter().zip(texts) {
+            let sig = parse_signature_in(text, env.files.len() as u32).map_err(|error| {
+                LoadError::Parse {
+                    path: path.clone(),
+                    error,
+                }
+            })?;
+            env.add_source(SourceFile::new(path.clone(), text.clone()), sig)
+                .map_err(LoadError::Environment)?;
+        }
+        Ok(())
+    }
+
+    pub fn load_files(paths: &[PathBuf], env: &mut Environment) -> Result<(), LoadError> {
         for path in paths {
             let (file, sig) = read_signature(path, env.files.len())?;
             env.add_source(file, sig).map_err(LoadError::Environment)?;

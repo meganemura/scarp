@@ -1,6 +1,6 @@
-//! `Steep::Signature::Validator`: the checks Steep runs on the classes,
-//! interfaces, aliases, constants, and globals a signature file declares,
-//! on top of the rbs gem's own (`rbs::validator`): type applications
+//! `Steep::Signature::Validator`: the checks Steep runs on the declarations
+//! of a signature file as they are written, and on the classes and interfaces
+//! they define, on top of the rbs gem's own (`rbs::validator`): type applications
 //! against parameter bounds, module self types, instance variables against
 //! their parents, class variables, parameter defaults, and deprecated names.
 //!
@@ -8,16 +8,20 @@
 //! checks subtyping through a `Check`; it collects diagnostics and leaves
 //! choosing which belong to which file to the caller.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use crate::diagnostic::signature::{
     Kind, SignatureDiagnostic, from_rbs_error, result_detail_lines,
 };
-use crate::rbs::ancestors::OneAncestors;
+use crate::rbs::ancestors::check_type_application;
 use crate::rbs::ast::{
-    Annotation, Decl, Loc, Member, Type as RbsType, TypeKind, TypeName, TypeParam as RbsTypeParam,
+    Annotation, Decl, Loc, Member, MethodKind, MethodType, MixinKind, Type as RbsType, TypeKind,
+    TypeName, TypeParam as RbsTypeParam,
 };
 use crate::rbs::builder::DefinitionBuilder;
-use crate::rbs::definition::{Ancestor, AncestorSource, Definition};
-use crate::rbs::env::{ClassEntry, ConstantLookup, Environment, SingleEntry, decl_members};
+use crate::rbs::definition::{Ancestor, Definition};
+use crate::rbs::env::{Environment, decl_members};
 use crate::rbs::errors::RbsError;
 use crate::rbs::types;
 use crate::rbs::validator::Validator as RbsValidator;
@@ -34,7 +38,9 @@ pub struct Validator<'c, 'h, 'b, 'e> {
     builder: &'b DefinitionBuilder<'e>,
     rbs: RbsValidator<'b, 'e>,
     errors: Vec<SignatureDiagnostic>,
+    error_keys: HashSet<(&'static str, u32, usize, usize)>,
     context: Vec<Context>,
+    validated_definitions: HashSet<TypeName>,
 }
 
 impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
@@ -44,7 +50,9 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             builder,
             rbs: RbsValidator::new(builder),
             errors: Vec::new(),
+            error_keys: HashSet::new(),
             context: Vec::new(),
+            validated_definitions: HashSet::new(),
         }
     }
 
@@ -88,46 +96,72 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             .collect()
     }
 
-    /// Building a shape during subtyping can raise an RBS error through the
-    /// hierarchy. Steep rescues it at the declaration, keeping later declarations
-    /// independent of the unfinished check's type bounds and assumptions.
-    pub(super) fn validate_declaration(&mut self, validate: impl FnOnce(&mut Self)) {
+    /// Adds an error unless one of its kind is at its place already: the definition finds a
+    /// name that the declaration reports too.
+    fn push_error(&mut self, error: SignatureDiagnostic) {
+        if let Some(l) = error.location
+            && !self
+                .error_keys
+                .insert((error.error_name(), l.file, l.start, l.end))
+        {
+            return;
+        }
+        self.errors.push(error);
+    }
+
+    /// `rescue_validation_errors`: an RBS error ends `validate` and is reported. A shape built
+    /// during subtyping raises one through the hierarchy, past the check that asked for it.
+    fn rescue_validation_errors(&mut self, validate: impl FnOnce(&mut Self) -> Rescued) {
+        if let Err(e) = self.rescued(validate) {
+            self.push_rbs_error(&e);
+        }
+    }
+
+    /// `rescue_definition_errors`: the declarations report a type name nothing declares and a
+    /// wrong application, at their own places.
+    fn rescue_definition_errors(&mut self, validate: impl FnOnce(&mut Self) -> Rescued) {
+        if let Err(e) = self.rescued(validate)
+            && !matches!(
+                *e,
+                RbsError::NoTypeFound { .. } | RbsError::InvalidTypeApplication { .. }
+            )
+        {
+            self.push_rbs_error(&e);
+        }
+    }
+
+    fn rescued(&mut self, validate: impl FnOnce(&mut Self) -> Rescued) -> Rescued {
+        let contexts = self.context.len();
+        let bounds = self.checker.bounds_len();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| validate(self)));
-        if let Err(payload) = result {
+        result.unwrap_or_else(|payload| {
             let error = match payload.downcast::<RbsError>() {
                 Ok(error) => error,
                 Err(other) => std::panic::resume_unwind(other),
             };
-            self.context.clear();
-            let cache = std::mem::take(&mut self.checker.cache);
-            *self.checker = Check::new(self.checker.factory.hierarchy);
-            self.checker.cache = cache;
-            self.rescue(Err(error));
-        }
+            self.context.truncate(contexts);
+            self.checker.leave_unfinished(bounds);
+            Err(error)
+        })
     }
 
-    /// `rescue_validation_errors`: an rbs error stops the rest of one
-    /// declaration's validation and becomes its diagnostic.
-    fn rescue(&mut self, r: Rescued) {
-        let Err(e) = r else { return };
+    fn push_rbs_error(&mut self, e: &RbsError) {
         if let RbsError::NonregularTypeAlias {
             type_name,
             nonregular_type,
             location,
-        } = &*e
+        } = e
         {
             let nonregular_type = self.ty(nonregular_type).to_string();
-            self.errors.push(SignatureDiagnostic::new(
+            self.push_error(SignatureDiagnostic::new(
                 Kind::NonregularTypeAlias {
                     type_name: type_name.clone(),
                     nonregular_type,
                 },
                 Some(*location),
             ));
-            return;
-        }
-        if let Some(d) = from_rbs_error(&e) {
-            self.errors.push(d);
+        } else if let Some(d) = from_rbs_error(e) {
+            self.push_error(d);
         }
     }
 
@@ -158,7 +192,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
                 context,
             );
             if result.failure() {
-                self.errors.push(SignatureDiagnostic::new(
+                self.push_error(SignatureDiagnostic::new(
                     Kind::UnsatisfiableTypeApplication {
                         type_name: type_name.clone(),
                         type_arg: arg_type.to_string(),
@@ -212,6 +246,19 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
     }
 
     pub fn validate_type(&mut self, t: &RbsType) -> Rescued {
+        // The environment keeps a name it does not resolve as it is written. The gem's
+        // validator would look for it at the top level, where it may be another type.
+        let mut unresolved = Vec::new();
+        unresolved_types(t, &mut unresolved);
+        if !unresolved.is_empty() {
+            for (name, location) in unresolved {
+                self.push_error(SignatureDiagnostic::new(
+                    Kind::UnknownTypeName { name },
+                    location,
+                ));
+            }
+            return Ok(());
+        }
         self.rbs.validate_type(t, &None)?;
         self.validate_type_0(t)
     }
@@ -235,7 +282,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
 
     fn validate_type_name_deprecation(&mut self, type_name: &TypeName, location: Loc) {
         if let Some(message) = deprecated_type_name(type_name, self.env()) {
-            self.errors.push(SignatureDiagnostic::new(
+            self.push_error(SignatureDiagnostic::new(
                 Kind::DeprecatedTypeName {
                     type_name: type_name.clone(),
                     message,
@@ -259,7 +306,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
                     None
                 }
             }
-            Ancestor::Singleton { .. } => None,
+            Ancestor::Singleton { name, .. } => Some(Ty::singleton(name.clone())),
         }
     }
 
@@ -319,7 +366,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             let result = self.check(relation, context);
             if result.failure() {
                 let location = ancestor.source().and_then(|s| s.location());
-                self.errors.push(SignatureDiagnostic::new(
+                self.push_error(SignatureDiagnostic::new(
                     Kind::ModuleSelfTypeError {
                         name: name.clone(),
                         relation: result.relation().to_string(),
@@ -331,42 +378,10 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
         }
     }
 
-    fn validate_definition_type(&mut self, definition: &Definition) -> Rescued {
-        let type_name = definition.type_name.clone();
-        for method in definition.methods.values() {
-            if *method.defined_in() != type_name {
-                continue;
-            }
-            for mt in method.method_types() {
-                let bounds = self.bounds_of(&mt.type_params);
-                self.checker.push_bounds(bounds);
-                let mut r = Ok(());
-                for t in types::method_type_each_type(mt) {
-                    r = self.validate_type(t);
-                    if r.is_err() {
-                        break;
-                    }
-                }
-                self.checker.pop_bounds();
-                r?;
-            }
-        }
-        for var in definition
-            .instance_variables
-            .values()
-            .chain(definition.class_variables.values())
-        {
-            if var.declared_in == type_name {
-                self.validate_type(&var.ty)?;
-            }
-        }
-        Ok(())
-    }
-
     fn validate_type_params(&mut self, type_params: &[RbsTypeParam]) -> Rescued {
         for p in type_param_default_errors(type_params) {
             let location = p.default_type.as_ref().and_then(types::type_location);
-            self.errors.push(SignatureDiagnostic::new(
+            self.push_error(SignatureDiagnostic::new(
                 Kind::TypeParamDefaultReferenceError {
                     param_name: p.name.clone(),
                 },
@@ -395,7 +410,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             };
             let result = self.check(Relation::new(default_type, upper_bound), (None, None, None));
             if result.failure() {
-                self.errors.push(SignatureDiagnostic::new(
+                self.push_error(SignatureDiagnostic::new(
                     Kind::UnsatisfiableGenericsDefaultType {
                         param_name: tp.name.clone(),
                         relation: result.relation().to_string(),
@@ -421,7 +436,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             let r1 = self.check(relation.clone(), context.clone());
             let r2 = self.check(relation.flip(), context.clone());
             if !(r1.success() && r2.success()) {
-                self.errors.push(SignatureDiagnostic::new(
+                self.push_error(SignatureDiagnostic::new(
                     Kind::InstanceVariableTypeError {
                         var_type: var_type.to_string(),
                         parent_type: parent_type.to_string(),
@@ -432,85 +447,245 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
         }
     }
 
-    fn ancestor_args(a: &Ancestor) -> &[RbsType] {
-        match a {
-            Ancestor::Instance { args, .. } => args,
-            Ancestor::Singleton { .. } => &[],
+    // ---- declarations ------------------------------------------------------
+
+    /// `validate_source`: the declarations of one file, in order.
+    pub fn validate_source(&mut self, decls: &[Arc<Decl>]) {
+        for d in decls {
+            self.validate_decl(d, None);
         }
     }
 
-    fn validate_ancestor_application(&mut self, name: &TypeName, ancestor: &Ancestor) -> Rescued {
-        let Ancestor::Instance {
-            name: aname,
-            args,
-            source,
-        } = ancestor
-        else {
-            return Ok(());
-        };
-        if args.is_empty() {
-            return Ok(());
-        }
-        let params = if aname.is_class() {
-            self.builder.build_instance(aname)?.type_params.clone()
-        } else if aname.is_interface() {
-            self.builder.build_interface(aname)?.type_params.clone()
-        } else {
-            return Err(RbsError::Runtime(format!("{aname}")).into());
-        };
-        let location = match source {
-            AncestorSource::Super => {
-                let entry = self
-                    .env()
-                    .class_decls
-                    .get(name)
-                    .ok_or_else(|| RbsError::Runtime(format!("key not found: {name}")))?;
-                match entry.primary_decl().decl.as_ref() {
-                    Decl::Class {
-                        super_class: Some(s),
-                        ..
-                    } => Some(s.loc),
-                    Decl::Class { name_loc, .. } => Some(*name_loc),
-                    _ => return Err(RbsError::Runtime("not a class".into()).into()),
+    fn validate_decl(&mut self, decl: &Decl, outer: Option<&TypeName>) {
+        match decl {
+            Decl::Class { name, members, .. } | Decl::Module { name, members, .. } => {
+                self.validate_class_decl(decl);
+                self.validate_class_definition(name);
+                for m in members {
+                    if let Member::Decl(nested) = m {
+                        self.validate_decl(nested, Some(name));
+                    }
                 }
             }
-            s => s.location(),
-        };
-        self.validate_type_application_constraints(aname, &params, args, location);
-        for arg in Self::ancestor_args(ancestor).to_vec() {
-            self.validate_type(&arg)?;
+            Decl::Interface {
+                name,
+                type_params,
+                members,
+                loc,
+                ..
+            } => {
+                self.validate_interface_decl(name, type_params, members, *loc);
+                if self.validated_definitions.insert(name.clone()) {
+                    self.rescue_definition_errors(|v| v.builder.build_interface(name).map(|_| ()));
+                }
+            }
+            Decl::TypeAlias { .. } => self.validate_type_alias_decl(decl, outer),
+            Decl::Constant { name, ty, loc, .. } => self.rescue_validation_errors(|v| {
+                v.builder.ensure_namespace(&name.namespace(), *loc)?;
+                v.validate_type(ty)
+            }),
+            Decl::Global { ty, .. } => self.rescue_validation_errors(|v| v.validate_type(ty)),
+            Decl::ClassAlias { new_name, .. } | Decl::ModuleAlias { new_name, .. } => {
+                self.validate_class_alias_decl(new_name, decl)
+            }
         }
-        Ok(())
     }
 
-    fn validate_instance_side(&mut self, name: &TypeName, entry: &ClassEntry) -> Rescued {
-        let definition = self.builder.build_instance(name)?;
-        let bounds = self.bounds_of(&definition.type_params);
-        let own_params: Vec<RbsTypeParam> = entry.type_params()?.to_vec();
-        let self_type = Ty::instance(
-            name.clone(),
-            own_params.iter().map(|p| Ty::var(&p.name)).collect(),
-        );
-        let class_type = Ty::singleton(name.clone());
-        let instance_type =
-            Ty::instance(name.clone(), own_params.iter().map(|_| Ty::Any).collect());
-        self.context
-            .push((Some(self_type), Some(class_type), Some(instance_type)));
-        self.checker.push_bounds(bounds);
-        let r = self.validate_instance_side_in_context(name, entry, &definition);
-        self.checker.pop_bounds();
+    /// `f` with the `self`, `class`, and `instance` types of a declaration.
+    fn in_context<R>(&mut self, context: Context, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.context.push(context);
+        let r = f(self);
         self.context.pop();
         r
     }
 
-    fn validate_instance_side_in_context(
-        &mut self,
-        name: &TypeName,
-        entry: &ClassEntry,
-        definition: &Definition,
-    ) -> Rescued {
+    /// `f` with the upper bounds of `params`.
+    fn in_bounds<R>(&mut self, params: &[RbsTypeParam], f: impl FnOnce(&mut Self) -> R) -> R {
+        let bounds = self.bounds_of(params);
+        self.checker.push_bounds(bounds);
+        let r = f(self);
+        self.checker.pop_bounds();
+        r
+    }
+
+    /// The three types inside an instance of the class or module `name`.
+    fn instance_context(name: &TypeName, params: &[RbsTypeParam]) -> Context {
+        let args = params.iter().map(|p| Ty::var(&p.name)).collect();
+        let any = vec![Ty::Any; params.len()];
+        (
+            Some(Ty::instance(name.clone(), args)),
+            Some(Ty::singleton(name.clone())),
+            Some(Ty::instance(name.clone(), any)),
+        )
+    }
+
+    /// The three types inside the class object of `name`.
+    fn singleton_context(name: &TypeName, params: &[RbsTypeParam]) -> Context {
+        let (_, class_type, instance_type) = Self::instance_context(name, params);
+        (class_type.clone(), class_type, instance_type)
+    }
+
+    fn validate_method_type(&mut self, method_type: &MethodType) -> Rescued {
+        self.in_bounds(&method_type.type_params, |v| {
+            types::method_type_each_type(method_type)
+                .into_iter()
+                .try_for_each(|t| v.validate_type(t))
+        })
+    }
+
+    /// `validate_ancestor`: a superclass, a self type, or a mixin as it is written. A name
+    /// nothing declares is left to the definition, which reports it.
+    fn validate_ancestor(&mut self, name: &TypeName, args: &[RbsType], location: Loc) -> Rescued {
+        self.validate_type_name_deprecation(name, location);
+        let params = if name.is_class() {
+            let Some(name) = self.env().normalize_module_name_opt(name) else {
+                return Ok(());
+            };
+            self.builder.build_instance(&name)?.type_params.clone()
+        } else if name.is_interface() && self.env().interface_decls.contains_key(name) {
+            self.builder.build_interface(name)?.type_params.clone()
+        } else {
+            return Ok(());
+        };
+        check_type_application(name, args, &params, Some(location))?;
+        if !args.is_empty() {
+            self.validate_type_application_constraints(name, &params, args, Some(location));
+            for arg in args {
+                self.validate_type(arg)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_class_decl(&mut self, decl: &Decl) {
+        let (Decl::Class {
+            name,
+            type_params,
+            members,
+            annotations,
+            loc,
+            name_loc,
+            ..
+        }
+        | Decl::Module {
+            name,
+            type_params,
+            members,
+            annotations,
+            loc,
+            name_loc,
+            ..
+        }) = decl
+        else {
+            return;
+        };
+        self.rescue_validation_errors(|v| {
+            v.builder.ensure_namespace(&name.namespace(), *loc)?;
+            if deprecated_annotation(annotations).is_none() {
+                v.validate_type_name_deprecation(name, *name_loc);
+            }
+            v.validate_type_params(type_params)
+        });
+        self.in_context(Self::instance_context(name, type_params), |v| {
+            v.in_bounds(type_params, |v| {
+                match decl {
+                    Decl::Class {
+                        super_class: Some(s),
+                        ..
+                    } => {
+                        v.rescue_validation_errors(|v| v.validate_ancestor(&s.name, &s.args, s.loc))
+                    }
+                    Decl::Module { self_types, .. } => {
+                        for s in self_types {
+                            v.rescue_validation_errors(|v| {
+                                if s.singleton {
+                                    // The definition reports an unknown class.
+                                    v.validate_type_name_deprecation(&s.name, s.loc);
+                                    Ok(())
+                                } else {
+                                    v.validate_ancestor(&s.name, &s.args, s.loc)
+                                }
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                let class_side = Self::singleton_context(name, type_params);
+                for member in members {
+                    v.rescue_validation_errors(|v| v.validate_member(member, &class_side));
+                }
+            })
+        });
+    }
+
+    fn validate_member(&mut self, member: &Member, class_side: &Context) -> Rescued {
+        match member {
+            Member::MethodDefinition {
+                kind, overloads, ..
+            } => {
+                for o in overloads {
+                    if *kind != MethodKind::Singleton {
+                        self.validate_method_type(&o.method_type)?;
+                    }
+                    if *kind != MethodKind::Instance {
+                        self.in_context(class_side.clone(), |v| {
+                            v.validate_method_type(&o.method_type)
+                        })?;
+                    }
+                }
+                Ok(())
+            }
+            Member::Attribute {
+                kind: MethodKind::Singleton,
+                ty,
+                ..
+            } => self.in_context(class_side.clone(), |v| v.validate_type(ty)),
+            Member::Attribute { ty, .. } => self.validate_type(ty),
+            Member::InstanceVariable { ty, .. } | Member::ClassVariable { ty, .. } => {
+                self.validate_type(ty)
+            }
+            Member::ClassInstanceVariable { ty, .. } => {
+                self.in_context(class_side.clone(), |v| v.validate_type(ty))
+            }
+            Member::Mixin {
+                kind: MixinKind::Extend,
+                name,
+                args,
+                loc,
+                ..
+            } => self.in_context(class_side.clone(), |v| {
+                v.validate_ancestor(name, args, *loc)
+            }),
+            Member::Mixin {
+                name, args, loc, ..
+            } => self.validate_ancestor(name, args, *loc),
+            Member::Public(_) | Member::Private(_) | Member::Alias { .. } | Member::Decl(_) => {
+                Ok(())
+            }
+        }
+    }
+
+    /// `validate_class_definition`: what only the whole class shows, once however many
+    /// declarations it has.
+    fn validate_class_definition(&mut self, name: &TypeName) {
+        if !self.validated_definitions.insert(name.clone()) {
+            return;
+        }
+        self.rescue_definition_errors(|v| {
+            let definition = v.builder.build_instance(name)?;
+            let params = &definition.type_params;
+            v.in_context(Self::instance_context(name, params), |v| {
+                v.in_bounds(params, |v| v.validate_instance_side(name, &definition))
+            })?;
+            let definition = v.builder.build_singleton(name)?;
+            let context = Self::singleton_context(name, &definition.type_params);
+            v.in_context(context, |v| v.validate_singleton_side(name, &definition))
+        });
+    }
+
+    fn validate_instance_side(&mut self, name: &TypeName, definition: &Definition) -> Rescued {
         self.validate_parent_variables(definition, (None, None, None));
-        let ancestors: std::sync::Arc<OneAncestors> = self
+        let ancestors = self
             .builder
             .ancestor_builder()
             .one_instance_ancestors(name)?;
@@ -520,57 +695,19 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             ancestors.self_types.as_ref(),
         )?;
         self.check_mixin_constraints(name, relations);
-        for ancestor in ancestors.each_ancestor() {
-            let Ancestor::Instance {
-                name: aname,
-                source,
-                ..
-            } = ancestor
-            else {
-                continue;
-            };
-            self.validate_ancestor_application(name, ancestor)?;
-            let location = match source {
-                AncestorSource::Super => match entry.primary_decl().decl.as_ref() {
-                    Decl::Class { super_class, .. } => super_class.as_ref().map(|s| s.loc),
-                    _ => None,
-                },
-                AncestorSource::None => None,
-                s => s.location(),
-            };
-            if let Some(l) = location {
-                self.validate_type_name_deprecation(aname, l);
-            }
-        }
-        self.validate_definition_type(definition)
+        Ok(())
     }
 
-    fn validate_singleton_side(&mut self, name: &TypeName, entry: &ClassEntry) -> Rescued {
-        let definition = self.builder.build_singleton(name)?;
-        let own_params: Vec<RbsTypeParam> = entry.type_params()?.to_vec();
-        let class_type = Ty::singleton(name.clone());
-        let instance_type =
-            Ty::instance(name.clone(), own_params.iter().map(|_| Ty::Any).collect());
-        self.context.push((
-            Some(class_type.clone()),
-            Some(class_type),
-            Some(instance_type),
-        ));
-        let r = self.validate_singleton_side_in_context(name, entry, &definition);
-        self.context.pop();
-        r
-    }
-
-    fn validate_singleton_side_in_context(
-        &mut self,
-        name: &TypeName,
-        entry: &ClassEntry,
-        definition: &Definition,
-    ) -> Rescued {
+    fn validate_singleton_side(&mut self, name: &TypeName, definition: &Definition) -> Rescued {
         self.validate_parent_variables(
             definition,
             (Some(Ty::SelfType), Some(Ty::Class), Some(Ty::Instance)),
         );
+        let entry = self
+            .env()
+            .class_decls
+            .get(&definition.type_name)
+            .ok_or_else(|| RbsError::Runtime(format!("key not found: {name}")))?;
         for (var_name, var) in definition.class_variables.iter() {
             if var.declared_in != definition.type_name {
                 continue;
@@ -593,7 +730,7 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
                     end: loc.start + var_name.len(),
                     ..loc
                 };
-                self.errors.push(SignatureDiagnostic::new(
+                self.push_error(SignatureDiagnostic::new(
                     Kind::ClassVariableDuplicationError {
                         class_name: definition.type_name.clone(),
                         other_class_name: parent.declared_in.clone(),
@@ -613,186 +750,116 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             ancestors.self_types.as_ref(),
         )?;
         self.check_mixin_constraints(name, relations);
-        for ancestor in ancestors.each_ancestor() {
-            if matches!(ancestor, Ancestor::Instance { .. }) {
-                self.validate_ancestor_application(name, ancestor)?;
-            }
-        }
-        self.validate_definition_type(definition)
+        Ok(())
     }
 
-    fn validate_one_class_decl(&mut self, name: &TypeName, entry: &ClassEntry) {
-        for d in &entry.decls {
-            let (annotations, name_loc) = match d.decl.as_ref() {
-                Decl::Class {
-                    annotations,
-                    name_loc,
-                    ..
+    fn validate_interface_decl(
+        &mut self,
+        name: &TypeName,
+        type_params: &[RbsTypeParam],
+        members: &[Member],
+        loc: Loc,
+    ) {
+        self.rescue_validation_errors(|v| {
+            v.builder.ensure_namespace(&name.namespace(), loc)?;
+            v.validate_type_params(type_params)
+        });
+        let args = type_params.iter().map(|p| Ty::var(&p.name)).collect();
+        let self_type = Ty::interface(name.clone(), args);
+        self.in_context((Some(self_type), None, None), |v| {
+            v.in_bounds(type_params, |v| {
+                for member in members {
+                    v.rescue_validation_errors(|v| match member {
+                        Member::MethodDefinition { overloads, .. } => overloads
+                            .iter()
+                            .try_for_each(|o| v.validate_method_type(&o.method_type)),
+                        Member::Mixin {
+                            kind: MixinKind::Include,
+                            name,
+                            args,
+                            loc,
+                            ..
+                        } => v.validate_ancestor(name, args, *loc),
+                        _ => Ok(()),
+                    });
                 }
-                | Decl::Module {
-                    annotations,
-                    name_loc,
-                    ..
-                } => (annotations, *name_loc),
-                _ => continue,
-            };
-            if deprecated_annotation(annotations).is_none() {
-                self.validate_type_name_deprecation(name, name_loc);
-            }
-        }
-        let r = (|| {
-            self.validate_instance_side(name, entry)?;
-            self.validate_singleton_side(name, entry)?;
-            self.validate_type_params(entry.type_params()?)
-        })();
-        self.rescue(r);
+            })
+        });
     }
 
-    /// `validate_one_class`: a class, module, or class alias.
-    pub fn validate_one_class(&mut self, name: &TypeName) {
-        match self.env().constant_entry(name, false) {
-            Some(ConstantLookup::Class(entry)) => self.validate_one_class_decl(name, entry),
-            Some(ConstantLookup::ClassAlias(entry)) => self.validate_one_class_alias(entry),
-            _ => {}
-        }
-    }
-
-    pub fn validate_one_interface(&mut self, name: &TypeName) {
-        let r = (|| {
-            let definition = self.builder.build_interface(name)?;
-            self.validate_type_params(&definition.type_params)?;
-            let bounds = self.bounds_of(&definition.type_params);
-            let self_type = Ty::interface(
-                name.clone(),
-                definition
-                    .type_params
-                    .iter()
-                    .map(|p| Ty::var(&p.name))
-                    .collect(),
-            );
-            self.context.push((Some(self_type), None, None));
-            self.checker.push_bounds(bounds);
-            let r = (|| {
-                self.validate_definition_type(&definition)?;
-                let ancestors = self
-                    .builder
-                    .ancestor_builder()
-                    .one_interface_ancestors(name)?;
-                for ancestor in ancestors.each_ancestor() {
-                    let Ancestor::Instance {
-                        name: aname,
-                        args,
-                        source,
-                    } = ancestor
-                    else {
-                        continue;
-                    };
-                    let defn = self.builder.build_interface(aname)?;
-                    self.validate_type_application_constraints(
-                        aname,
-                        &defn.type_params,
-                        args,
-                        source.location(),
-                    );
-                }
-                Ok(())
-            })();
-            self.checker.pop_bounds();
-            self.context.pop();
-            r
-        })();
-        self.rescue(r);
-    }
-
-    pub fn validate_one_constant(&mut self, entry: &SingleEntry) {
-        let r = (|| {
-            let Decl::Constant { ty, loc, .. } = entry.decl.as_ref() else {
-                return Ok(());
-            };
-            // `ensure_namespace!`: every module the name sits in is declared.
-            for ns in entry.name.namespace().ascend() {
-                if let Some(t) = ns.to_type_name()
-                    && !self.env().type_name(&t)
-                {
-                    return Err(RbsError::NoTypeFound {
-                        type_name: t,
-                        location: Some(*loc),
-                    }
-                    .into());
-                }
-            }
-            self.validate_type(ty)
-        })();
-        self.rescue(r);
-    }
-
-    pub fn validate_one_global(&mut self, entry: &SingleEntry) {
-        let r = match entry.decl.as_ref() {
-            Decl::Global { ty, .. } => self.validate_type(ty),
-            _ => Ok(()),
-        };
-        self.rescue(r);
-    }
-
-    pub fn validate_one_alias(&mut self, name: &TypeName) {
-        let Some(entry) = self.env().type_alias_decls.get(name) else {
+    fn validate_type_alias_decl(&mut self, decl: &Decl, outer: Option<&TypeName>) {
+        let Decl::TypeAlias {
+            name,
+            type_params,
+            ty,
+            name_loc,
+            ..
+        } = decl
+        else {
             return;
         };
-        let (mut class_type, mut instance_type) = (None, None);
-        if let Some(node) = &entry.context
-            && let Some(outer) = &node.inner
-            && let Some(m) = self.env().normalized_module_class_entry(outer)
-        {
-            class_type = Some(Ty::singleton(m.name.clone()));
-            let n = m.type_params().map(|p| p.len()).unwrap_or(0);
-            instance_type = Some(Ty::instance(m.name.clone(), vec![Ty::Any; n]));
-        }
-        self.context.push((None, class_type, instance_type));
-        let r = (|| {
-            let Decl::TypeAlias {
-                type_params,
-                ty,
-                name_loc,
+        let context = outer
+            .and_then(|outer| self.env().normalized_module_class_entry(outer))
+            .map(|entry| {
+                let params = entry.type_params().unwrap_or_default();
+                let (_, class_type, instance_type) = Self::instance_context(&entry.name, params);
+                (None, class_type, instance_type)
+            });
+        self.in_context(context.unwrap_or((None, None, None)), |v| {
+            v.rescue_validation_errors(|v| {
+                if let Some(outer) = name.namespace().to_type_name() {
+                    v.rbs.validate_type_name(&outer, Some(*name_loc))?;
+                }
+                v.validate_type_params(type_params)?;
+                let entry = v
+                    .env()
+                    .type_alias_decls
+                    .get(name)
+                    .ok_or_else(|| RbsError::Runtime(format!("key not found: {name}")))?;
+                v.rbs.validate_type_alias(entry)?;
+                v.in_bounds(type_params, |v| v.validate_type(ty))
+            })
+        });
+    }
+
+    fn validate_class_alias_decl(&mut self, new_name: &TypeName, decl: &Decl) {
+        self.rescue_validation_errors(|v| {
+            let entry = v
+                .env()
+                .class_alias_decls
+                .get(new_name)
+                .ok_or_else(|| RbsError::Runtime(format!("key not found: {new_name}")))?;
+            v.rbs.validate_class_alias(entry)?;
+            if let Decl::ClassAlias {
+                old_name,
+                old_name_loc,
                 ..
-            } = entry.decl.as_ref()
-            else {
-                return Ok(());
-            };
-            if let Some(outer) = name.namespace().to_type_name() {
-                self.rbs.validate_type_name(&outer, Some(*name_loc))?;
             }
-            self.validate_type_params(type_params)?;
-            let bounds = self.bounds_of(type_params);
-            self.rbs.validate_type_alias(entry)?;
-            self.checker.push_bounds(bounds);
-            let r = self.validate_type(ty);
-            self.checker.pop_bounds();
-            r
-        })();
-        self.rescue(r);
-        self.context.pop();
+            | Decl::ModuleAlias {
+                old_name,
+                old_name_loc,
+                ..
+            } = decl
+            {
+                v.validate_type_name_deprecation(old_name, *old_name_loc);
+            }
+            Ok(())
+        });
     }
+}
 
-    fn validate_one_class_alias(&mut self, entry: &SingleEntry) {
-        let r = self.rbs.validate_class_alias(entry);
-        let failed = r.is_err();
-        self.rescue(r);
-        if failed {
-            return;
-        }
-        if let Decl::ClassAlias {
-            old_name,
-            old_name_loc,
-            ..
-        }
-        | Decl::ModuleAlias {
-            old_name,
-            old_name_loc,
-            ..
-        } = entry.decl.as_ref()
-        {
-            self.validate_type_name_deprecation(old_name, *old_name_loc);
-        }
+/// `unresolved_types`: the type and the ones in it whose name is not absolute.
+fn unresolved_types(t: &RbsType, out: &mut Vec<(TypeName, Option<Loc>)>) {
+    if let TypeKind::ClassInstance { name, .. }
+    | TypeKind::ClassSingleton { name, .. }
+    | TypeKind::Interface { name, .. }
+    | TypeKind::Alias { name, .. } = &t.kind
+        && !name.absolute
+    {
+        out.push((name.clone(), types::type_location(t)));
+    }
+    for c in types::each_type(t) {
+        unresolved_types(c, out);
     }
 }
 
