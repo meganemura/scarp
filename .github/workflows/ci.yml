@@ -40,7 +40,7 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
           rustup default "$RUST_VERSION"
-      # Steep v2.1.0's smoke projects and prism v2.1.0's fixtures. Without them the tests that
+      # Steep v2.2.0's smoke projects and prism v2.1.0's fixtures. Without them the tests that
       # read them skip.
       - run: test/support/fetch-corpora
       - run: cargo build --release --locked
@@ -92,9 +92,9 @@ jobs:
         run: cargo build --release --locked --target "${{ matrix.target }}"
       - name: Build the gem
         run: script/build-platform-gem "${{ matrix.platform }}" "target/${{ matrix.target }}/release/scarp"
-      # The fixture loads the core signatures of the rbs gem 4.2.0, which the gem leaves to the
+      # The fixture loads the core signatures of the rbs gem 4.3.0, which the gem leaves to the
       # person's Ruby.
-      - run: gem install rbs --version 4.2.0 --no-document
+      - run: gem install rbs --version 4.3.0 --no-document
       - name: Run the installed gem
         run: script/smoke-gem pkg/scarp-*-${{ matrix.platform }}.gem
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,8 +119,8 @@ jobs:
       - name: The installed gem names the platforms that have a binary
         run: |
           home=$(mktemp -d)
-          # The gem depends on rbs 4.2.0, which --local cannot fetch.
-          GEM_HOME=$home gem install --no-document rbs --version 4.2.0
+          # The gem depends on rbs 4.3.0, which --local cannot fetch.
+          GEM_HOME=$home gem install --no-document rbs --version 4.3.0
           # On Ruby 4.0 logger, which rbs needs, is a bundled gem in the system
           # gem directory, so the install above finds it there and skips it.
           # The run below reads $home alone.

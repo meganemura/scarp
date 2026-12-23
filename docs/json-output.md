@@ -185,7 +185,7 @@ Rows come in the order `steep stats` collects them from its workers, so `--jobs`
 
 ## What is compared with Steep
 
-`test/support/steep_json.rb` drives Steep 2.1.0 the way an embedding tool does: `TypeCheckService.new(project:)`, `update(changes:)` with every file, `typecheck_source(path:, target:)` for each Ruby file and `validate_signature(path:, target:)` for each signature file, then `call_of`, `type_of`, `method_calls`, and a second `type_check` with a cursor for each context and self type; the targets come from `Project::Target`.
+`test/support/steep_json.rb` drives Steep 2.2.0 the way an embedding tool does: `TypeCheckService.new(project:)`, `update(changes:)` with every file, `typecheck_source(path:, target:)` for each Ruby file and `validate_signature(path:, target:)` for each signature file, then `call_of`, `type_of`, `method_calls`, and a second `type_check` with a cursor for each context and self type; the targets come from `Project::Target`.
 It prints the same document.
 `tests/json_output_parity.rs` compares it, line by line, with `scarp check --format=json --calls --jobs=1 --severity-level=hint` on Steep's smoke projects and `test/fixtures/json_output`.
 The backtrace of a `Ruby::UnexpectedError` is one known difference: Steep's `message` lists the frames of the Ruby exception it rescued, which are lines of Steep's own source files, and Scarp's `message` is the header line alone. The test compares the header lines of those messages.

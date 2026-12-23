@@ -9,7 +9,7 @@ Gem::Specification.new do |spec|
   spec.name = "scarp"
   spec.version = Scarp::VERSION
   spec.authors = ["meganemura"]
-  spec.summary = "Experimental: a Ruby type checker in Rust that reports what Steep 2.1.0 reports."
+  spec.summary = "Experimental: a Ruby type checker in Rust that reports what Steep 2.2.0 reports."
   spec.description = "An experiment, not ready for real use. Scarp reads a Steepfile and RBS signatures and reports the same diagnostics as `steep check`. " \
     "The gem ships the prebuilt scarp binary for each platform and a Ruby API that runs `scarp check --format=json`."
   spec.license = "MIT"
@@ -27,8 +27,8 @@ Gem::Specification.new do |spec|
   spec.required_rubygems_version = ">= 3.3.22"
   spec.files = Dir["lib/**/*.rb", "sig/**/*.rbs", "exe/scarp", "README.md", "README.ja.md", "LICENSE", "NOTICE.md",
     "CHANGELOG.md"]
-  # The binary reads the core and stdlib signatures of this rbs, the one Steep 2.1.0 uses.
-  spec.add_dependency "rbs", "= 4.2.0"
+  # The binary reads the core and stdlib signatures of this rbs, the one Steep 2.2.0 uses.
+  spec.add_dependency "rbs", "= 4.3.0"
   spec.bindir = "exe"
   spec.executables = ["scarp"]
 end

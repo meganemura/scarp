@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Scarp reports what Steep 2.2.0 reports, where it followed Steep 2.1.0. There is no mode for 2.1. The changes a project notices are those of Steep 2.2:
+  - The value of `next` counts in the type of a block, and the value of `break` in the type of the call. `Ruby::ImplicitBreakValueMismatch` is gone; a Steepfile that still sets its level gets Steep's warning.
+  - A generic call takes the type of its block's value where a hint stood in for it.
+  - `shape[:kind] == :circle` and `case shape[:kind]` narrow a union of records or tuples by the key.
+  - `def obj.name` and `class << self` type `self`, `instance`, and `class`, also where `obj` is untyped.
+  - A module can have `singleton(C)` as its self type.
+  - A type name that nothing declares is `untyped` after its one diagnostic.
+- The gem depends on rbs 4.3.0, which Steep 2.2 needs. A project whose lock names rbs 4.4.0 is checked with the signatures and the rules of 4.4.
+- `scarp stats` lists one row per file, sorted by path, as Steep 2.2 does.
+- With more than one job, the numbers of fresh type variables, such as `T(12)`, follow the order in which Steep 2.2 hands out files when every worker is equally fast. Steep's own numbers differ from run to run there; with `--jobs=1` both print the same.
+
 ## [0.3.4] - 2026-12-23
 
 ### Added

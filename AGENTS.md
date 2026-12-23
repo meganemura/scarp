@@ -4,7 +4,7 @@ Context for agents that work in this repository.
 
 ## What this is
 
-Scarp is a Ruby type checker written in Rust. Its goal is full compatibility with Steep 2.1.0: on the same project, `scarp check` reports the same diagnostics as `steep check`, with the same files, ranges, severities, codes, and messages.
+Scarp is a Ruby type checker written in Rust. Its goal is full compatibility with Steep 2.2.0: on the same project, `scarp check` reports the same diagnostics as `steep check`, with the same files, ranges, severities, codes, and messages.
 Steep is the specification. When Scarp and Steep disagree, Scarp is wrong, even where Steep's answer looks odd.
 The design is in [docs/design.md](docs/design.md). Read it before you change the shape.
 
@@ -28,5 +28,5 @@ Do not reference private tools, private repositories, or internal working docume
 
 ## Commands
 
-- `cargo build` and `cargo test`. The tests that compare with the rbs gem or Steep need Ruby and `bundle install` (the Gemfile pins steep 2.1.0 and rbs 4.2.0); without them those tests skip.
+- `cargo build` and `cargo test`. The tests that compare with the rbs gem or Steep need Ruby and `bundle install` (the Gemfile pins steep 2.2.0 and rbs 4.3.0); without them those tests skip.
 - `cargo run -- rbs-dump FILE...` prints an RBS file's tree; `ruby test/support/rbs_dump.rb FILE...` prints the gem's tree in the same form.

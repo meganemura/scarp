@@ -41,17 +41,17 @@ So `exe/scarp` and `Scarp.check` set these, unless they are set already:
 
 | Variable | Value |
 | --- | --- |
-| `SCARP_DEFAULT_RBS_DIR` | `Gem::Specification.find_by_name("rbs", "4.2.0").full_gem_path`, when this Ruby sees that gem and the caller has not set `SCARP_RBS_DIR`. |
+| `SCARP_DEFAULT_RBS_DIR` | `Gem::Specification.find_by_name("rbs", "4.3.0").full_gem_path`, when this Ruby sees that gem and the caller has not set `SCARP_RBS_DIR`. |
 | `SCARP_GEM_PATH` | `Gem.path`. |
 | `SCARP_RUBY_VERSION` | `RbConfig::CONFIG["ruby_version"]`, with which the binary adds the directory of a bundle installed with `bundle config set path` to `Gem.path`, as it does with what it asks a Ruby for. |
 
 Under `bundle exec`, this Ruby sees the bundle, as Steep does.
 The lockfile itself is still read by the binary.
 
-The gem depends on the rbs gem 4.2.0, pinned exactly, so a bundle that has Scarp has that rbs.
-When Scarp runs outside the bundle, the binary looks for the checked project's locked rbs (4.2.0 or 4.3.0) after changing to the directory passed to `Scarp.check`.
+The gem depends on the rbs gem 4.3.0, pinned exactly, so a bundle that has Scarp has that rbs.
+When Scarp runs outside the bundle, the binary looks for the checked project's locked rbs (4.2.0, 4.3.0, or 4.4.0) after changing to the directory passed to `Scarp.check`.
 If the locked version is unsupported or unavailable, the check stops with exit status 2.
-Only a project without a lock on rbs uses the default 4.2.0.
+Only a project without a lock on rbs uses the default 4.3.0.
 An explicit `SCARP_RBS_DIR` takes precedence over both sources.
 
 ## The Steepfile

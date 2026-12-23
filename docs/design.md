@@ -2,12 +2,12 @@
 
 ## The goal, and what decides it
 
-Scarp reports what Steep 2.1.0 reports. The unit of compatibility is one diagnostic: file, range (line and character of the start and end), severity, code, and message. `steep check --save-expectations` writes these as YAML, and `scarp check --save-expectations` writes the same YAML, so two runs on one project compare line by line.
+Scarp reports what Steep 2.2.0 reports. The unit of compatibility is one diagnostic: file, range (line and character of the start and end), severity, code, and message. `steep check --save-expectations` writes these as YAML, and `scarp check --save-expectations` writes the same YAML, so two runs on one project compare line by line.
 
 Compatibility is tracked as numbers on fixed corpora (`test/compat`):
 
-- Steep's own smoke tests at the `v2.1.0` tag: 44 small projects, each with the diagnostics Steep expects.
-- Real projects with a Steep CI job, run as they are (`test/compat/run.rb --real`, listed in `test/compat/real.yml`): Steep v2.1.0 itself first. A local project can be measured the same way with `--project PATH`.
+- Steep's own smoke tests at the `v2.2.0` tag: 45 small projects, each with the diagnostics Steep expects.
+- Real projects with a Steep CI job, run as they are (`test/compat/run.rb --real`, listed in `test/compat/real.yml`): Steep v2.2.0 itself first. A local project can be measured the same way with `--project PATH`.
 
 Each number is "diagnostics both report / diagnostics Steep reports", plus the count Scarp reports that Steep does not.
 
@@ -29,4 +29,4 @@ Steep's answers are often decided by details: the order overloads are tried, whi
 ## Dependencies
 
 - `ruby-prism` 2.1.0, the Ruby parser of the Prism project.
-- `ruby-rbs` 0.3.0, the official RBS crate of the rbs gem. It vendors the C parser of an older rbs release than 4.2.0, which Steep 2.1.0 uses. On the core and stdlib signatures of rbs 4.2.0 the two trees agree once Scarp adds three things the crate leaves out: the parse error's token, an attribute's instance variable name, and the gem's `TypeParam.resolve_variables` step. A signature that uses syntax added after the vendored release fails to parse; that is the known gap.
+- `ruby-rbs` 0.3.0, the official RBS crate of the rbs gem. It vendors the C parser of an older rbs release than 4.3.0, which Steep 2.2.0 uses. On the core and stdlib signatures of rbs 4.3.0 the two trees agree once Scarp adds three things the crate leaves out: the parse error's token, an attribute's instance variable name, and the gem's `TypeParam.resolve_variables` step. Syntax added after the vendored release is rewritten, with every offset kept, to text the parser reads (`src/rbs/newer_syntax.rs`), and `test/fixtures/rbs-syntax` holds it to the gem.

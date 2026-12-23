@@ -15,7 +15,7 @@ The target DSL:
 - `check`, `ignore`, `signature`, and `ignore_signature`, with strings, symbols, `Pathname`s, and arrays of them. `check "lib", inline: true` (RBS inline declarations) stops with the message `scarp does not read inline RBS yet`.
 - `group :name do ... end` inside a target, with its own patterns and `configure_code_diagnostics`.
 - `library`, `repo_path`, `stdlib_path core_root: ..., stdlib_root: ...`, `collection_config`, and `disable_collection`, at the top level and in a target.
-- `configure_code_diagnostics(Steep::Diagnostic::Ruby.<preset>)`, with or without a block, and `hash[Steep::Diagnostic::Ruby::<Name>] = :error` (or another severity, or `nil`) in that block. The presets are those of Steep 2.1.0 (`default`, `strict`, `lenient`, `silent`, `all_error`, ...). A hash argument, `configure_code_diagnostics(Steep::Diagnostic::Ruby::NoMethod => :error)`, edits the target's configuration.
+- `configure_code_diagnostics(Steep::Diagnostic::Ruby.<preset>)`, with or without a block, and `hash[Steep::Diagnostic::Ruby::<Name>] = :error` (or another severity, or `nil`) in that block. The presets are those of Steep 2.2.0 (`default`, `strict`, `lenient`, `silent`, `all_error`, ...). A hash argument, `configure_code_diagnostics(Steep::Diagnostic::Ruby::NoMethod => :error)`, edits the target's configuration.
 - `unreferenced!` and `implicitly_returns_nil!`.
 
 The Ruby around it:

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs a built scarp gem into a scratch GEM_HOME and runs it as a person would: the `scarp`
 # command on test/fixtures/json_output, and Scarp.check from Ruby. The fixture has diagnostics,
-# so both must report them. The rbs gem 4.2.0 must be installed where this Ruby sees it.
+# so both must report them. The rbs gem 4.3.0 must be installed where this Ruby sees it.
 #
 #   script/smoke-gem pkg/scarp-0.1.0-x86_64-linux-gnu.gem
 set -eu

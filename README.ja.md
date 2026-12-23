@@ -8,7 +8,7 @@
 
 Scarp は Rust で実装した Ruby の型チェッカーです。
 
-[Steep](https://github.com/soutaro/steep) 2.1.0 とまったく同じ診断を出すことを目指しています。
+[Steep](https://github.com/soutaro/steep) 2.2.0 とまったく同じ診断を出すことを目指しています。
 
 `scarp check` は `steep check` と同じ `Steepfile` とシグネチャを読み、同じ診断を出します。
 ファイル、範囲、重大度、コード、メッセージが同じです。
@@ -16,13 +16,14 @@ Scarp は Rust で実装した Ruby の型チェッカーです。
 
 ## 状況
 
-下の数字は、同じチェックアウトで `scarp check` と `steep check` を走らせて比べたものです。
+下の数字は、同じチェックアウトで `scarp check` と `steep check` をどちらも 1 ジョブで走らせて比べたものです。
+ジョブが複数だと Steep 2.2 は手の空いたワーカーにファイルを渡すので、`T(12)` のような型変数の番号は Steep 自身でも実行のたびに変わります。
 
 | 題材 | Steep の診断 | Scarp が一致 | Scarp の余分 |
 | --- | --- | --- | --- |
-| Steep の smoke 44 件(v2.1.0) | 303 | 303 | 0 |
-| Steep 本体のリポジトリ(v2.1.0)、既定の重大度 | 11 | 11 | 0 |
-| Steep 本体のリポジトリ(v2.1.0)、`--severity-level=hint` | 3117 | 3117 | 0 |
+| Steep の smoke 45 件(v2.2.0) | 307 | 307 | 0 |
+| Steep 本体のリポジトリ(v2.2.0)、既定の重大度 | 11 | 11 | 0 |
+| Steep 本体のリポジトリ(v2.2.0)、`--severity-level=hint` | 3143 | 3143 | 0 |
 
 検査器の下の層も、それぞれ手本と比べています。
 
@@ -30,8 +31,8 @@ Scarp は Rust で実装した Ruby の型チェッカーです。
 | --- | --- | --- |
 | Ruby の木 | 同梱の全 gem と Prism の fixture での Steep のパーサー | 同じ木(非 UTF-8 のマジックコメントがある 2 件を除く) |
 | RBS の木 | core と stdlib の全ファイルでの rbs gem | 同じ木 |
-| RBS の定義 | core と全 stdlib ライブラリでの rbs gem の `DefinitionBuilder` | 72043 / 72043 |
-| Steep の型とメソッド表 | Steep の `Factory` と `Interface::Builder` | 型 11692 / 11692、メソッド表 1558 / 1558 |
+| RBS の定義 | core と全 stdlib ライブラリでの rbs gem の `DefinitionBuilder` | 78007 / 78007 |
+| Steep の型とメソッド表 | Steep の `Factory` と `Interface::Builder` | 型 12431 / 12431、メソッド表 1584 / 1584 |
 
 まだできないこと: Ruby ファイルの中の RBS インライン宣言と、UTF-8 と日本語のエンコーディング (Shift_JIS、Windows-31J、EUC-JP、eucJP-ms、CP51932) 以外のマルチバイトエンコーディングで書かれた非 ASCII のテキストを含む Ruby ソース。
 
@@ -45,8 +46,8 @@ gem "scarp", require: false, group: :development
 ```
 
 `gem install scarp` でも入ります。
-この gem は rbs 4.2.0 に依存します。
-rbs 4.3.0 に固定しているプロジェクトでは、bundle の外に Scarp をインストールし、プロジェクトのディレクトリで `scarp check` を実行します。
+この gem は rbs 4.3.0 に依存します。
+rbs 4.4.0 に固定しているプロジェクトでは、bundle の外に Scarp をインストールし、プロジェクトのディレクトリで `scarp check` を実行します。
 ほかのプラットフォームでも gem は入りますが、`scarp` はバイナリのあるプラットフォームを示して止まります。
 そのときは `cargo build --release` でビルドした Scarp を `SCARP_EXECUTABLE` で指定します。
 gem の作りは [docs/gem.md](docs/gem.md) にあります。
@@ -60,7 +61,7 @@ scarp check --group=app.tests     # app ターゲットの tests グループを
 scarp check --no-type-check       # プロジェクトの型定義だけを検査する
 scarp check --validate=skip       # 型定義を読み込み、Ruby ファイルだけを検査する
 scarp check --save-expectations   # `steep check --save-expectations` と同じ
-scarp check --jobs=2              # Steep を 2 ワーカーで動かしたときと同じ番号で型変数を付ける
+scarp check --jobs=2              # 2 ワーカーで動かしたつもりで型変数に番号を付ける
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
 scarp check --format=json --calls # すべての Ruby ファイルのすべてのメソッド呼び出しと型も出す
 scarp stats                       # `steep stats --format=csv` と同じ
@@ -74,8 +75,8 @@ Steep と同様に、ファイルを明示すると `--group`、`--no-type-check
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
 形式は [docs/json-output.md](docs/json-output.md) にあります。
 
-core と stdlib のシグネチャは、プロジェクトのロックファイルで指定した rbs gem (4.2.0 または 4.3.0) から読みます。
-rbs の指定がなければ 4.2.0 を使います。
+core と stdlib のシグネチャは、プロジェクトのロックファイルで指定した rbs gem (4.2.0、4.3.0、4.4.0 のいずれか) から読みます。
+rbs の指定がなければ 4.3.0 を使います。
 指定されたバージョンが未インストールか未対応の場合は検査を止めます。
 いずれの場合も `SCARP_RBS_DIR` で読み込み先を指定できます。
 ターゲットが読むライブラリ(core、stdlib、gem、rbs collection)は、解析と名前解決のあとに `~/.cache/scarp`(`$XDG_CACHE_HOME/scarp`、または `SCARP_CACHE_DIR`)へ置きます。
@@ -118,7 +119,7 @@ end
 ## 開発
 
 ```sh
-bundle install                 # 手本の steep 2.1.0 と rbs 4.2.0
+bundle install                 # 手本の steep 2.2.0 と rbs 4.3.0
 test/support/fetch-corpora     # 比べるテストが読む Steep と Prism のソース
 cargo test --release
 script/test-ruby               # gem の Ruby API のテスト(素の `ruby` で動く)
