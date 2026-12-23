@@ -4,7 +4,8 @@ use crate::construction::TypeConstruction;
 use crate::diagnostic::Position;
 use crate::json_output::{optional, string};
 use crate::method_name::MethodName;
-use crate::rbs::ast::{Function, Member, MethodType};
+use crate::rbs::ast::{Function, Member, MethodType, Type};
+use crate::rbs::types::free_variables;
 use crate::ruby::ast::{Node, Range, Value};
 use crate::type_inference::method_call::CallKind;
 use crate::types::Factory;
@@ -63,7 +64,7 @@ struct Loose {
 impl Loose {
     fn of(c: &TypeConstruction, node: Option<&Node>) -> Loose {
         Loose {
-            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(c, n, false)),
+            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(c, n, None)),
             untyped_branch: node.is_some_and(|n| untyped_part(&c.typing, n)),
         }
     }
@@ -107,8 +108,9 @@ fn untyped_argument(typing: &Typing, node: &Node) -> bool {
 /// call's shape can reach return different types. Where they all return
 /// one type, the checker's type holds whichever of them it took, as
 /// `where(id: x)` gives the relation whichever overload takes the hash.
-/// `block` says that the call is the one a block node passes its block to.
-fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
+/// `block` is the block node that passes its block to the call, which is
+/// where the checker keeps such a call.
+fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: Option<&Node>) -> bool {
     if LOCAL_SCOPES.contains(&node.ty) || lambda_block(node) {
         return false;
     }
@@ -116,8 +118,8 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
     if matches!(node.ty, "block" | "numblock" | "itblock") {
         return node
             .child_node(0)
-            .is_some_and(|call| chosen_by_untyped(c, call, true))
-            || children().skip(1).any(|n| chosen_by_untyped(c, n, false));
+            .is_some_and(|call| chosen_by_untyped(c, call, Some(node)))
+            || children().skip(1).any(|n| chosen_by_untyped(c, n, None));
     }
     let typing = &c.typing;
     if matches!(node.ty, "send" | "csend" | "super")
@@ -127,12 +129,21 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
             .skip(arguments_from(node))
             .filter_map(Value::node)
             .any(|a| untyped_argument(typing, a))
-        && let Ok(call) = typing.call_of(node)
+        && let Ok(call) = typing.call_of(block.unwrap_or(node))
         && let CallKind::Typed { method_decls, .. }
         | CallKind::Special { method_decls, .. }
         | CallKind::Error { method_decls, .. } = &call.kind
     {
-        let shape = Shape::of(node, block);
+        let shape = Shape::of(node, block.is_some());
+        // `new` is written as an `initialize` that returns void: only the
+        // method the checker makes of it names what the class is made of.
+        if crate::fixes::enabled()
+            && method_decls
+                .iter()
+                .any(|d| Overload::of(c.factory(), d.method_type(), 0).filled_by_splat(&shape))
+        {
+            return true;
+        }
         if method_decls
             .iter()
             .any(|d| match d.method_def.member.member() {
@@ -169,7 +180,7 @@ fn chosen_by_untyped(c: &TypeConstruction, node: &Node, block: bool) -> bool {
             return true;
         }
     }
-    children().any(|n| chosen_by_untyped(c, n, false))
+    children().any(|n| chosen_by_untyped(c, n, None))
 }
 
 /// Where a call's arguments start: a `super` has no receiver and no name in
@@ -263,6 +274,10 @@ struct Overload {
     block: Option<bool>,
     returns: String,
     any: bool,
+    /// Whether a keyword the call does not name, or a positional past the
+    /// ones it writes, takes a type parameter that the result is made of.
+    keywords_fill: bool,
+    positionals_fill: bool,
 }
 
 impl Overload {
@@ -277,6 +292,14 @@ impl Overload {
             format!("<generic {index}>")
         };
         let block = method_type.block.as_ref().map(|b| b.required);
+        let mut made_of = vec![];
+        free_variables(method_type.func.return_type(), &mut made_of);
+        made_of.retain(|v| method_type.type_params.iter().any(|p| p.name == *v));
+        let fills = |t: &Type| {
+            let mut named = vec![];
+            free_variables(t, &mut named);
+            named.iter().any(|v| made_of.contains(v))
+        };
         match &method_type.func {
             Function::Typed { params, .. } => Overload {
                 required: params.required.len() + params.trailing.len(),
@@ -296,6 +319,20 @@ impl Overload {
                 block,
                 returns,
                 any: false,
+                keywords_fill: params
+                    .required_keywords
+                    .iter()
+                    .chain(&params.optional_keywords)
+                    .map(|(_, p)| p)
+                    .chain(params.rest_keywords.as_deref())
+                    .any(|p| fills(&p.ty)),
+                positionals_fill: params
+                    .required
+                    .iter()
+                    .chain(&params.optional)
+                    .chain(params.rest.as_deref())
+                    .chain(&params.trailing)
+                    .any(|p| fills(&p.ty)),
             },
             Function::Untyped { .. } => Overload {
                 required: 0,
@@ -307,6 +344,8 @@ impl Overload {
                 block,
                 returns,
                 any: true,
+                keywords_fill: false,
+                positionals_fill: false,
             },
         }
     }
@@ -320,8 +359,7 @@ impl Overload {
         {
             return false;
         }
-        let takes_keywords = self.rest_keywords
-            || !(self.required_keywords.is_empty() && self.optional_keywords.is_empty());
+        let takes_keywords = self.takes_keywords();
         let named = !call.keywords.is_empty() || call.keyword_splat;
         // Keywords to a method that takes none are one more positional, a
         // hash, as Ruby passes them.
@@ -352,6 +390,24 @@ impl Overload {
                 .all(|k| call.keywords.contains(k))
     }
 
+    /// Whether a `**` may give a type parameter of the result one more
+    /// class: `first(1, **options)` on `[T] (T, ?or: T) -> T` is solved
+    /// from the 1 alone. A method that takes no keywords gets the hash as a
+    /// positional.
+    fn filled_by_splat(&self, call: &Shape) -> bool {
+        call.keyword_splat
+            && if self.takes_keywords() {
+                self.keywords_fill
+            } else {
+                self.positionals_fill
+            }
+    }
+
+    fn takes_keywords(&self) -> bool {
+        self.rest_keywords
+            || !(self.required_keywords.is_empty() && self.optional_keywords.is_empty())
+    }
+
     fn positionals_fit(&self, count: usize, splat: bool) -> bool {
         let most = self.required + self.optional;
         // A splat may pass any number from the count up.
@@ -362,10 +418,18 @@ impl Overload {
     }
 }
 
-/// Whether every overload the call can reach returns the same type.
+/// Whether every overload the call can reach returns the same type, and no
+/// `**` of the call may change it.
 /// Return types are compared as text, after aliases are written out;
 /// never by subtyping.
 fn agree(overloads: &[Overload], call: &Shape) -> bool {
+    if crate::fixes::enabled()
+        && overloads
+            .iter()
+            .any(|o| o.reachable(call) && o.filled_by_splat(call))
+    {
+        return false;
+    }
     let mut returns: Vec<&str> = overloads
         .iter()
         .filter(|o| o.reachable(call))
