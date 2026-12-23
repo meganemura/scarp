@@ -4,7 +4,7 @@
 #   ruby test/compat/run.rb [--scarp PATH] [--refresh] [--show] [--severity-level LEVEL]
 #                           [--real] [--project PATH]... [PROJECT_DIR ...]
 #
-# Without projects it runs every smoke project of Steep v2.1.0 (test/support/fetch-corpora).
+# Without projects it runs every smoke project of Steep v2.2.0 (test/support/fetch-corpora).
 # `--real` runs the real projects of test/compat/real.yml instead: projects run as they are,
 # with their own Steepfile, bundle, and rbs collection. `--project PATH` adds a local real
 # project that is not committed; it is measured the same way.
@@ -14,7 +14,11 @@
 # `rbs collection install --frozen` for each collection it has a lockfile of. Both tools run in
 # the copy with the same environment: BUNDLE_GEMFILE names the project's Gemfile, or scarp's
 # when the project has none (or the corpus entry says so). Steep's result is kept in
-# tmp/compat/steep and reused until --refresh; the time of a reused run is not measured again.
+# tmp/compat/steep, by the versions of Steep and rbs in scarp's bundle, and reused until
+# --refresh; the time of a reused run is not measured again.
+#
+# Both tools run one job. With more, Steep hands a file to whichever worker is free, and the
+# numbers in type variables such as `T(12)` differ from one run of Steep to the next.
 # SCARP_COMPAT_TMP moves tmp/compat, so two checkouts can measure at once.
 
 require "fileutils"
@@ -24,7 +28,9 @@ require "yaml"
 
 ROOT = File.expand_path("../..", __dir__)
 TMP = ENV.fetch("SCARP_COMPAT_TMP") { File.join(ROOT, "tmp/compat") }
-SCARP_GEMFILE = File.join(ROOT, "Gemfile")
+# SCARP_COMPAT_GEMFILE measures with another pair of Steep and rbs.
+SCARP_GEMFILE = ENV.fetch("SCARP_COMPAT_GEMFILE") { File.join(ROOT, "Gemfile") }
+REFERENCE = File.read("#{SCARP_GEMFILE}.lock").scan(/^    ((?:steep|rbs) \(.+\))$/).join("-").delete("()").tr(" ", "-")
 
 options = { scarp: File.join(ROOT, "target/release/scarp"), refresh: false, show: false, real: false, severity: nil }
 dirs = []
@@ -126,7 +132,7 @@ rows = []
 projects.each do |project|
   name = project.name
   work = File.join(TMP, "work", name)
-  steep_yml = File.join(TMP, "steep", "#{name}#{suffix}.yml")
+  steep_yml = File.join(TMP, "steep", REFERENCE, "#{name}#{suffix}.yml")
   scarp_yml = File.join(TMP, "scarp", "#{name}#{suffix}.yml")
   copy_project(project, work)
   FileUtils.mkdir_p(File.dirname(steep_yml))
@@ -139,12 +145,12 @@ projects.each do |project|
   steep_time = nil
   if options[:refresh] || !File.file?(steep_yml)
     FileUtils.rm_f(steep_yml)
-    out, status, steep_time = run_in(work, env, "bundle", "exec", "steep", "check", *severity, "--save-expectations=#{steep_yml}")
+    out, status, steep_time = run_in(work, env, "bundle", "exec", "steep", "check", "--jobs=1", *severity, "--save-expectations=#{steep_yml}")
     abort "steep failed on #{name}:\n#{out}" unless File.file?(steep_yml) || status.success?
   end
 
   FileUtils.rm_f(scarp_yml)
-  out, status, scarp_time = run_in(work, env, options[:scarp], "check", *severity, "--save-expectations=#{scarp_yml}")
+  out, status, scarp_time = run_in(work, env, options[:scarp], "check", "--jobs=1", *severity, "--save-expectations=#{scarp_yml}")
   failure = status.exitstatus == 2 ? out.lines.first&.strip : nil
 
   expected = diagnostics_of(steep_yml)
