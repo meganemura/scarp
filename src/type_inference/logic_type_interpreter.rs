@@ -119,6 +119,16 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         Some(Ty::Logic(logic))
     }
 
+    /// Whether the name alone says what a call gives: it is untyped, or its receiver is and
+    /// `untyped_answers` gave the call a type. A `bool` from there says as much of the receiver
+    /// as the untyped call that Steep reads.
+    fn answered_by_name(&self, node: &Node, ty: &Ty) -> bool {
+        matches!(ty, Ty::Any)
+            || node
+                .child_node(0)
+                .is_some_and(|r| matches!(self.typing.type_of(r), Ok(Ty::Any)))
+    }
+
     /// `eval(env:, node:)`.
     pub fn eval(&self, env: &TypeEnv<'a>, node: &'a Node) -> Pair<'a> {
         self.evaluate_node(env, node, None)
@@ -195,7 +205,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 return self.evaluate_node(env, last, None);
             }
             "csend" => {
-                if let Ty::Any = ty {
+                if self.answered_by_name(node, &ty) {
                     ty = Self::guess_type_from_method(node).unwrap_or(ty);
                 }
                 let receiver = node.child_node(0).expect("csend without a receiver");
@@ -218,7 +228,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 return (truthy_result, falsy_result);
             }
             "send" => {
-                if let Ty::Any = ty {
+                if self.answered_by_name(node, &ty) {
                     ty = Self::guess_type_from_method(node).unwrap_or(ty);
                 }
                 if let Some(pair) = self.evaluate_send_opt(env, node, node, true, ty.clone()) {

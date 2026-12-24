@@ -1,10 +1,10 @@
 //! `--untyped-answers`: a call by a listed name on an untyped value has the type the name is given.
 use std::process::Command;
 
-const FLAG: &str = "--untyped-answers=present?:bool,==:bool?,to_s:String,to_i:Integer,any?:bool,empty?:bool?,parcel:::Post::Box";
+const FLAG: &str = "--untyped-answers=present?:bool,==:bool?,to_s:String,to_i:Integer,any?:bool,empty?:bool?,parcel:::Post::Box,is_a?:bool";
 
 /// Each method with the type its body has as Steep reads it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 12] = [
+const CASES: [(&str, &str, &str, &str); 13] = [
     ("asked", "x.present?", "untyped", "bool"),
     (
         "compared",
@@ -25,6 +25,12 @@ const CASES: [(&str, &str, &str, &str); 12] = [
     ("chained", "x.to_s.size", "untyped", "::Integer"),
     ("other", "x.name", "untyped", "untyped"),
     ("boxed", "x.parcel", "untyped", "::Post::Box"),
+    (
+        "narrowed",
+        "raise unless x.is_a?(String); x",
+        "::String",
+        "::String",
+    ),
     ("typed", "c.to_s", "::String", "::String"),
     ("sent", "x.empty?", "untyped", "(bool | nil)"),
 ];

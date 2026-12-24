@@ -7,6 +7,10 @@
 - `--untyped-answers` takes a class by its absolute name, as in `html_safe:::ActiveSupport::SafeBuffer`: a call by that name on an untyped value then gives an object of the class. The class has no type parameter.
 - The JSON output names the methods of a refused call too (`method_decls` with `"kind":"error"`), so that a reader can tell which method the arguments did not fit.
 
+### Fixed
+
+- With `--untyped-answers=is_a?:bool`, `x` is a String after `raise unless x.is_a?(String)`, as it is without the flag. The type that the flag gave the call took the test away. The same holds for `kind_of?`, `instance_of?`, `nil?`, `!`, and `===`.
+
 ## [0.4.3] - 2026-12-23
 
 ### Fixed
