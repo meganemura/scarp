@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- With `--exact-joins`, `x ||= y` and `x &&= y` on a local that holds a value have the type of `x || y` and `x && y`, and the write is one of the document's `locals`. Steep types them as `x = y`, which leaves out the value that `x` keeps.
+- `chosen_by_untyped` of a result says whether the value the body ends with may come from a call that took an overload by an untyped argument. It was true too where such a call stood in a statement that says nothing of that value, as `Array(x)` on a line of its own.
+
 ## [0.4.5] - 2026-12-24
 
 ### Fixed
