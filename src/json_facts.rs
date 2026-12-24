@@ -403,10 +403,13 @@ fn kind_name(kind: &CallKind) -> &'static str {
     }
 }
 
-/// `method_decls.map { _1.method_name.to_s }` of a typed call, each name once.
+/// `method_decls.map { _1.method_name.to_s }` of a typed call or of one that no overload takes,
+/// each name once.
 fn method_decl_names(kind: &CallKind) -> Option<Vec<String>> {
     match kind {
-        CallKind::Typed { method_decls, .. } | CallKind::Special { method_decls, .. } => {
+        CallKind::Typed { method_decls, .. }
+        | CallKind::Special { method_decls, .. }
+        | CallKind::Error { method_decls, .. } => {
             let mut names: Vec<String> = Vec::new();
             for d in method_decls {
                 let name = d.method_name.to_string();

@@ -138,7 +138,7 @@ Then every other call the typing records (`typing.method_calls`), by start: the 
 | `built` | `true` on a call recorded on a node Steep built, which a tool cannot reach from the tree. Absent otherwise. |
 | `receiver_chain` | Present when the receiver's type is `untyped`: the receiver, its receiver, and so on, each `{"node", "start", "end", "type"}`, until a node that is not a call or has no receiver. It says where along `a.b.c.d` the type was lost. The root, the last link of the leading run of `untyped` links, also has `context` and, for an `ivar`, `in_type_env`; see below. |
 | `arguments`, `keywords`, `keyword_splats`, `block_pass` | Sends of the tree only. The send's arguments, as a diagnostic's `call` gives them. |
-| `method_decls` | Present when `kind` is `"typed"`: the name of each method the call resolved to, `method_decls.map { _1.method_name.to_s }` with each name once, as Steep prints a `MethodName` (`::Room#current_act`, `::Room.find`, `::Kernel#require` for a method a module defines). |
+| `method_decls` | Present when `kind` is `"typed"` or `"error"`: the name of each method the call resolved to, whether an overload takes it or not, `method_decls.map { _1.method_name.to_s }` with each name once, as Steep prints a `MethodName` (`::Room#current_act`, `::Room.find`, `::Kernel#require` for a method a module defines). |
 | `self_type` | Present on a send of the tree without a receiver: the self type at its start, as a diagnostic's `call` has it. |
 
 The context of a chain's root is the context at the root's start, as a cursor check gives it (as for a diagnostic's `context`), or `null` where no context holds the position:

@@ -1,11 +1,10 @@
 //! `--untyped-answers`: a call by a listed name on an untyped value has the type the name is given.
 use std::process::Command;
 
-const FLAG: &str =
-    "--untyped-answers=present?:bool,==:bool?,to_s:String,to_i:Integer,any?:bool,empty?:bool?";
+const FLAG: &str = "--untyped-answers=present?:bool,==:bool?,to_s:String,to_i:Integer,any?:bool,empty?:bool?,parcel:::Post::Box";
 
 /// Each method with the type its body has as Steep reads it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 11] = [
+const CASES: [(&str, &str, &str, &str); 12] = [
     ("asked", "x.present?", "untyped", "bool"),
     (
         "compared",
@@ -25,6 +24,7 @@ const CASES: [(&str, &str, &str, &str); 11] = [
     ),
     ("chained", "x.to_s.size", "untyped", "::Integer"),
     ("other", "x.name", "untyped", "untyped"),
+    ("boxed", "x.parcel", "untyped", "::Post::Box"),
     ("typed", "c.to_s", "::String", "::String"),
     ("sent", "x.empty?", "untyped", "(bool | nil)"),
 ];
@@ -47,7 +47,11 @@ fn a_listed_name_has_its_type_on_an_untyped_value() {
         .map(|(name, ..)| format!("  def {name}: (::Symbol, untyped) -> untyped\n"))
         .collect();
     std::fs::write(dir.join("p.rb"), format!("class P\n{defs}end\n")).unwrap();
-    std::fs::write(dir.join("p.rbs"), format!("class P\n{sigs}end\n")).unwrap();
+    std::fs::write(
+        dir.join("p.rbs"),
+        format!("class P\n{sigs}end\nmodule Post\n  class Box\n  end\nend\n"),
+    )
+    .unwrap();
     for told in [false, true] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_scarp"));
         cmd.args(["check", "--format=json", "--results"]);

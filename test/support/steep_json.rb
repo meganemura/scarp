@@ -232,10 +232,10 @@ def arguments_json(info)
   out
 end
 
-# The names of the methods a typed call resolved to, `MethodName#to_s` of each method decl, each
+# The names of the methods a typed or a refused call resolved to, `MethodName#to_s` of each method decl, each
 # once, in the decls' order.
 def method_decls_json(call)
-  return "" unless call.is_a?(Steep::TypeInference::MethodCall::Typed)
+  return "" unless call.is_a?(Steep::TypeInference::MethodCall::Typed) || call.is_a?(Steep::TypeInference::MethodCall::Error)
   ",\"method_decls\":[" << call.method_decls.map { json(_1.method_name.to_s) }.uniq.join(",") << "]"
 end
 
