@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- The check of a class's mixins against the interface that a module asks of its self (`module A : _View`) is faster where the interface has many methods. On a Rails app whose view classes include such modules more than 1,100 times, a whole check went from 4.0 to 3.0 seconds with the same output.
+
 ## [0.4.6] - 2026-12-25
 
 ### Changed
