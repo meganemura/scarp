@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `--exact-joins` keeps both types of a join where each is untyped in a place the other is not, as `{ a: untyped, b: String }` and `{ a: Integer, b: untyped }`. The join was `untyped`, so `.fetch(:a)` or any other call on it lost its method.
+- With `--exact-joins`, `[1].inject(left) { right }` is untyped where `right` is untyped in a place that `left` is not, however much `left` leaves open elsewhere. Its type was that of `left`, so `[1].inject(left) { right }[:b]` was a `String` that the block did not give.
+
 ## [0.4.4] - 2026-12-24
 
 ### Added

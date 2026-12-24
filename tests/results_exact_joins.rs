@@ -2,7 +2,7 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 15] = [
+const CASES: [(&str, &str, &str, &str); 19] = [
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -83,17 +83,37 @@ const CASES: [(&str, &str, &str, &str); 15] = [
         "untyped",
     ),
     (
+        "swapped",
+        "[1].inject(left) { |_, _| right }[:b]",
+        "::String",
+        "untyped",
+    ),
+    (
+        "nested",
+        "[1].inject([[1]]) { |_, _| [[x]] }",
+        "::Array[::Array[::Integer]]",
+        "::Array[::Array[untyped]]",
+    ),
+    (
         "solved",
         "[1].inject(0) { |all, i| all + i }",
         "::Integer",
         "::Integer",
     ),
+    (
+        "halves",
+        "[c ? left : right]",
+        "::Array[{ :a => ::Integer, :b => untyped }]",
+        "::Array[({ :a => untyped, :b => ::String } | { :a => ::Integer, :b => untyped })]",
+    ),
+    ("part", "(c ? left : right)[:b]", "untyped", "untyped"),
 ];
 
-/// What `argued` calls, whose one variable two arguments solve.
+/// What `argued` calls, whose one variable two arguments solve, and what `halves` joins, each
+/// untyped where the other is not.
 const BOTH: (&str, &str) = (
-    "  def both(one, other) = one\n",
-    "  def both: [A] (A, A) -> A\n",
+    "  def both(one, other) = one\n  def left = { a: 1, b: \"s\" }\n  def right = { a: 1, b: 2 }\n",
+    "  def both: [A] (A, A) -> A\n  def left: () -> { a: untyped, b: String }\n  def right: () -> { a: Integer, b: untyped }\n",
 );
 
 #[test]

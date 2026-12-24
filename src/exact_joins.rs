@@ -40,11 +40,29 @@ fn open(ty: &Ty) -> bool {
         .any(|word| word == "untyped")
 }
 
-/// Whether a value of type `given` says more is untyped than `held` does.
+/// Whether a value of type `given` is untyped in a place where `held` is not.
 pub(crate) fn leaves_out(held: &Ty, given: &Ty) -> bool {
-    match given {
-        Ty::Any => !matches!(held, Ty::Any),
-        _ => open(given) && !open(held),
+    match (held, given) {
+        (Ty::Any, _) => false,
+        (_, Ty::Any) => true,
+        (_, Ty::Union(arms)) => arms.iter().any(|arm| leaves_out(held, arm)),
+        _ if held == given || !open(given) => false,
+        (Ty::Union(arms), _) => arms.iter().all(|arm| leaves_out(arm, given)),
+        (
+            Ty::Name { name, args, .. },
+            Ty::Name {
+                name: other,
+                args: parts,
+                ..
+            },
+        ) if name == other && args.len() == parts.len() => {
+            args.iter().zip(parts.iter()).any(|(a, b)| leaves_out(a, b))
+        }
+        (Ty::Tuple(one), Ty::Tuple(other)) if one.len() == other.len() => {
+            one.iter().zip(other.iter()).any(|(a, b)| leaves_out(a, b))
+        }
+        // Another class or shape: what is untyped in `given` has no place in `held`.
+        _ => true,
     }
 }
 
@@ -75,26 +93,30 @@ pub(crate) fn join(types: &[Ty], holds: impl Fn(&Ty, &Ty) -> bool) -> Option<Ty>
             .position(|k| k == arm || holds(k, arm) || holds(arm, k));
         match at {
             Some(i) if kept[i] == *arm => {}
-            Some(i) => kept[i] = one_for_both(&kept[i], arm, &holds),
+            Some(i) => match one_for_both(&kept[i], arm, &holds) {
+                Some(both) => kept[i] = both,
+                None => kept.push(arm.clone()),
+            },
             None => kept.push(arm.clone()),
         }
     }
     Some(Ty::union(kept))
 }
 
-/// Two types of which one holds the other, as one that leaves no untyped part of either out: untyped
-/// where neither can stand for both.
-fn one_for_both(one: &Ty, other: &Ty, holds: impl Fn(&Ty, &Ty) -> bool) -> Ty {
+/// Two types of which one holds the other, as one that leaves no untyped part of either out. `None`
+/// where neither can stand for both, as with `{ a: untyped, b: String }` and `{ a: Integer, b:
+/// untyped }`: the union then keeps the two.
+fn one_for_both(one: &Ty, other: &Ty, holds: impl Fn(&Ty, &Ty) -> bool) -> Option<Ty> {
     let (wider, dropped) = if holds(one, other) {
         (other, one)
     } else {
         (one, other)
     };
     if !open(dropped) {
-        wider.clone()
+        Some(wider.clone())
     } else if !open(wider) && holds(wider, dropped) {
-        dropped.clone()
+        Some(dropped.clone())
     } else {
-        Ty::Any
+        None
     }
 }
