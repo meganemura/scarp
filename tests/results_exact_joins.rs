@@ -2,7 +2,7 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 19] = [
+const CASES: [(&str, &str, &str, &str); 25] = [
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -107,6 +107,33 @@ const CASES: [(&str, &str, &str, &str); 19] = [
         "::Array[({ :a => untyped, :b => ::String } | { :a => ::Integer, :b => untyped })]",
     ),
     ("part", "(c ? left : right)[:b]", "untyped", "untyped"),
+    // Steep reads `v ||= y` as `v = y`.
+    (
+        "filled",
+        "v = [1, nil].sample; v ||= \"s\"; v",
+        "::String",
+        "(::Integer | ::String)",
+    ),
+    (
+        "cut",
+        "v = [1, nil].sample; v &&= \"s\"; v",
+        "::String",
+        "(nil | ::String)",
+    ),
+    ("open", "v = x; v ||= \"s\"; v", "::String", "untyped"),
+    ("first", "v ||= \"s\"; v", "::String", "::String"),
+    (
+        "ended",
+        "v = [1, nil].sample; v ||= \"s\"",
+        "::String",
+        "(::Integer | ::String)",
+    ),
+    (
+        "listed",
+        "v = [[1], nil].sample; v ||= []; v",
+        "::Array[untyped]",
+        "::Array[::Integer]",
+    ),
 ];
 
 /// What `argued` calls, whose one variable two arguments solve, and what `halves` joins, each

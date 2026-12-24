@@ -912,6 +912,23 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let asgn = node.child_node(0).expect("asgn");
         let rhs = node.child_node(1).expect("rhs");
         match asgn.ty {
+            // Steep reads `x ||= y` on a local as `x = y`, which leaves out
+            // the value that x keeps. The local's type is what a caller of
+            // `--exact-joins` reads, so it is the one of `x = x || y` there.
+            "lvasgn" if crate::exact_joins::enabled() => {
+                let name = asgn.children[0].clone();
+                let value = if self.type_env().var(sym(asgn, 0).unwrap_or("")).is_some() {
+                    let read = self.make_node(asgn, "lvar", vec![name.clone()]);
+                    let ty = if node.ty == "or_asgn" { "or" } else { "and" };
+                    self.make_node(node, ty, vec![read.clone().into(), rhs.clone().into()])
+                } else {
+                    rhs
+                };
+                let write = self.make_node(asgn, "lvasgn", vec![name, value.clone().into()]);
+                let pair = self.synthesize(write, hint, false);
+                let ty = pair.ty();
+                pair.constr.add_typing(asgn, ty)
+            }
             "lvasgn" | "ivasgn" | "gvasgn" => {
                 let pair = self.synthesize(rhs, hint, false);
                 let ty = pair.ty();

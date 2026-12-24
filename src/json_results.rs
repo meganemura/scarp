@@ -12,6 +12,7 @@ use crate::types::Factory;
 use crate::types::Ty;
 use crate::types::ty::NameKind;
 use crate::typing::Typing;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -64,7 +65,7 @@ struct Loose {
 impl Loose {
     fn of(c: &TypeConstruction, node: Option<&Node>) -> Loose {
         Loose {
-            chosen_by_untyped: node.is_some_and(|n| chosen_by_untyped(c, n, None)),
+            chosen_by_untyped: node.is_some_and(|n| chosen_value(c, n)),
             untyped_branch: node.is_some_and(|n| untyped_part(&c.typing, n)),
         }
     }
@@ -100,6 +101,162 @@ fn untyped_argument(typing: &Typing, node: &Node) -> bool {
             node.child_node(0).is_some_and(|v| untyped_value(typing, v))
         }
         _ => untyped_value(typing, node),
+    }
+}
+
+/// Whether the value the node ends with may come from a call that took an
+/// overload by an untyped argument. A statement whose value nobody takes
+/// says nothing of it, but for the ways through the code its conditions
+/// close and the locals it writes: `Array(x)` on a line of its own leaves
+/// the last line alone.
+fn chosen_value(c: &TypeConstruction, node: &Node) -> bool {
+    Choices {
+        c,
+        locals: chosen_locals(c, node),
+    }
+    .value(node)
+}
+
+/// The locals that such a call may give a value, whichever way through the
+/// node runs: each one written, or changed by a call on it with an argument,
+/// in a statement with such a call or with a read of such a local.
+fn chosen_locals<'n>(c: &TypeConstruction, node: &'n Node) -> HashSet<&'n str> {
+    let mut parts = Vec::new();
+    statements(node, &mut parts);
+    let mut parts: Vec<(&Node, HashSet<&str>)> = parts
+        .into_iter()
+        .map(|part| {
+            let mut names = HashSet::new();
+            changed_locals(part, &mut names);
+            (part, names)
+        })
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    let mut found = HashSet::new();
+    loop {
+        let (more, rest): (Vec<_>, Vec<_>) = parts
+            .into_iter()
+            .partition(|(part, _)| reads(part, &found) || chosen_by_untyped(c, part, None));
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more.into_iter().flat_map(|(_, names)| names));
+        parts = rest;
+    }
+}
+
+/// The statements and the conditions that the node runs one after another.
+fn statements<'n>(node: &'n Node, found: &mut Vec<&'n Node>) {
+    match node.ty {
+        "begin" | "kwbegin" | "if" | "rescue" | "resbody" | "ensure" => node
+            .children
+            .iter()
+            .filter_map(Value::node)
+            .for_each(|n| statements(n, found)),
+        _ => found.push(node),
+    }
+}
+
+fn changed_locals<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
+    let changed = match node.ty {
+        "lvasgn" => Some(node),
+        "send" | "csend" if node.children.len() > 2 => {
+            node.child_node(0).filter(|n| n.ty == "lvar")
+        }
+        _ => None,
+    };
+    names.extend(changed.and_then(|n| n.children.first().and_then(Value::sym)));
+    node.children
+        .iter()
+        .filter_map(Value::node)
+        .for_each(|n| changed_locals(n, names));
+}
+
+fn reads(node: &Node, names: &HashSet<&str>) -> bool {
+    !names.is_empty()
+        && (node.ty == "lvar"
+            && node
+                .children
+                .first()
+                .and_then(Value::sym)
+                .is_some_and(|name| names.contains(name))
+            || node
+                .children
+                .iter()
+                .filter_map(Value::node)
+                .any(|n| reads(n, names)))
+}
+
+struct Choices<'x, 'n, 'c, 'a> {
+    c: &'x TypeConstruction<'c, 'a>,
+    locals: HashSet<&'n str>,
+}
+
+impl Choices<'_, '_, '_, '_> {
+    fn value(&self, node: &Node) -> bool {
+        let children: Vec<&Node> = node.children.iter().filter_map(Value::node).collect();
+        match node.ty {
+            "begin" | "kwbegin" => children.split_last().is_some_and(|(last, before)| {
+                before.iter().any(|n| self.closes_way(n)) || self.value(last)
+            }),
+            "if" => {
+                children.first().is_some_and(|n| self.settles_way(n))
+                    || children.iter().skip(1).any(|n| self.value(n))
+            }
+            "rescue" => children.iter().any(|n| self.value(n)),
+            "resbody" => node.child_node(2).is_some_and(|n| self.value(n)),
+            "ensure" => {
+                children.first().is_some_and(|n| self.value(n))
+                    || children.iter().skip(1).any(|n| self.closes_way(n))
+            }
+            _ => self.chosen(node),
+        }
+    }
+
+    fn chosen(&self, node: &Node) -> bool {
+        chosen_by_untyped(self.c, node, None) || reads(node, &self.locals)
+    }
+
+    /// Whether a condition of a statement may be typed from such a call, so
+    /// the checker may take a way that Ruby takes for one that never runs.
+    fn closes_way(&self, node: &Node) -> bool {
+        if LOCAL_SCOPES.contains(&node.ty) || lambda_block(node) {
+            return false;
+        }
+        let decides = match node.ty {
+            "if" | "and" | "or" | "while" | "until" => {
+                node.child_node(0).is_some_and(|n| self.settles_way(n))
+            }
+            "while_post" | "until_post" | "case" | "case_match" | "rescue" | "for" => {
+                self.chosen(node)
+            }
+            _ => false,
+        };
+        decides
+            || node
+                .children
+                .iter()
+                .filter_map(Value::node)
+                .any(|n| self.closes_way(n))
+    }
+
+    /// Whether the type of a condition may say which way it goes while an
+    /// untyped argument chose that type. A plain `bool` leaves both ways open.
+    fn settles_way(&self, node: &Node) -> bool {
+        match node.ty {
+            "and" | "or" => node
+                .children
+                .iter()
+                .filter_map(Value::node)
+                .any(|n| self.settles_way(n)),
+            "begin" if node.children.len() == 1 => {
+                node.child_node(0).is_some_and(|n| self.settles_way(n))
+            }
+            _ => {
+                self.chosen(node)
+                    && !matches!(self.c.typing.type_of(node), Ok(Ty::Boolean | Ty::Any))
+            }
+        }
     }
 }
 
@@ -576,7 +733,8 @@ pub fn write(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
 /// `x = x + v`: the type of the value. sigfactory reads these to say when
 /// Steep's type of a local holds past a write in a block or a loop, which
 /// Steep does not join into the local's type. `x ||= v` holds no value
-/// node of its own and is left out.
+/// node of its own and is left out, but with `--exact-joins`, which reads it
+/// as `x = x || v`.
 pub fn local(c: &TypeConstruction, node: &Node, name: &str, ty: &Ty) {
     if enabled()
         && let Some(value) = node.child_node(1)
