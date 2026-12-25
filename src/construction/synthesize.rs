@@ -31,10 +31,12 @@ fn sym(node: &Node, i: usize) -> Option<&str> {
 /// `Logic::Env`. Its union partition treats that nested logic type as
 /// both truthy and falsy, even when the wrapped value is only false.
 /// The branch environments come from the interpreter. Outside a
-/// condition the expression still needs its actual value type.
+/// condition the expression still needs its actual value type, and with
+/// `exact_joins::FLAG` also inside one: `a || (b || (c && 1))` may give 1,
+/// which a bool leaves out.
 fn logical_operand_type(right: &NodeType<'_>, condition: bool) -> Ty {
     match right {
-        NodeType::Env { .. } if condition => Ty::Boolean,
+        NodeType::Env { .. } if condition && !crate::exact_joins::enabled() => Ty::Boolean,
         _ => right.ty().clone(),
     }
 }

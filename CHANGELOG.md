@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--exact-joins`, `a || (b || (c && 1))` has every value that the inner parts give. Steep takes a condition inside a condition for a `bool`, which left the 1 out
+
 ### Changed
 
 - A signature file that holds a record type is parsed once in place of twice. Where such files make up most of the project's signatures, 5 MB of them, a check of a few files went from 340 to 285 milliseconds.
