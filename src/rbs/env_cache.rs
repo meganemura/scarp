@@ -82,28 +82,39 @@ fn text_hash(text: &str) -> [u64; 2] {
     [a.finish(), b.finish()]
 }
 
-/// `f` of each item, in order, on up to four threads, each taking a run of items. More
-/// threads gained nothing measurable on a few hundred files.
-fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// `f` of each item, in order, on up to four threads, each taking the next item that none
+/// has. One file of a project can be as long as fifty others, so runs of the same number of
+/// items would leave threads waiting. More threads gained nothing measurable on a few
+/// hundred files.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1)
-        .clamp(1, 4);
-    if threads == 1 || items.len() < 2 {
+        .clamp(1, 4)
+        .min(items.len());
+    if threads < 2 {
         return items.iter().map(&f).collect();
     }
-    let per = items.len().div_ceil(threads);
-    let f = &f;
-    std::thread::scope(|s| {
-        let handles: Vec<_> = items
-            .chunks(per)
-            .map(|chunk| s.spawn(move || chunk.iter().map(f).collect::<Vec<R>>()))
-            .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(i) else {
+                return done;
+            };
+            done.push((i, f(item)));
+        }
+    };
+    let mut all: Vec<(usize, R)> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads).map(|_| s.spawn(take)).collect();
         handles
             .into_iter()
             .flat_map(|h| h.join().expect("a thread of in_parallel panicked"))
             .collect()
-    })
+    });
+    all.sort_unstable_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, r)| r).collect()
 }
 
 /// The running binary's size and modification time: a rebuilt scarp, which may build a

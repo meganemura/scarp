@@ -453,12 +453,20 @@ pub fn load_target(
     let mut files: Vec<(String, String, LineIndex)> = Vec::new();
     let mut parsed: Vec<Signature> = Vec::new();
     let mut syntax_errors: Vec<(usize, SignatureDiagnostic)> = Vec::new();
-    for (i, path) in loaded.iter().enumerate() {
+    // A Rails app's own signatures are megabytes, and parsing them is most of what a check of
+    // a few files does, so they are read on several threads and kept in order.
+    let places: Vec<(usize, &String)> = loaded.iter().copied().enumerate().collect();
+    let read = crate::rbs::env_cache::in_parallel(&places, |(i, path)| {
         let full = project.base_dir.join(path);
         let text = std::fs::read_to_string(&full)
             .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         let index = LineIndex::new(&text);
-        match crate::rbs::parse_signature_in(&text, (base + i) as u32) {
+        let signature = crate::rbs::parse_signature_in(&text, (base + i) as u32);
+        Ok::<_, String>((text, index, signature))
+    });
+    for ((i, path), read) in places.into_iter().zip(read) {
+        let (text, index, signature) = read?;
+        match signature {
             Ok(sig) => parsed.push(sig),
             Err(e) => {
                 syntax_errors.push((i, syntax_error(path, &text, &index, &e)));
@@ -469,7 +477,7 @@ pub fn load_target(
                 })
             }
         }
-        files.push(((*path).clone(), text, index));
+        files.push((path.clone(), text, index));
     }
 
     let report = |out: &mut HashMap<String, Vec<Diagnostic>>,

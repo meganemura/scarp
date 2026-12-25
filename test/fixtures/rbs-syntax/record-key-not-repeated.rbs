@@ -1,0 +1,2 @@
+type t = { a: # one, two
+ Integer, "x,y" => [Integer, String], ?c: (Integer | nil), 1 => { a: nil } }

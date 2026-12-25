@@ -1,0 +1,3 @@
+class A
+  def a: () -> { a: Integer, b: nil, a: (Integer | nil) }
+end
