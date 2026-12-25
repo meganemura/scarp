@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-25
+
 ### Fixed
 
 - `--results` leaves out no exit and no write of code that Steep takes as untyped without a look inside, such as a branch of `case ... in`: a `return`, an instance variable's write, or a local's write there is a row of the type `untyped`. The document had no row for them, so a method that returned 1 from such a branch and `"s"` at its end read as one that gives a String.
