@@ -66,20 +66,26 @@ impl FailureError {
     }
 }
 
+/// A node never changes once it is built, and the cache shares nodes between trees. So a node with
+/// children keeps the answer it got from them: asking a node again would walk every shared child
+/// again, and an interface of some hundred methods asks after each of them.
 #[derive(Debug)]
 pub enum CheckResult {
     Skip(AnyRelation),
     Expand {
         relation: AnyRelation,
         child: Res,
+        success: bool,
     },
     All {
         relation: AnyRelation,
         branches: Vec<Res>,
+        success: bool,
     },
     Any {
         relation: AnyRelation,
         branches: Vec<Res>,
+        success: bool,
     },
     Success(AnyRelation),
     Failure {
@@ -103,9 +109,9 @@ impl CheckResult {
         match self {
             CheckResult::Skip(_) | CheckResult::Failure { .. } => false,
             CheckResult::Success(_) => true,
-            CheckResult::Expand { child, .. } => child.success(),
-            CheckResult::All { .. } => !self.failure(),
-            CheckResult::Any { branches, .. } => branches.iter().any(|b| b.success()),
+            CheckResult::Expand { success, .. }
+            | CheckResult::All { success, .. }
+            | CheckResult::Any { success, .. } => *success,
         }
     }
 
@@ -113,7 +119,6 @@ impl CheckResult {
     pub fn failure(&self) -> bool {
         match self {
             CheckResult::Skip(_) => false,
-            CheckResult::All { branches, .. } => branches.iter().any(|b| b.failure()),
             _ => !self.success(),
         }
     }
@@ -142,7 +147,12 @@ impl CheckResult {
     }
 
     pub fn expand(relation: AnyRelation, child: Res) -> Res {
-        Rc::new(CheckResult::Expand { relation, child })
+        let success = child.success();
+        Rc::new(CheckResult::Expand {
+            relation,
+            child,
+            success,
+        })
     }
 }
 
@@ -201,6 +211,7 @@ fn root_to_failure(r: &Res) -> Option<Vec<Res>> {
 pub struct AllBuilder {
     relation: AnyRelation,
     branches: Vec<Res>,
+    failed: bool,
 }
 
 impl AllBuilder {
@@ -208,11 +219,12 @@ impl AllBuilder {
         AllBuilder {
             relation,
             branches: vec![],
+            failed: false,
         }
     }
 
     pub fn success(&self) -> bool {
-        !self.branches.iter().any(|b| b.failure())
+        !self.failed
     }
 
     /// `add`: checks `relation` with `f` while nothing has failed. `f` may
@@ -225,6 +237,7 @@ impl AllBuilder {
     ) -> bool {
         if self.success() {
             if let Some(r) = f(&relation) {
+                self.failed = r.failure();
                 self.branches.push(r);
             }
         } else {
@@ -257,6 +270,7 @@ impl AllBuilder {
 
     pub fn finish(self) -> Res {
         Rc::new(CheckResult::All {
+            success: !self.failed,
             relation: self.relation,
             branches: self.branches,
         })
@@ -268,6 +282,7 @@ impl AllBuilder {
 pub struct AnyBuilder {
     relation: AnyRelation,
     branches: Vec<Res>,
+    held: bool,
 }
 
 impl AnyBuilder {
@@ -275,16 +290,18 @@ impl AnyBuilder {
         AnyBuilder {
             relation,
             branches: vec![],
+            held: false,
         }
     }
 
     pub fn failure(&self) -> bool {
-        !self.branches.iter().any(|b| b.success())
+        !self.held
     }
 
     pub fn add(&mut self, relation: AnyRelation, f: impl FnOnce(&AnyRelation) -> Res) -> bool {
         if self.failure() {
             let r = f(&relation);
+            self.held = r.success();
             self.branches.push(r);
         } else {
             self.branches.push(Rc::new(CheckResult::Skip(relation)));
@@ -294,6 +311,7 @@ impl AnyBuilder {
 
     pub fn finish(self) -> Res {
         Rc::new(CheckResult::Any {
+            success: self.held,
             relation: self.relation,
             branches: self.branches,
         })
@@ -303,5 +321,56 @@ impl AnyBuilder {
 impl fmt::Display for CheckResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}({})", self.class_name(), self.relation())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::ty::Ty;
+
+    fn relation() -> AnyRelation {
+        Relation::new(Ty::Nil, Ty::Top).any()
+    }
+
+    /// A walk of the children on each question would visit 2^60 nodes here.
+    #[test]
+    fn a_shared_child_is_asked_once() {
+        for holds in [true, false] {
+            let mut node = if holds {
+                CheckResult::success_of(relation())
+            } else {
+                CheckResult::failure_of(relation(), FailureError::SelfBindingMismatch)
+            };
+            for _ in 0..60 {
+                let child = node;
+                let mut any = AnyBuilder::new(relation());
+                let mut all = AllBuilder::new(relation());
+                for _ in 0..2 {
+                    any.add(relation(), |_| child.clone());
+                    all.add(relation(), |_| Some(child.clone()));
+                }
+                let mut both = AllBuilder::new(relation());
+                both.add_result(Some(any.finish()));
+                both.add_result(Some(all.finish()));
+                node = CheckResult::expand(relation(), both.finish());
+            }
+            assert_eq!(node.success(), holds);
+            assert_eq!(node.failure(), !holds);
+        }
+    }
+
+    #[test]
+    fn a_skipped_branch_decides_nothing() {
+        let skip: Res = Rc::new(CheckResult::Skip(relation()));
+        assert!(!skip.success() && !skip.failure());
+        let mut all = AllBuilder::new(relation());
+        all.add_result(Some(skip.clone()));
+        assert!(all.finish().success());
+        let mut any = AnyBuilder::new(relation());
+        any.add(relation(), |_| skip);
+        assert!(any.finish().failure());
+        assert!(AllBuilder::new(relation()).finish().success());
+        assert!(AnyBuilder::new(relation()).finish().failure());
     }
 }
