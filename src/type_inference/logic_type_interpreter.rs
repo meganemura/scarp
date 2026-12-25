@@ -220,8 +220,16 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 if truthy_receiver.unreachable {
                     truthy_result = truthy_result.unreachable();
                 }
+                // The value of a safe call that is falsy is nil where its receiver
+                // is, which Steep leaves out: `x&.size && y` gives the nil.
+                let falsy_type = if crate::exact_joins::enabled() && !falsy_receiver.unreachable {
+                    let called = (!falsy_result.unreachable).then(|| falsy_result.ty.clone());
+                    Ty::union([Some(Ty::Nil), called].into_iter().flatten().collect())
+                } else {
+                    falsy_result.ty.clone()
+                };
                 let falsy_result = LogicResult::new(
-                    falsy_result.ty.clone(),
+                    falsy_type,
                     env.join(&[falsy_receiver.env, falsy_result.env.clone()]),
                     falsy_result.unreachable && falsy_receiver.unreachable,
                 );

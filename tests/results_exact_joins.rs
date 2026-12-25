@@ -2,7 +2,7 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 27] = [
+const CASES: [(&str, &str, &str, &str); 36] = [
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -146,6 +146,61 @@ const CASES: [(&str, &str, &str, &str); 27] = [
         "v = [\"s\", nil].sample; v && (v && ([:a, nil].sample || 1))",
         "(nil | bool)",
         "(nil | ::Symbol | ::Integer)",
+    ),
+    // The value of a safe call is nil where its receiver is, which Steep leaves out.
+    (
+        "safe",
+        "v = [\"s\", nil].sample; v&.upcase && 1",
+        "::Integer",
+        "(nil | ::Integer)",
+    ),
+    (
+        "safe_test",
+        "v = [\"s\", nil].sample; v&.empty? && 1",
+        "(bool | ::Integer)",
+        "(nil | bool | ::Integer)",
+    ),
+    (
+        "safe_chain",
+        "v = [\"s\", nil].sample; v&.upcase&.size && :k",
+        "::Symbol",
+        "(nil | ::Symbol)",
+    ),
+    (
+        "safe_kept",
+        "v = [\"s\", nil].sample; w = v&.upcase; w && 1",
+        "(nil | ::Integer)",
+        "(nil | ::Integer)",
+    ),
+    (
+        "safe_written",
+        "v = [\"s\", nil].sample; (w = v&.upcase) ? 1 : w",
+        "::Integer",
+        "(::Integer | nil)",
+    ),
+    (
+        "safe_or",
+        "v = [\"s\", nil].sample; v&.upcase || 1",
+        "(::String | ::Integer)",
+        "(::String | ::Integer)",
+    ),
+    (
+        "safe_inside",
+        "v = [\"s\", nil].sample; c ? 2 : ((v&.size && ([:a, nil].sample || 1)) || false)",
+        "(::Integer | bool)",
+        "(::Symbol | ::Integer | false)",
+    ),
+    (
+        "never_nil",
+        "v = \"s\"; v&.upcase && 1",
+        "::Integer",
+        "::Integer",
+    ),
+    (
+        "unread",
+        "x&.size && 1",
+        "untyped",
+        "untyped",
     ),
 ];
 
