@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--exact-joins`, `a || (b || (c && 1))` has every value that the inner parts give. Steep takes a condition inside a condition for a `bool`, which left the 1 out
+
 ## [0.4.7] - 2026-12-25
 
 ### Fixed

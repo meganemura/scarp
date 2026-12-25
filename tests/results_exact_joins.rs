@@ -2,7 +2,7 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 25] = [
+const CASES: [(&str, &str, &str, &str); 27] = [
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -133,6 +133,19 @@ const CASES: [(&str, &str, &str, &str); 25] = [
         "v = [[1], nil].sample; v ||= []; v",
         "::Array[untyped]",
         "::Array[::Integer]",
+    ),
+    // A condition in a condition: Steep takes the inner one for a bool.
+    (
+        "conditioned",
+        "v = [\"s\", nil].sample; v || (v || ([:a, nil].sample && 1))",
+        "(::String | bool)",
+        "(::String | nil | ::Integer)",
+    ),
+    (
+        "guarded",
+        "v = [\"s\", nil].sample; v && (v && ([:a, nil].sample || 1))",
+        "(nil | bool)",
+        "(nil | ::Symbol | ::Integer)",
     ),
 ];
 
