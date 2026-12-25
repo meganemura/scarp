@@ -47,8 +47,10 @@ fn loc(r: n::RBSLocationRange) -> Loc {
 struct Conv<'s> {
     src: &'s str,
     singleton_selves: &'s [SingletonSelf],
-    /// Whether the text holds a record type, whose repeated key the crate reports nowhere.
-    has_record: std::cell::Cell<bool>,
+    /// The text the parser read, which the locations of its nodes point into.
+    text: &'s str,
+    /// Whether a record may repeat a key.
+    repeats_key: std::cell::Cell<bool>,
 }
 
 fn sym(s: n::SymbolNode) -> String {
@@ -330,16 +332,28 @@ impl<'s> Conv<'s> {
                 t.location(),
             ),
             Node::RecordType(t) => {
-                self.has_record.set(true);
                 let fields = t
                     .all_fields()
                     .iter()
                     .map(|(k, v)| {
                         let f = match v {
-                            Node::RecordFieldType(f) => RecordField {
-                                ty: self.ty(f.type_()),
-                                required: f.required(),
-                            },
+                            Node::RecordFieldType(f) => {
+                                let ty = self.ty(f.type_());
+                                // A repeated key keeps its first place and takes the last
+                                // type, so the comma after its first type lies between.
+                                let key = loc(k.location()).end;
+                                if self
+                                    .text
+                                    .get(key..ty.loc.start)
+                                    .is_none_or(|t| t.contains(','))
+                                {
+                                    self.repeats_key.set(true);
+                                }
+                                RecordField {
+                                    ty,
+                                    required: f.required(),
+                                }
+                            }
                             _ => unreachable!(),
                         };
                         (self.literal(k), f)
@@ -754,7 +768,8 @@ pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
                 let c = Conv {
                     src,
                     singleton_selves: &singleton_selves,
-                    has_record: std::cell::Cell::new(false),
+                    text: &text,
+                    repeats_key: std::cell::Cell::new(false),
                 };
                 if masked {
                     let texts = (src.to_string(), text.to_string());
@@ -775,8 +790,9 @@ pub fn parse_signature(src: &str) -> Result<Signature, ParseError> {
                 if let Some(e) = REFUSED_NAME.with(|r| r.borrow_mut().take()) {
                     return Err(e);
                 }
-                // A repeated record key leaves its error in the parser and goes on.
-                if c.has_record.get()
+                // A repeated record key leaves its error in the parser and goes on. Reading it
+                // takes a second parse, so only a text that may repeat one pays for that.
+                if c.repeats_key.get()
                     && let Some(e) = parser_error(&text)
                 {
                     return Err(e);

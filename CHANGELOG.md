@@ -5,6 +5,7 @@
 ### Changed
 
 - The check of a class's mixins against the interface that a module asks of its self (`module A : _View`) is faster where the interface has many methods. On a Rails app whose view classes include such modules more than 1,100 times, a whole check went from 4.0 to 3.0 seconds with the same output.
+- A signature file that holds a record type is parsed once in place of twice. Where such files make up most of the project's signatures, 5 MB of them, a check of a few files went from 340 to 285 milliseconds.
 
 ## [0.4.6] - 2026-12-25
 

@@ -1,0 +1,1 @@
+type t = { 1 => Integer, 1 => String }
