@@ -847,6 +847,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     node,
                     Kind::UnsupportedSyntax { message: None },
                 ));
+                crate::json_results::unread(self, node);
                 self.add_typing(node, Ty::Any)
             }
         }
