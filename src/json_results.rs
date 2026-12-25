@@ -779,6 +779,76 @@ pub fn returned(c: &TypeConstruction, node: &Node, values: &Node, ty: &Ty) {
         record(c, node, Kind::Return, ty, loose)
     }
 }
+/// Code that the checker takes as untyped without a look inside, as the
+/// branches of a `case ... in`: Steep has no rule for the node. The code runs
+/// all the same, so each exit and each write there is a row with no type.
+/// Without the rows, a reader of the document takes the exits it sees for all
+/// of them. A class in there has a name that nothing resolved, so it is left
+/// out.
+pub fn unread(c: &TypeConstruction, node: &Node) {
+    if !enabled() {
+        return;
+    }
+    // Each node, whether a return there leaves the method, and the def in
+    // there that holds it.
+    let mut pending = vec![(node, true, None::<(String, bool)>)];
+    while let Some((node, leaves, def)) = pending.pop() {
+        let (mut inner_leaves, mut inner_def) = (leaves, def.clone());
+        let kind = match node.ty {
+            "class" | "module" | "sclass" => continue,
+            "def" | "defs" => {
+                let at = usize::from(node.ty == "defs");
+                let name = node.children.get(at).and_then(Value::sym);
+                inner_leaves = true;
+                inner_def = name.map(|name| (name.to_string(), node.ty == "defs"));
+                Some(Kind::Body)
+            }
+            "return" if leaves => Some(Kind::Return),
+            "ivasgn" => node
+                .children
+                .first()
+                .and_then(Value::sym)
+                .map(|name| Kind::Write(name.into())),
+            "lvasgn" if node.child_node(1).is_some() => node
+                .children
+                .first()
+                .and_then(Value::sym)
+                .map(|name| Kind::Local(name.into())),
+            "block" | "numblock" | "itblock" => {
+                inner_leaves = leaves && !node.child_node(0).is_some_and(is_lambda);
+                None
+            }
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && let Some(range) = node.expression()
+            && !c
+                .typing
+                .observations()
+                .iter()
+                .any(|o| o.range == range && o.kind == kind)
+        {
+            record(c, node, kind, Ty::Any.to_string(), Loose::default());
+            if let Some((method, singleton)) = &inner_def
+                && let Some(last) = c.typing.observations().last_mut()
+            {
+                last.method = Some(method.as_str().into());
+                last.singleton = *singleton;
+            }
+        }
+        let inner = node.children.iter().filter_map(Value::node);
+        pending.extend(inner.map(|n| (n, inner_leaves, inner_def.clone())));
+    }
+}
+
+/// `->` and `lambda`, whose block a `return` leaves in place of the method.
+fn is_lambda(call: &Node) -> bool {
+    call.ty == "lambda"
+        || (call.ty == "send"
+            && matches!(call.children.first(), Some(Value::Nil))
+            && call.children.get(1).and_then(Value::sym) == Some("lambda"))
+}
+
 pub fn body(c: &TypeConstruction, node: &Node, body: Option<&Node>) {
     if enabled() && c.method_context().is_some_and(|m| m.method.is_some()) {
         // The checker keeps no type for `@x ||= v` as a whole. Its value is

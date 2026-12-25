@@ -112,6 +112,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// `fallback_to_any(node) { error }`; without an error, `FallbackAny`.
     pub fn fallback_to_any(&self, node: &'a Node, error: Option<RubyDiagnostic>) -> Pair<'c, 'a> {
         self.add_error(error.unwrap_or_else(|| RubyDiagnostic::new(node, Kind::FallbackAny)));
+        crate::json_results::unread(self, node);
         self.add_typing(node, Ty::Any)
     }
 
