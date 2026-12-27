@@ -203,3 +203,14 @@ Ruby files are checked again with fresh worker state. The current target
 determines validation, file ownership and implicit nil handling. Close the
 input on idle or on client exit. Restart for changes to the executable or
 the environment. The original per-file protocol is unchanged.
+
+For `skip` only, an optional fourth field gives the absolute path to a call
+filter. Each UTF-8 line contains `path` and a project-relative Ruby path or
+`name` and a qualified declaration name such as `::Cart#add`, separated by
+a tab. Supply at least one of each. The server still checks the entire
+project in the usual order. If every listed path has call data and no
+listed file has a call whose `method_decls` contains any listed name, the
+server replies `3` without writing a document. That response describes
+only the absence of those declarations. It says nothing about errors or
+calls without recorded declarations. In every other successful case the
+server writes the full document and replies with the usual exit status.

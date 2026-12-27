@@ -35,4 +35,40 @@ class ServeChecksTest < Minitest::Test
       end
     end
   end
+
+  def test_optional_call_filter_preserves_full_output_on_a_match_or_missing_file
+    binary = ScarpTestSupport.require_binary(self)
+    Dir.mktmpdir("filter with spaces") do |root|
+      FileUtils.mkdir_p(["#{root}/lib", "#{root}/sig"])
+      File.write("#{root}/Steepfile", "target :app do\n check 'lib'\n signature 'sig'\nend\n")
+      File.write("#{root}/sig/item.rbs", "class Item\n def price: () -> Integer\nend\n")
+      File.write("#{root}/lib/a.rb", "Item.new.price\n")
+      File.write("#{root}/lib/b.rb", "1.abs\n")
+      _, err, fresh = Open3.capture3(Scarp.command_env, binary, "check", "--format=json",
+                                     "--calls", "--results", "--with-fixes", "--exact-joins",
+                                     "--validate=skip", "--output=fresh.json", chdir: root)
+      assert_includes [0, 1], fresh.exitstatus, err
+      Open3.popen2(Scarp.command_env, binary, "serve", "--checks") do |input, output, process|
+        assert_equal "ready\n", output.gets
+        query = "#{root}/requested"
+        [["lib/a.rb", "::Item#price", true], ["lib/b.rb", "::Item#price", false],
+         ["lib/a.rb", "::Item.price", false], ["lib/missing.rb", "::Item#price", true],
+         ["lib/a.rb", "::Item#price", true]].each_with_index do |(path, name, full), n|
+          File.write(query, "path\t#{path}\nname\t#{name}\n")
+          document = "#{root}/output-#{n}"
+          input.puts ["skip", root, document, query].join("\t")
+          input.flush
+          if full
+            assert_equal "#{fresh.exitstatus}\n", output.gets
+            assert_equal File.binread("#{root}/fresh.json"), File.binread(document)
+          else
+            assert_equal "3\n", output.gets
+            refute File.exist?(document)
+          end
+        end
+        input.close
+        assert process.value.success?
+      end
+    end
+  end
 end

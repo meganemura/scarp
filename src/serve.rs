@@ -197,7 +197,14 @@ pub fn checks() -> Result<(), String> {
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
         let fields: Vec<_> = line.split('\t').collect();
-        let [mode, root, output] = fields.as_slice() else {
+        let (fields, filter) = match fields.as_slice() {
+            ["skip", _, _, path] if std::path::Path::new(path).is_absolute() => (
+                &fields[..3],
+                Some(crate::check::CallFilter::read(std::path::Path::new(path))?),
+            ),
+            other => (other, None),
+        };
+        let [mode, root, output] = fields else {
             return Err("expected validation, root and output".into());
         };
         options.selection.validation = match *mode {
@@ -212,7 +219,7 @@ pub fn checks() -> Result<(), String> {
         // workers have joined before the next directory is installed.
         std::env::set_current_dir(root).map_err(|e| e.to_string())?;
         options.output = Some(PathBuf::from(output));
-        let status = crate::check::run_check(&options, false)?;
+        let status = crate::check::run_check(&options, false, filter.as_ref())?;
         writeln!(out, "{status}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
     }
     Ok(())

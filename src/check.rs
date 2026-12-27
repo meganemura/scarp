@@ -683,10 +683,62 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
 }
 
 pub fn run(options: &Options) -> Result<i32, String> {
-    run_check(options, true)
+    run_check(options, true, None)
 }
 
-pub(crate) fn run_check(options: &Options, once: bool) -> Result<i32, String> {
+/// An optional precondition on a full document. Consult the actual
+/// declaration names of calls, including calls with no matching overload.
+/// File selection would change worker order and fresh variable numbers.
+pub(crate) struct CallFilter {
+    paths: crate::hashed::HashSet<String>,
+    names: crate::hashed::HashSet<String>,
+}
+
+impl CallFilter {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut paths = crate::hashed::HashSet::default();
+        let mut names = crate::hashed::HashSet::default();
+        for line in text.lines() {
+            match line.split_once('\t') {
+                Some(("path", value)) => paths.insert(value.to_owned()),
+                Some(("name", value)) => names.insert(value.to_owned()),
+                _ => return Err("invalid call filter".into()),
+            };
+        }
+        if paths.is_empty() || names.is_empty() {
+            return Err("empty call filter".into());
+        }
+        Ok(Self { paths, names })
+    }
+
+    fn absent(&self, checked: &[Checked]) -> bool {
+        let mut unseen = self.paths.clone();
+        for file in checked {
+            if !self.paths.contains(&file.path) {
+                continue;
+            }
+            let Some(calls) = file.facts.as_ref().and_then(|facts| facts.calls.as_ref()) else {
+                return false;
+            };
+            if calls.iter().any(|call| {
+                call.method_decls.as_ref().is_some_and(|decls| {
+                    decls.iter().any(|name| self.names.contains(name))
+                })
+            }) {
+                return false;
+            }
+            unseen.remove(&file.path);
+        }
+        unseen.is_empty()
+    }
+}
+
+pub(crate) fn run_check(
+    options: &Options,
+    once: bool,
+    filter: Option<&CallFilter>,
+) -> Result<i32, String> {
     let started = std::time::Instant::now();
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
     if !options.expressions.is_empty() {
@@ -711,6 +763,9 @@ pub(crate) fn run_check(options: &Options, once: bool) -> Result<i32, String> {
         &options.selection,
     )?;
     timing("checked", started);
+    if filter.is_some_and(|query| query.absent(&checked)) {
+        return Ok(3);
+    }
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {
