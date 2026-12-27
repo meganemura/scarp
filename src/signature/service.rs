@@ -261,7 +261,10 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     Ok(Some(env))
 }
 
+type Parse = std::sync::Arc<crate::rbs::env::Source>;
+
 struct ResolvedInput {
+    parsed: Vec<Parse>,
     libraries: Vec<std::sync::Arc<SourceFile>>,
     env: Environment,
 }
@@ -542,7 +545,22 @@ pub fn load_target(
     // target's resolution keeps as it is.
     let library_env = env.clone();
     let mut files: Vec<(String, String, LineIndex)> = Vec::new();
-    let mut parsed: Vec<Signature> = Vec::new();
+    // Locations in the syntax tree include the numeric file id. Never
+    // move a parse across an insertion, removal or library size change.
+    let previous = RESOLVED.with(|cell| {
+        let slot = cell.borrow();
+        let old = slot.as_ref()?;
+        (resident && old.libraries.len() == base).then(|| {
+            old.parsed.iter().zip(&old.env.files[base..])
+                .map(|(tree, file)| (tree.clone(), file.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    enum Input {
+        New(Signature),
+        Reused(Parse),
+    }
+    let mut parsed = Vec::new();
     let mut syntax_errors: Vec<(usize, SignatureDiagnostic)> = Vec::new();
     // A Rails app's own signatures are megabytes, and parsing them is most of what a check of
     // a few files does, so they are read on several threads and kept in order.
@@ -552,7 +570,12 @@ pub fn load_target(
         let text = std::fs::read_to_string(&full)
             .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         let index = LineIndex::new(&text);
-        let signature = crate::rbs::parse_signature_in(&text, (base + i) as u32);
+        let signature = match previous.as_ref().and_then(|p| p.get(*i)) {
+            Some((tree, file)) if tree.file == base + i && file.text == text
+                && file.path.as_os_str() == std::ffi::OsStr::new(path.as_str()) =>
+                Ok(Input::Reused(tree.clone())),
+            _ => crate::rbs::parse_signature_in(&text, (base + i) as u32).map(Input::New),
+        };
         Ok::<_, String>((text, index, signature))
     });
     for ((i, path), read) in places.into_iter().zip(read) {
@@ -561,11 +584,7 @@ pub fn load_target(
             Ok(sig) => parsed.push(sig),
             Err(e) => {
                 syntax_errors.push((i, syntax_error(path, &text, &index, &e)));
-                parsed.push(Signature {
-                    uses: vec![],
-                    decls: vec![],
-                    resolve_type_names: None,
-                })
+                // No file is registered after a syntax error.
             }
         }
         files.push((path.clone(), text, index));
@@ -595,7 +614,12 @@ pub fn load_target(
     // `update_env`: each file in turn, a loading error stopping only its file.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
     for ((path, text, _), sig) in files.iter().zip(parsed) {
-        if let Err(e) = env.add_source(SourceFile::new(PathBuf::from(path), text.clone()), sig) {
+        let file = SourceFile::new(PathBuf::from(path), text.clone());
+        let result = match sig {
+            Input::New(sig) => env.add_source(file, sig),
+            Input::Reused(tree) => env.add_parsed(file, tree),
+        };
+        if let Err(e) = result {
             errors.push(e);
         }
     }
@@ -690,6 +714,7 @@ pub fn load_target(
     if resident {
         RESOLVED.with(|cell| {
             *cell.borrow_mut() = Some(ResolvedInput {
+                parsed: unresolved_env.sources[library_env.sources.len()..].to_vec(),
                 libraries: library_env.files.clone(),
                 env: env.clone(),
             });

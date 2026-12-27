@@ -199,6 +199,10 @@ partial output, restart the process or rerun a fresh check.
 The server keeps up to two resolved libraries and the last successful
 target environment. It reuses the latter only with the same library
 sources and identical ordered application signature paths and contents.
+When signatures change, the server can still reuse unresolved syntax trees
+with identical file indices, paths and contents. It registers them again
+and resolves names in the new environment, including nested names added
+by other files. Keeping these trees increases resident memory.
 A `skip` request can reuse the first target from the preceding `group`
 request. This requires identical resolved signature inputs, Ruby paths,
 bytes, diagnostic settings, implicit nil handling and per-worker order.

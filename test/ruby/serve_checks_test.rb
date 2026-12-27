@@ -116,4 +116,35 @@ class ServeChecksTest < Minitest::Test
       end
     end
   end
+
+  def test_unchanged_signature_resolves_again_when_a_nested_type_appears
+    binary = ScarpTestSupport.require_binary(self)
+    Dir.mktmpdir do |root|
+      FileUtils.mkdir_p(["#{root}/sig", "#{root}/lib"])
+      File.write("#{root}/Steepfile", "target :app do\n signature 'sig'\n check 'lib'\nend\n")
+      File.write("#{root}/sig/fixed.rbs", "class Box\n def item: () -> Widget\nend\n")
+      File.write("#{root}/lib/a.rb", "Box.new.item.size\n")
+      Open3.popen2(Scarp.command_env, binary, "serve", "--checks") do |input, output, process|
+        assert_equal "ready\n", output.gets
+        [false, true, false].each_with_index do |nested, n|
+          names = +"class Widget\n def size: () -> Integer\nend\n"
+          names << "class Box::Widget\n def size: () -> String\nend\n" if nested
+          File.write("#{root}/sig/names.rbs", names)
+          document = "#{root}/response-#{n}.json"
+          input.puts ["group", root, document].join("\t")
+          input.flush
+          assert_equal "0\n", output.gets
+          _, err, fresh = Open3.capture3(Scarp.command_env, binary, "check", "--format=json",
+                                         "--calls", "--results", "--with-fixes", "--exact-joins",
+                                         "--validate=group", "--output=fresh.json", chdir: root)
+          assert fresh.success?, err
+          actual = File.binread(document)
+          assert_equal File.binread("#{root}/fresh.json"), actual
+          assert_includes actual, nested ? "::String" : "::Integer"
+        end
+        input.close
+        assert process.value.success?
+      end
+    end
+  end
 end
