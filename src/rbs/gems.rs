@@ -347,7 +347,7 @@ impl Gems {
     }
 }
 
-type Settings = std::collections::HashMap<String, String>;
+type Settings = crate::hashed::HashMap<String, String>;
 
 /// The `Bundler::Settings` levels that decide where a bundle is installed, in Bundler's order
 /// of precedence: the application's `.bundle/config`, the `BUNDLE_*` variables, then the

@@ -12,6 +12,10 @@ ruby-rbs = "=0.3.0"
 # and ruby-prism 2.1.0 does not build against ruby-prism-sys 2.2.0.
 ruby-prism-sys = "=2.1.0"
 ruby-rbs-sys = "=0.3.0"
+# The allocator of the binary (src/main.rs). A check makes and drops small values all the time.
+mimalloc = "=0.1.52"
+# The hash function of the tables a check keeps in memory (src/hashed.rs).
+rustc-hash = "=2.1.5"
 
 [profile.release]
 debug = 1

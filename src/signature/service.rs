@@ -14,7 +14,7 @@
 //! The boundary: it reads files and the Steepfile's target; it returns
 //! diagnostics per file and prints nothing.
 
-use std::collections::{HashMap, HashSet};
+use crate::hashed::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use super::validator::Validator;
@@ -39,7 +39,7 @@ use crate::types::subtyping::cache::Cache;
 /// (target by target, each path once), with the target that owns it: the
 /// first whose signature patterns match it, as `target_for_signature_path`.
 pub fn signature_paths(project: &Steepfile) -> Vec<(String, usize)> {
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
     let mut out = Vec::new();
     for target in &project.targets {
         for (p, signature) in target.paths_in_target(&project.base_dir) {
@@ -379,7 +379,7 @@ pub fn target_diagnostics(
         .any(|(_, owner)| owner == index);
     // A target without signature files reports nothing of its own.
     if !own_files {
-        return Ok(HashMap::new());
+        return Ok(HashMap::default());
     }
     match load_target(project, index, sources)? {
         TargetLoad::Failed { diagnostics, .. } => Ok(diagnostics),
@@ -577,7 +577,7 @@ pub fn load_target(
         }
     }
     if !errors.is_empty() {
-        let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+        let mut seen: HashSet<(&'static str, String)> = HashSet::default();
         let mut library_errors = Vec::new();
         for e in &errors {
             if !seen.insert((e.class_name(), e.message(&env))) {

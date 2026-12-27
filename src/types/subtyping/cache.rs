@@ -4,7 +4,7 @@
 //! The boundary: storage only; the check decides when a cached result may
 //! be used.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use super::relation::Relation;
 use super::result::Res;

@@ -4,7 +4,7 @@
 //! gives, and their order for definition (an alias after its original).
 //! It reads declarations only; `builder` merges the ancestors' methods.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use std::sync::Arc;
 

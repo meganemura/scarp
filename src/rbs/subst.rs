@@ -1,7 +1,7 @@
 //! `RBS::Substitution`: a map from type variables to types, plus the types
 //! that `instance` and `class` stand for. Applying it to a type is `types::sub`.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use super::ast::{Type, TypeKind};
 

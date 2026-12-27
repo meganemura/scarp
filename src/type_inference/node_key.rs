@@ -43,7 +43,7 @@ fn value_same(a: &Value, b: &Value) -> bool {
 
 /// A hash agreeing with `same`.
 pub fn structural_hash(node: &Node) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = crate::hashed::FxHasher::default();
     hash_node(node, &mut h);
     h.finish()
 }
@@ -70,14 +70,14 @@ fn hash_node(node: &Node, h: &mut impl Hasher) {
 #[derive(Clone, Debug)]
 pub struct IdMap<'a, V> {
     entries: Vec<(&'a Node, V)>,
-    index: std::collections::HashMap<usize, usize>,
+    index: crate::hashed::HashMap<usize, usize>,
 }
 
 impl<V> Default for IdMap<'_, V> {
     fn default() -> Self {
         IdMap {
             entries: Vec::new(),
-            index: std::collections::HashMap::new(),
+            index: crate::hashed::HashMap::default(),
         }
     }
 }

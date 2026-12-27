@@ -3,7 +3,7 @@
 //! `ancestors`, `methods`, and `builder` make them; this module holds data
 //! and the substitution over it, nothing that reads an environment.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::sync::Arc;
 
 use super::ast::{Annotation, Decl, Member, MethodType, Type, TypeName, TypeParam};
@@ -360,7 +360,7 @@ impl MethodTable {
             base_len: base.len(),
             layers: base.layers + 1,
             base: Some(base),
-            replaced: HashMap::new(),
+            replaced: HashMap::default(),
             added: Methods::default(),
         }
     }

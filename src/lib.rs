@@ -8,6 +8,7 @@ pub mod exact_joins;
 pub mod expectations;
 pub mod expressions;
 pub mod fixes;
+mod hashed;
 pub mod interface;
 pub mod jobs_option;
 pub mod json_facts;

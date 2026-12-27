@@ -5,7 +5,7 @@
 //!
 //! It knows nothing of RBS: nodes and their children come from the caller.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::hash::Hash;
 
 /// Every component, in the order Ruby yields them. `children` is asked at
@@ -16,7 +16,7 @@ pub fn strongly_connected_components<N: Clone + Eq + Hash>(
 ) -> Vec<Vec<N>> {
     // `None` marks a node whose component is already out, as Ruby sets the
     // id to nil.
-    let mut id_map: HashMap<N, Option<usize>> = HashMap::new();
+    let mut id_map: HashMap<N, Option<usize>> = HashMap::default();
     let mut stack: Vec<N> = Vec::new();
     let mut out: Vec<Vec<N>> = Vec::new();
     for node in nodes {

@@ -5,7 +5,7 @@
 //! through `services::type_check` with the target's code diagnostics configuration. The type
 //! checker itself is a `RubyChecker`, the type construction (`construction::checker`).
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::diagnostic::{Diagnostic, Level};
@@ -123,15 +123,12 @@ pub fn files(project: &Steepfile) -> Vec<(usize, String, bool)> {
 /// Steep leaves them out of the expectations unless the target's patterns take them too.
 /// `paths`, the ones the command names, stand for the patterns of the Ruby files; every
 /// signature file is listed with or without them.
-pub fn expectation_files(
-    project: &Steepfile,
-    paths: &[PathBuf],
-) -> std::collections::HashSet<String> {
+pub fn expectation_files(project: &Steepfile, paths: &[PathBuf]) -> crate::hashed::HashSet<String> {
     let named: Vec<String> = paths
         .iter()
         .map(|p| display(p.strip_prefix(&project.base_dir).unwrap_or(p)))
         .collect();
-    let mut out = std::collections::HashSet::new();
+    let mut out = crate::hashed::HashSet::default();
     for target in &project.targets {
         for p in target
             .source_pattern()
@@ -837,12 +834,12 @@ fn write_json(
     output: Option<&Path>,
 ) -> Result<i32, String> {
     let saved = expectation_files(project, &[]);
-    let signatures: std::collections::HashSet<String> =
+    let signatures: crate::hashed::HashSet<String> =
         crate::signature::service::signature_paths(project)
             .into_iter()
             .map(|(p, _)| p)
             .collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::hashed::HashSet::default();
     let files: Vec<crate::json_output::File<'_>> = checked
         .iter()
         // A file two targets list is checked once; the first entry carries its diagnostics.

@@ -5,8 +5,8 @@
 //! The type name resolver reads only the names of an `Environment`; the
 //! constant resolver also reads the ancestors a `DefinitionBuilder` builds.
 
+use crate::hashed::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::ast::{Decl, Type, TypeKind, TypeName};
@@ -44,11 +44,11 @@ pub struct TypeNameResolver {
 
 impl TypeNameResolver {
     pub fn build(env: &Environment) -> TypeNameResolver {
-        let mut all_names = HashSet::new();
+        let mut all_names = HashSet::default();
         all_names.extend(env.class_decls.keys().cloned());
         all_names.extend(env.interface_decls.keys().cloned());
         all_names.extend(env.type_alias_decls.keys().cloned());
-        let mut aliases = HashMap::new();
+        let mut aliases = HashMap::default();
         for (name, entry) in env.class_alias_decls.iter() {
             let old = match entry.decl.as_ref() {
                 Decl::ClassAlias { old_name, .. } | Decl::ModuleAlias { old_name, .. } => {
@@ -61,7 +61,7 @@ impl TypeNameResolver {
         TypeNameResolver {
             all_names: std::rc::Rc::new(all_names),
             aliases: std::rc::Rc::new(aliases),
-            cache: RefCell::new(HashMap::new()),
+            cache: RefCell::new(HashMap::default()),
             missed: None,
         }
     }
@@ -75,7 +75,7 @@ impl TypeNameResolver {
         TypeNameResolver {
             all_names: self.all_names.clone(),
             aliases: self.aliases.clone(),
-            cache: RefCell::new(HashMap::new()),
+            cache: RefCell::new(HashMap::default()),
             missed: None,
         }
     }
@@ -290,10 +290,10 @@ impl Table {
             children_table: env
                 .class_decls
                 .keys()
-                .map(|k| (k.clone(), ConstantTable::new()))
+                .map(|k| (k.clone(), ConstantTable::default()))
                 .collect(),
-            toplevel: ConstantTable::new(),
-            constants_table: HashMap::new(),
+            toplevel: ConstantTable::default(),
+            constants_table: HashMap::default(),
         };
         for name in env.class_decls.keys() {
             let c = constant_of_module(name, name);
@@ -360,8 +360,8 @@ impl<'b> ConstantResolver<'b> {
         Ok(ConstantResolver {
             builder,
             table: RefCell::new(Table::new(builder.env)?),
-            context_constants_cache: RefCell::new(HashMap::new()),
-            child_constants_cache: RefCell::new(HashMap::new()),
+            context_constants_cache: RefCell::new(HashMap::default()),
+            child_constants_cache: RefCell::new(HashMap::default()),
         })
     }
 
@@ -436,7 +436,7 @@ impl<'b> ConstantResolver<'b> {
     }
 
     fn load_context_constants(&self, context: &Context) -> Result<(), Box<RbsError>> {
-        let mut consts = ConstantTable::new();
+        let mut consts = ConstantTable::default();
         match context.as_ref().and_then(|c| c.inner.clone()) {
             Some(last) => self.constants_from_ancestors(&last, &mut consts)?,
             None => self.constants_from_ancestors(&TypeName::root("Object"), &mut consts)?,
@@ -457,7 +457,7 @@ impl<'b> ConstantResolver<'b> {
     }
 
     fn load_child_constants(&self, name: &TypeName) -> Result<(), Box<RbsError>> {
-        let mut constants = ConstantTable::new();
+        let mut constants = ConstantTable::default();
         let has = self.table.borrow().children_table.contains_key(name);
         if has {
             let ancestors = self.builder.ancestor_builder().instance_ancestors(name)?;

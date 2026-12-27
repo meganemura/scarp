@@ -6,7 +6,7 @@
 //! It reads files only through `Loader`; it knows nothing of ancestors or
 //! methods, which `ancestors` and `definition` build on top of it.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -232,7 +232,7 @@ pub struct OrderedMap<K, V> {
 impl<K: std::hash::Hash + Eq + Clone, V> Default for OrderedMap<K, V> {
     fn default() -> Self {
         OrderedMap {
-            index: HashMap::new(),
+            index: HashMap::default(),
             entries: Vec::new(),
         }
     }

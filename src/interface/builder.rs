@@ -11,8 +11,8 @@
 //! definition the rbs gem cannot build, a `self` type without a config),
 //! there is no shape, and the caller sees `None`.
 
+use crate::hashed::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::hierarchy::EnvHierarchy;

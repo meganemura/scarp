@@ -13,11 +13,11 @@
 //! The flag changes what `scarp check` reports, so a tool asks for it only on a run whose types it
 //! reads. Scarp takes the names as they are given and checks none of them.
 
+use crate::hashed::HashMap;
 use crate::rbs::ast::{TypeName, TypeNameData};
 use crate::ruby::ast::{Node, Value};
 use crate::types::Ty;
 use crate::types::builtin::{INTEGER, STRING};
-use std::collections::HashMap;
 use std::sync::RwLock;
 
 /// The flag of `scarp check` that takes the names: `--untyped-answers=present?:bool,to_s:String`.
