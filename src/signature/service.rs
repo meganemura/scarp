@@ -261,8 +261,54 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     Ok(Some(env))
 }
 
+struct ResolvedInput {
+    libraries: Vec<std::sync::Arc<SourceFile>>,
+    env: Environment,
+}
+
+impl ResolvedInput {
+    fn reload(
+        &self,
+        project: &Steepfile,
+        library: &Environment,
+        loaded: &[&String],
+        own: &[String],
+        implicitly_returns_nil: bool,
+    ) -> Option<LoadedEnv> {
+        let base = library.files.len();
+        if base != self.libraries.len()
+            || self.env.files.len() != base + loaded.len()
+            || !self.libraries.iter().zip(&library.files).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        {
+            return None;
+        }
+        let mut files = Vec::with_capacity(loaded.len());
+        for (path, source) in loaded.iter().zip(&self.env.files[base..]) {
+            if source.path.as_os_str() != std::ffi::OsStr::new(path.as_str()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(project.base_dir.join(path)).ok()?;
+            if text != source.text {
+                return None;
+            }
+            let lines = LineIndex::new(&text);
+            files.push(((*path).clone(), text, lines));
+        }
+        Some(LoadedEnv {
+            env: self.env.clone(),
+            store: DefinitionStore::default(),
+            files,
+            own: own.to_vec(),
+            own_set: own.iter().cloned().collect(),
+            base,
+            implicitly_returns_nil,
+        })
+    }
+}
+
 type ResidentLibrary = (Vec<PathBuf>, Vec<String>, Environment);
 thread_local! {
+    static RESOLVED: std::cell::RefCell<Option<ResolvedInput>> = const { std::cell::RefCell::new(None) };
     static RESIDENT: std::cell::RefCell<Option<Vec<ResidentLibrary>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -476,6 +522,17 @@ pub fn load_target(
         Ok(None) => return Err("cannot resolve the library signatures".to_string()),
     };
 
+    // The extra test check can read the same signatures in a different
+    // mirror. Rebuild every worker and definition cache for the new job.
+    let resident = RESIDENT.with(|cell| cell.borrow().is_some());
+    if resident && let Some(hit) = RESOLVED.with(|cell| {
+        cell.borrow().as_ref()?.reload(project, &env, &loaded, &own, target.implicitly_returns_nil)
+    }) {
+        if std::env::var_os("SCARP_TIMING").is_some() {
+            eprintln!("resolved input hit");
+        }
+        return Ok(TargetLoad::Loaded(Box::new(hit)));
+    }
     let base = env.files.len();
     // The tables are copied, the declarations shared; the resolved library is what the
     // target's resolution keeps as it is.
@@ -624,6 +681,14 @@ pub fn load_target(
         return Ok(TargetLoad::Failed {
             diagnostics: out,
             library_errors,
+        });
+    }
+    if resident {
+        RESOLVED.with(|cell| {
+            *cell.borrow_mut() = Some(ResolvedInput {
+                libraries: library_env.files.clone(),
+                env: env.clone(),
+            });
         });
     }
     if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {

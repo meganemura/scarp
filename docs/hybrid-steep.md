@@ -196,7 +196,10 @@ of `check --format=json --calls --results --with-fixes --exact-joins`
 with that validation mode. A missing response means failure. Discard any
 partial output, restart the process or rerun a fresh check.
 
-Only resolved libraries with matching paths and contents are reused.
-All application declarations and Ruby files are checked again. Close the
+The server keeps up to two resolved libraries and the last successful
+target environment. It reuses the latter only with the same library
+sources and identical ordered application signature paths and contents.
+Ruby files are checked again with fresh worker state. The current target
+determines validation, file ownership and implicit nil handling. Close the
 input on idle or on client exit. Restart for changes to the executable or
 the environment. The original per-file protocol is unchanged.

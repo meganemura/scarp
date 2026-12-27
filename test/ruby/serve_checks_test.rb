@@ -12,7 +12,11 @@ class ServeChecksTest < Minitest::Test
       File.write("#{root}/lib/b.rb", "A.new.v.abs\n")
       Open3.popen2(Scarp.command_env, binary, "serve", "--checks") do |input, output, process|
         assert_equal "ready\n", output.gets
-        %w[Integer String ( Integer].each_with_index do |type, n|
+        # Revisit identical signatures with different Ruby inputs and
+        # validation modes, including a failed parse between valid requests.
+        %w[Integer Integer String String ( Integer Integer].each_with_index do |type, n|
+          call = n.even? ? "abs" : "upcase"
+          File.write("#{root}/lib/b.rb", "A.new.v.#{call}\n")
           File.write("#{root}/sig/a.rbs", "class A\n def v: () -> #{type}\nend\n")
           mode = n.even? ? "group" : "skip"
           document = "#{root}/response-#{n}.json"
