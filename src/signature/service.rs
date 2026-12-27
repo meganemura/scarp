@@ -261,8 +261,16 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     Ok(Some(env))
 }
 
+struct ParsedInput {
+    path: String,
+    id: u32,
+    text: String,
+    signature: Signature,
+}
+
 type ResidentLibrary = (Vec<PathBuf>, Vec<String>, Environment);
 thread_local! {
+    static PARSED: std::cell::RefCell<Vec<Option<ParsedInput>>> = const { std::cell::RefCell::new(Vec::new()) };
     static RESIDENT: std::cell::RefCell<Option<Vec<ResidentLibrary>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -486,16 +494,46 @@ pub fn load_target(
     // A Rails app's own signatures are megabytes, and parsing them is most of what a check of
     // a few files does, so they are read on several threads and kept in order.
     let places: Vec<(usize, &String)> = loaded.iter().copied().enumerate().collect();
+    // Parsing is independent of name resolution. Keep only the previous
+    // target's inputs and never reuse a location under a different file id.
+    let resident = RESIDENT.with(|cell| cell.borrow().is_some());
+    let mut previous = if resident {
+        PARSED.with(|cell| cell.take())
+    } else {
+        Vec::new()
+    };
     let read = crate::rbs::env_cache::in_parallel(&places, |(i, path)| {
         let full = project.base_dir.join(path);
         let text = std::fs::read_to_string(&full)
             .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         let index = LineIndex::new(&text);
-        let signature = crate::rbs::parse_signature_in(&text, (base + i) as u32);
+        let id = (base + i) as u32;
+        let signature = match previous.get(*i).and_then(Option::as_ref) {
+            Some(entry) if entry.id == id && entry.path == **path && entry.text == text => {
+                Ok(entry.signature.clone())
+            }
+            _ => crate::rbs::parse_signature_in(&text, id),
+        };
         Ok::<_, String>((text, index, signature))
     });
+    if resident {
+        previous.resize_with(places.len(), || None);
+    }
     for ((i, path), read) in places.into_iter().zip(read) {
         let (text, index, signature) = read?;
+        if resident {
+            let id = (base + i) as u32;
+            if !previous[i].as_ref().is_some_and(|entry| {
+                entry.id == id && entry.path == *path && entry.text == text
+            }) {
+                previous[i] = signature.as_ref().ok().map(|sig| ParsedInput {
+                    path: path.clone(),
+                    id,
+                    text: text.clone(),
+                    signature: sig.clone(),
+                });
+            }
+        }
         match signature {
             Ok(sig) => parsed.push(sig),
             Err(e) => {
@@ -508,6 +546,10 @@ pub fn load_target(
             }
         }
         files.push((path.clone(), text, index));
+    }
+
+    if resident {
+        PARSED.with(|cell| *cell.borrow_mut() = previous);
     }
 
     let report = |out: &mut HashMap<String, Vec<Diagnostic>>,
