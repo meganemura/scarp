@@ -184,3 +184,41 @@ Cut (b), whole files, through a resident `scarp serve` per worker, is the one hy
 Cuts (c) and (d) are not worth building: a per-call crossing costs more than the Ruby work it would replace, and the environment share cannot be handed to Ruby more cheaply than Ruby builds it.
 
 The `master` level is within 4 to 5 s of `scarp check` on the same machine, and most of that gap is four servers loading the same environment; for the command line alone, `scarp check` (cut a) stays the fastest. The hybrid is the way to keep Steep's language server and its other commands while taking Scarp's speed for diagnostics; making it a product needs the signature update request, one shared server, and a fallback to Steep for what Scarp does not support.
+
+### Full checks after signature edits
+
+The experimental command `scarp serve --checks` accepts one project at a time.
+It prints `ready` and then reads three fields per line separated by tabs:
+`group` or `skip` for validation, the absolute project directory, and an
+absolute output file. Use a new output file for each request. Tabs and
+newlines cannot occur in these paths. The response line is the exit status
+of `check --format=json --calls --results --with-fixes --exact-joins`
+with that validation mode. A missing response means failure. Discard any
+partial output, restart the process or rerun a fresh check.
+
+The server keeps up to two resolved libraries and the last successful
+target environment. It reuses the latter only with the same library
+sources and identical ordered application signature paths and contents.
+When signatures change, the server can still reuse unresolved syntax trees
+with identical file indices, paths and contents. It registers them again
+and resolves names in the new environment, including nested names added
+by other files. Keeping these trees increases resident memory.
+A `skip` request can reuse the first target from the preceding `group`
+request. This requires identical resolved signature inputs, Ruby paths,
+bytes, diagnostic settings, implicit nil handling and per-worker order.
+The server restores each worker’s fresh variable counters before checking
+subsequent targets. Otherwise it rechecks all Ruby files. The current target
+determines validation, file ownership and implicit nil handling. Close the
+input on idle or on client exit. Restart for changes to the executable or
+the environment. The original per-file protocol is unchanged.
+
+For `skip` only, an optional fourth field gives the absolute path to a call
+filter. Each UTF-8 line contains `path` and a project-relative Ruby path or
+`name` and a qualified declaration name such as `::Cart#add`, separated by
+a tab. Supply at least one of each. The server still checks the entire
+project in the usual order. If every listed path has call data and no
+listed file has a call whose `method_decls` contains any listed name, the
+server replies `3` without writing a document. That response describes
+only the absence of those declarations. It says nothing about errors or
+calls without recorded declarations. In every other successful case the
+server writes the full document and replies with the usual exit status.

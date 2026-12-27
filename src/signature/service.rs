@@ -261,6 +261,64 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     Ok(Some(env))
 }
 
+type Parse = std::sync::Arc<crate::rbs::env::Source>;
+
+struct ResolvedInput {
+    parsed: Vec<Parse>,
+    libraries: Vec<std::sync::Arc<SourceFile>>,
+    env: Environment,
+}
+
+impl ResolvedInput {
+    fn reload(
+        &self,
+        project: &Steepfile,
+        library: &Environment,
+        loaded: &[&String],
+        own: &[String],
+        implicitly_returns_nil: bool,
+    ) -> Option<LoadedEnv> {
+        let base = library.files.len();
+        if base != self.libraries.len()
+            || self.env.files.len() != base + loaded.len()
+            || !self.libraries.iter().zip(&library.files).all(|(a, b)| std::sync::Arc::ptr_eq(a, b))
+        {
+            return None;
+        }
+        let mut files = Vec::with_capacity(loaded.len());
+        for (path, source) in loaded.iter().zip(&self.env.files[base..]) {
+            if source.path.as_os_str() != std::ffi::OsStr::new(path.as_str()) {
+                return None;
+            }
+            let text = std::fs::read_to_string(project.base_dir.join(path)).ok()?;
+            if text != source.text {
+                return None;
+            }
+            let lines = LineIndex::new(&text);
+            files.push(((*path).clone(), text, lines));
+        }
+        Some(LoadedEnv {
+            env: self.env.clone(),
+            store: DefinitionStore::default(),
+            files,
+            own: own.to_vec(),
+            own_set: own.iter().cloned().collect(),
+            base,
+            implicitly_returns_nil,
+        })
+    }
+}
+
+type ResidentLibrary = (Vec<PathBuf>, Vec<String>, Environment);
+thread_local! {
+    static RESOLVED: std::cell::RefCell<Option<ResolvedInput>> = const { std::cell::RefCell::new(None) };
+    static RESIDENT: std::cell::RefCell<Option<Vec<ResidentLibrary>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn reuse_libraries() {
+    RESIDENT.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
+}
+
 enum Cached {
     Resolved(Environment),
     /// The files parse and load, and do not resolve.
@@ -281,16 +339,37 @@ fn cached_libraries(paths: &[PathBuf]) -> Result<Cached, LoadError> {
     let Some((texts, key)) = env_cache::read_and_key(paths) else {
         return Ok(Cached::Off);
     };
-    if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
+    if let Some(env) = RESIDENT.with(|cell| {
+        cell.borrow()
+            .as_ref()?
+            .iter()
+            .find(|(p, t, _)| p == paths && *t == texts)
+            .map(|(_, _, env)| env.clone())
+    }) {
         return Ok(Cached::Resolved(env));
     }
+    let remember = |env: Environment, texts: Vec<String>| {
+        RESIDENT.with(|cell| {
+            if let Some(entries) = cell.borrow_mut().as_mut() {
+                if entries.len() >= 2 {
+                    entries.remove(0);
+                }
+                entries.push((paths.to_vec(), texts, env.clone()));
+            }
+        });
+        Cached::Resolved(env)
+    };
+    if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
+        return Ok(remember(env, texts));
+    }
+
     let mut library_env = Environment::new();
     Loader::load_texts(paths, &texts, &mut library_env)?;
     let Ok(env) = library_env.resolve_library() else {
         return Ok(Cached::Unresolved);
     };
     env_cache::store(&dir, key, &env);
-    Ok(Cached::Resolved(env))
+    Ok(remember(env, texts))
 }
 
 /// Set by a command that exits once the check is done: `check_target` then leaves a loaded
@@ -336,6 +415,10 @@ const _: () = {
 };
 
 impl LoadedEnv {
+    pub(crate) fn inputs(&self) -> &[std::sync::Arc<SourceFile>] {
+        &self.env.files
+    }
+
     /// `f` with a type checking hierarchy of this environment of its own: its definitions,
     /// shapes, and caches belong to the caller, as each of Steep's workers builds its own.
     pub fn with_target<R>(&self, f: impl FnOnce(LoadedTarget<'_, '_>) -> R) -> R {
@@ -446,12 +529,38 @@ pub fn load_target(
         Ok(None) => return Err("cannot resolve the library signatures".to_string()),
     };
 
+    // The extra test check can read the same signatures in a different
+    // mirror. Rebuild every worker and definition cache for the new job.
+    let resident = RESIDENT.with(|cell| cell.borrow().is_some());
+    if resident && let Some(hit) = RESOLVED.with(|cell| {
+        cell.borrow().as_ref()?.reload(project, &env, &loaded, &own, target.implicitly_returns_nil)
+    }) {
+        if std::env::var_os("SCARP_TIMING").is_some() {
+            eprintln!("resolved input hit");
+        }
+        return Ok(TargetLoad::Loaded(Box::new(hit)));
+    }
     let base = env.files.len();
     // The tables are copied, the declarations shared; the resolved library is what the
     // target's resolution keeps as it is.
     let library_env = env.clone();
     let mut files: Vec<(String, String, LineIndex)> = Vec::new();
-    let mut parsed: Vec<Signature> = Vec::new();
+    // Locations in the syntax tree include the numeric file id. Never
+    // move a parse across an insertion, removal or library size change.
+    let previous = RESOLVED.with(|cell| {
+        let slot = cell.borrow();
+        let old = slot.as_ref()?;
+        (resident && old.libraries.len() == base).then(|| {
+            old.parsed.iter().zip(&old.env.files[base..])
+                .map(|(tree, file)| (tree.clone(), file.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    enum Input {
+        New(Signature),
+        Reused(Parse),
+    }
+    let mut parsed = Vec::new();
     let mut syntax_errors: Vec<(usize, SignatureDiagnostic)> = Vec::new();
     // A Rails app's own signatures are megabytes, and parsing them is most of what a check of
     // a few files does, so they are read on several threads and kept in order.
@@ -461,7 +570,12 @@ pub fn load_target(
         let text = std::fs::read_to_string(&full)
             .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
         let index = LineIndex::new(&text);
-        let signature = crate::rbs::parse_signature_in(&text, (base + i) as u32);
+        let signature = match previous.as_ref().and_then(|p| p.get(*i)) {
+            Some((tree, file)) if tree.file == base + i && file.text == text
+                && file.path.as_os_str() == std::ffi::OsStr::new(path.as_str()) =>
+                Ok(Input::Reused(tree.clone())),
+            _ => crate::rbs::parse_signature_in(&text, (base + i) as u32).map(Input::New),
+        };
         Ok::<_, String>((text, index, signature))
     });
     for ((i, path), read) in places.into_iter().zip(read) {
@@ -470,11 +584,7 @@ pub fn load_target(
             Ok(sig) => parsed.push(sig),
             Err(e) => {
                 syntax_errors.push((i, syntax_error(path, &text, &index, &e)));
-                parsed.push(Signature {
-                    uses: vec![],
-                    decls: vec![],
-                    resolve_type_names: None,
-                })
+                // No file is registered after a syntax error.
             }
         }
         files.push((path.clone(), text, index));
@@ -504,7 +614,12 @@ pub fn load_target(
     // `update_env`: each file in turn, a loading error stopping only its file.
     let mut errors: Vec<Box<RbsError>> = Vec::new();
     for ((path, text, _), sig) in files.iter().zip(parsed) {
-        if let Err(e) = env.add_source(SourceFile::new(PathBuf::from(path), text.clone()), sig) {
+        let file = SourceFile::new(PathBuf::from(path), text.clone());
+        let result = match sig {
+            Input::New(sig) => env.add_source(file, sig),
+            Input::Reused(tree) => env.add_parsed(file, tree),
+        };
+        if let Err(e) = result {
             errors.push(e);
         }
     }
@@ -594,6 +709,15 @@ pub fn load_target(
         return Ok(TargetLoad::Failed {
             diagnostics: out,
             library_errors,
+        });
+    }
+    if resident {
+        RESOLVED.with(|cell| {
+            *cell.borrow_mut() = Some(ResolvedInput {
+                parsed: unresolved_env.sources[library_env.sources.len()..].to_vec(),
+                libraries: library_env.files.clone(),
+                env: env.clone(),
+            });
         });
     }
     if LEAVE_TO_EXIT.load(std::sync::atomic::Ordering::Relaxed) {

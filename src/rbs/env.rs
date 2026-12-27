@@ -631,6 +631,19 @@ impl Environment {
             decls,
             resolve_type_names,
         });
+        self.insert_source(source)
+    }
+
+    /// Reuse an unresolved parse at the same file index. Replay insertion
+    /// against the current declarations, including all duplicate checks.
+    pub(crate) fn add_parsed(&mut self, file: SourceFile, source: Arc<Source>) -> Result<(), Box<RbsError>> {
+        assert_eq!(self.files.len(), source.file);
+        self.files.push(Arc::new(file));
+        self.insert_source(source)
+    }
+
+    fn insert_source(&mut self, source: Arc<Source>) -> Result<(), Box<RbsError>> {
+        let file = source.file;
         self.sources.push(source.clone());
         for d in &source.decls {
             self.insert_decl(d, &None, &Namespace::root(), file)?;

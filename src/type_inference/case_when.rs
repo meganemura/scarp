@@ -41,6 +41,10 @@ thread_local! {
     static CASE_VARS: Cell<u64> = const { Cell::new(0) };
 }
 
+pub(crate) fn swap_case_counter(value: u64) -> u64 {
+    CASE_VARS.with(|c| c.replace(value))
+}
+
 /// The name of the variable that holds the case value. Steep draws five
 /// random alphanumerics (`SecureRandom.alphanumeric(5)`); no message reads
 /// the name, so a counter keeps runs repeatable.

@@ -243,7 +243,23 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("serve") if args.get(1).map(String::as_str) == Some("--checks") => {
+            let result = std::thread::Builder::new()
+                .stack_size(512 * 1024 * 1024)
+                .spawn(scarp::serve::checks)
+                .expect("spawn")
+                .join()
+                .unwrap_or_else(|_| Err("scarp serve panicked".to_string()));
+            match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Some("serve") => {
+
             // PROTOTYPE (docs/hybrid-steep.md): the resident checker a patched Steep worker
             // talks to.
             let steepfile = args[1..]

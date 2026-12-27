@@ -163,3 +163,64 @@ fn diagnostics(ds: &[Diagnostic]) -> String {
     out.push_str("]}");
     out
 }
+
+/// Full project requests for clients that edit signatures. Each request gets
+/// a new project, including its Ruby workers, so edits to ancestors, groups
+/// or files outside the edited target are visible. Only resolved libraries
+/// with identical paths and bytes can survive a request.
+pub fn checks() -> Result<(), String> {
+    use crate::check::{FileSelection, Options, Validation};
+    use std::path::PathBuf;
+    let mut jobs = crate::jobs_option::JobsOption::default();
+    jobs.setup_for_ci(std::env::var_os("CI").is_some());
+    let mut options = Options {
+        steepfile: PathBuf::from("Steepfile"),
+        with_expectations: None,
+        save_expectations: None,
+        expressions: Vec::new(),
+        github: false,
+        severity_level: Some(crate::diagnostic::Level::Warning),
+        jobs,
+        json: true,
+        output: None,
+        calls: true,
+        results: true,
+        fixes: true,
+        exact_joins: true,
+        untyped_answers: Default::default(),
+        selection: FileSelection::default(),
+    };
+    crate::signature::service::reuse_libraries();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "ready").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let fields: Vec<_> = line.split('\t').collect();
+        let (fields, filter) = match fields.as_slice() {
+            ["skip", _, _, path] if std::path::Path::new(path).is_absolute() => (
+                &fields[..3],
+                Some(crate::check::CallFilter::read(std::path::Path::new(path))?),
+            ),
+            other => (other, None),
+        };
+        let [mode, root, output] = fields else {
+            return Err("expected validation, root and output".into());
+        };
+        options.selection.validation = match *mode {
+            "skip" => Validation::Skip,
+            "group" => Validation::Group,
+            _ => return Err("unknown validation mode".into()),
+        };
+        if !std::path::Path::new(root).is_absolute() || !std::path::Path::new(output).is_absolute() {
+            return Err("expected absolute paths".into());
+        }
+        // This dedicated process handles one project at a time, and all
+        // workers have joined before the next directory is installed.
+        std::env::set_current_dir(root).map_err(|e| e.to_string())?;
+        options.output = Some(PathBuf::from(output));
+        let status = crate::check::run_check(&options, false, filter.as_ref())?;
+        writeln!(out, "{status}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

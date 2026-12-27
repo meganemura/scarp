@@ -231,10 +231,59 @@ struct TargetWork<'x> {
 /// What the workers found, and the diagnostics of signature statuses that did not load.
 #[derive(Default)]
 struct Found {
+    capture: bool,
+    counters: (u64, u64),
+    inputs: Vec<(String, Vec<u8>)>,
     ruby: HashMap<String, Vec<Diagnostic>>,
     signatures: HashMap<String, Vec<Diagnostic>>,
     libraries: Vec<(usize, String, Vec<Diagnostic>)>,
     facts: HashMap<String, crate::json_facts::RubyFacts>,
+}
+
+// Ruby jobs precede signature validation and are grouped by target. Only
+// target zero starts with empty worker state. Preserve its complete input
+// order per worker and the fresh names consumed before the next target.
+struct FirstTarget {
+    target: crate::project::Target,
+    sources: Vec<std::sync::Arc<crate::rbs::env::SourceFile>>,
+    workers: Vec<(Vec<(String, Vec<u8>)>, (u64, u64))>,
+    ruby: HashMap<String, Vec<Diagnostic>>,
+    facts: HashMap<String, crate::json_facts::RubyFacts>,
+}
+
+thread_local! {
+    static FIRST: std::cell::RefCell<Option<FirstTarget>> = const { std::cell::RefCell::new(None) };
+}
+
+impl FirstTarget {
+    fn matches(
+        &self,
+        project: &Steepfile,
+        sources: &[std::sync::Arc<crate::rbs::env::SourceFile>],
+        jobs: &[Vec<Job>],
+    ) -> bool {
+        let target = &project.targets[0];
+        if target.implicitly_returns_nil != self.target.implicitly_returns_nil
+            || self.sources.len() != sources.len()
+            || !self.sources.iter().zip(sources).all(|(a,b)| std::sync::Arc::ptr_eq(a,b))
+            || self.workers.len() != jobs.len()
+        {
+            return false;
+        }
+        self.workers.iter().zip(jobs).all(|((files, _), worker)| {
+            let mut first = worker.iter().take_while(|j| j.target == 0);
+            for (path, code) in files {
+                let Some(job) = first.next() else { return false };
+                if job.signature || job.library || job.path != *path
+                    || target.ruby_config_for(path) != self.target.ruby_config_for(path)
+                    || std::fs::read(project.base_dir.join(path)).ok().as_ref() != Some(code)
+                {
+                    return false;
+                }
+            }
+            first.next().is_none()
+        })
+    }
 }
 
 /// Every file with its diagnostics, before the severity level filter, as `steep check` with
@@ -253,7 +302,7 @@ pub fn check(
     ruby: &dyn RubyChecker,
     workers: usize,
 ) -> Result<Vec<Checked>, String> {
-    check_paths(project, sources, ruby, workers, &FileSelection::default())
+    check_paths(project, sources, ruby, workers, &FileSelection::default(), false)
 }
 
 fn check_paths(
@@ -262,6 +311,7 @@ fn check_paths(
     ruby: &dyn RubyChecker,
     workers: usize,
     selection: &FileSelection,
+    session: bool,
 ) -> Result<Vec<Checked>, String> {
     let started = std::time::Instant::now();
     let mut jobs = ordered_jobs(project);
@@ -322,7 +372,7 @@ fn check_paths(
             }
         }
     }
-    let jobs = deal(jobs, workers);
+    let mut jobs = deal(jobs, workers);
     timing("jobs assigned", started);
     let mut found = Found::default();
     let loaded = load_targets(project, sources, &jobs)?;
@@ -332,6 +382,36 @@ fn check_paths(
         }
     }
     timing("targets loaded", started);
+    let mut saved = None;
+    let mut offsets = vec![(0, 0); jobs.len()];
+    if session {
+        // Consume the snapshot once. A skip request can reuse a preceding
+        // group check even if it adds test targets with separate type caches.
+        let prior = FIRST.with(|slot| slot.take());
+        if let Some(Some(TargetLoad::Loaded(env))) = loaded.first() {
+            if selection.validation == Validation::Group {
+                saved = Some(FirstTarget {
+                    target: project.targets[0].clone(),
+                    sources: env.inputs().to_vec(),
+                    workers: Vec::new(),
+                    ruby: HashMap::default(),
+                    facts: HashMap::default(),
+                });
+            } else if selection.validation == Validation::Skip
+                && let Some(first) = prior
+                && first.matches(project, env.inputs(), &jobs)
+            {
+                for ((worker, offset), (files, counters)) in jobs.iter_mut().zip(&mut offsets).zip(first.workers) {
+                    worker.drain(..files.len());
+                    *offset = counters;
+                }
+                found.ruby = first.ruby;
+                found.facts = first.facts;
+                timing("first target reused", started);
+            }
+        }
+    }
+    let capture = saved.is_some();
     let loads = &loaded;
     // Each emulated worker runs on a thread of its own, as Steep's run in processes of their
     // own: every thread numbers its own fresh variables and keeps its own definitions and
@@ -339,12 +419,13 @@ fn check_paths(
     let results: Vec<Result<Found, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
-            .map(|worker| {
+            .zip(offsets)
+            .map(|(worker, counters)| {
                 std::thread::Builder::new()
                     // Deeply nested Ruby recurses deeply in the type construction.
                     .stack_size(512 * 1024 * 1024)
                     .spawn_scoped(scope, move || {
-                        let mut found = Found::default();
+                        let mut found = Found { capture, counters, ..Found::default() };
                         Ty::swap_fresh_counter(0);
                         let started = std::time::Instant::now();
                         THREAD_START.with(|c| c.set(Some(started)));
@@ -377,6 +458,9 @@ fn check_paths(
     }
     for result in results {
         let f = result?;
+        if let Some(first) = &mut saved {
+            first.workers.push((f.inputs, f.counters));
+        }
         found.ruby.extend(f.ruby);
         found.signatures.extend(f.signatures);
         found.libraries.extend(f.libraries);
@@ -426,6 +510,14 @@ fn check_paths(
             diagnostics,
             facts: None,
         });
+    }
+    if let Some(mut first) = saved {
+        let kept = |path: &String| ruby_owners.get(path) == Some(&0);
+        found.ruby.retain(|path, _| kept(path));
+        found.facts.retain(|path, _| kept(path));
+        first.ruby = found.ruby;
+        first.facts = found.facts;
+        FIRST.with(|slot| *slot.borrow_mut() = Some(first));
     }
     Ok(checked)
 }
@@ -531,7 +623,8 @@ fn run_workers(
     let saved = Ty::swap_fresh_counter(0);
     let result = (|| {
         for worker in jobs {
-            Ty::swap_fresh_counter(0);
+            Ty::swap_fresh_counter(found.counters.0);
+            crate::type_inference::case_when::swap_case_counter(found.counters.1);
             for w in work.iter().flatten() {
                 (w.forget_shapes)();
             }
@@ -554,6 +647,13 @@ fn run_workers(
                     let code = std::fs::read(&full)
                         .map_err(|e| format!("cannot read {}: {e}", full.display()))?;
                     let ds = (w.check_ruby)(&code, &job.path, cache);
+                    if found.capture && job.target == 0 {
+                        use crate::type_inference::case_when::swap_case_counter;
+                        found.inputs.push((job.path.clone(), code));
+                        found.counters = (Ty::swap_fresh_counter(0), swap_case_counter(0));
+                        Ty::swap_fresh_counter(found.counters.0);
+                        swap_case_counter(found.counters.1);
+                    }
                     found.ruby.insert(job.path.clone(), ds);
                     if let Some(facts) = crate::json_facts::take_file() {
                         found.facts.insert(job.path.clone(), facts);
@@ -683,12 +783,68 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
 }
 
 pub fn run(options: &Options) -> Result<i32, String> {
+    run_check(options, true, None)
+}
+
+/// An optional precondition on a full document. Consult the actual
+/// declaration names of calls, including calls with no matching overload.
+/// File selection would change worker order and fresh variable numbers.
+pub(crate) struct CallFilter {
+    paths: crate::hashed::HashSet<String>,
+    names: crate::hashed::HashSet<String>,
+}
+
+impl CallFilter {
+    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut paths = crate::hashed::HashSet::default();
+        let mut names = crate::hashed::HashSet::default();
+        for line in text.lines() {
+            match line.split_once('\t') {
+                Some(("path", value)) => paths.insert(value.to_owned()),
+                Some(("name", value)) => names.insert(value.to_owned()),
+                _ => return Err("invalid call filter".into()),
+            };
+        }
+        if paths.is_empty() || names.is_empty() {
+            return Err("empty call filter".into());
+        }
+        Ok(Self { paths, names })
+    }
+
+    fn absent(&self, checked: &[Checked]) -> bool {
+        let mut unseen = self.paths.clone();
+        for file in checked {
+            if !self.paths.contains(&file.path) {
+                continue;
+            }
+            let Some(calls) = file.facts.as_ref().and_then(|facts| facts.calls.as_ref()) else {
+                return false;
+            };
+            if calls.iter().any(|call| {
+                call.method_decls.as_ref().is_some_and(|decls| {
+                    decls.iter().any(|name| self.names.contains(name))
+                })
+            }) {
+                return false;
+            }
+            unseen.remove(&file.path);
+        }
+        unseen.is_empty()
+    }
+}
+
+pub(crate) fn run_check(
+    options: &Options,
+    once: bool,
+    filter: Option<&CallFilter>,
+) -> Result<i32, String> {
     let started = std::time::Instant::now();
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
     if !options.expressions.is_empty() {
         return crate::expressions::run(&project, options);
     }
-    crate::signature::service::LEAVE_TO_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::signature::service::LEAVE_TO_EXIT.store(once, std::sync::atomic::Ordering::Relaxed);
     timing("steepfile loaded", started);
     let sources = library_sources()?;
     timing("library sources found", started);
@@ -705,8 +861,12 @@ pub fn run(options: &Options) -> Result<i32, String> {
         &crate::construction::checker::Checker,
         options.jobs.jobs_count_value(),
         &options.selection,
+        !once,
     )?;
     timing("checked", started);
+    if filter.is_some_and(|query| query.absent(&checked)) {
+        return Ok(3);
+    }
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {
