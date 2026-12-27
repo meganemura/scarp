@@ -511,26 +511,28 @@ impl Params {
         self.positional.len() + self.keywords.size()
     }
 
+    pub(super) fn affected_by(&self, s: &Substitution) -> bool {
+        self.positional.iter().any(|p| s.applies_to(p.ty()))
+            || self.keywords.requireds.iter().any(|(_, t)| s.applies_to(t))
+            || self.keywords.optionals.iter().any(|(_, t)| s.applies_to(t))
+            || self.keywords.rest.iter().any(|t| s.applies_to(t))
+    }
+
     pub fn subst(&self, s: &Substitution) -> Params {
-        if s.is_empty() || self.is_empty() || !self.each_type().iter().any(|t| s.applies_to(t)) {
+        if s.is_empty() || self.is_empty() {
             return self.clone();
         }
-        let mut pp = self.positional.clone();
-        if self.positional.iter().any(|p| s.applies_to(p.ty())) {
-            pp = self
-                .positional
-                .iter()
-                .map(|p| p.map_type(&mut |t| t.subst(s)))
-                .collect();
-        }
-        let mut kp = self.keywords.clone();
-        if self.keywords.each_type().iter().any(|t| s.applies_to(t)) {
-            kp = self.keywords.subst(s);
-        }
-        Params {
-            positional: pp,
-            keywords: kp,
-        }
+        let positional = if self.positional.iter().any(|p| s.applies_to(p.ty())) {
+            self.positional.iter().map(|p| p.map_type(&mut |t| t.subst(s))).collect()
+        } else {
+            self.positional.clone()
+        };
+        let keywords = if self.keywords.each_type().iter().any(|t| s.applies_to(t)) {
+            self.keywords.subst(s)
+        } else {
+            self.keywords.clone()
+        };
+        Params { positional, keywords }
     }
 
     pub fn map_type(&self, f: &mut dyn FnMut(&Ty) -> Ty) -> Params {

@@ -47,21 +47,32 @@ impl MethodType {
         v
     }
 
+    pub(super) fn affected_by(&self, s: &Substitution) -> bool {
+        let affected = |f: &Function| {
+            f.params.as_ref().is_some_and(|p| p.affected_by(s)) || s.applies_to(&f.return_type)
+        };
+        affected(&self.ty) || self.block.as_ref().is_some_and(|b| {
+            b.self_type.as_ref().is_some_and(|t| s.applies_to(t)) || affected(&b.ty)
+        })
+    }
+
     /// `subst`: the method's own type parameters are bound, so they stay.
     pub fn subst(&self, s: &Substitution) -> MethodType {
-        if s.is_empty() || !self.each_type().iter().any(|t| s.applies_to(t)) {
+        if s.is_empty() || !self.affected_by(s) {
             return self.clone();
         }
-        let names: Vec<String> = self.type_params.iter().map(|p| p.name.clone()).collect();
-        let s_ = if self.type_params.iter().any(|p| s.key(&p.name)) {
-            s.except(&names)
+        let filtered;
+        let s = if self.type_params.iter().any(|p| s.key(&p.name)) {
+            let names: Vec<String> = self.type_params.iter().map(|p| p.name.clone()).collect();
+            filtered = s.except(&names);
+            &filtered
         } else {
-            s.clone()
+            s
         };
         MethodType {
             type_params: self.type_params.clone(),
-            ty: self.ty.subst(&s_),
-            block: self.block.as_ref().map(|b| Box::new(b.subst(&s_))),
+            ty: self.ty.subst(s),
+            block: self.block.as_ref().map(|b| Box::new(b.subst(s))),
         }
     }
 

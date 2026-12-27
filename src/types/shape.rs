@@ -678,7 +678,14 @@ impl Methods {
         if s.is_empty() {
             return Some(entry(overloads.cloned()));
         }
-        let resolved = overloads.map(|os| Rc::new(os.iter().map(|o| o.subst(s)).collect()));
+        // An unchanged overload list can retain its shared method types and locations.
+        let resolved = overloads.map(|os| {
+            if os.iter().any(|o| o.method_type.affected_by(s)) {
+                Rc::new(os.iter().map(|o| o.subst(s)).collect())
+            } else {
+                Rc::clone(os)
+            }
+        });
         self.resolved
             .overloads
             .borrow_mut()
