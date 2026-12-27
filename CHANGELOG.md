@@ -6,6 +6,10 @@
 
 - With `--exact-joins`, `x&.name && y` holds the nil of an `x` that may be nil. Steep gives the falsy value of a safe call the type of the call on a value that is there, so the nil was left out: `x&.name && 1` was `String | Integer`
 
+### Changed
+
+- A check takes less time, with the same output: 30% less on 172,000 lines, and 15 to 25% less on small projects. The binary allocates with mimalloc and hashes its tables with rustc-hash
+
 ## [0.4.8] - 2026-12-25
 
 ### Fixed

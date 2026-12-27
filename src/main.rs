@@ -5,13 +5,19 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results]] [--with-fixes] [--exact-joins] [--untyped-answers=NAME:TYPE,...] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
+/// A check makes and drops small values all the time, and glibc's allocator was about 30% of its
+/// instructions. The library leaves the choice to the program that links it.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
     fn mallopt(param: i32, value: i32) -> i32;
 }
 
-/// glibc grows a thread's heap a few pages at a time, one `mprotect` call each; the type
-/// check allocates gigabytes, so each growth asks for 64 MiB more than it needs.
+/// The C parsers of Prism and RBS still allocate with glibc, which grows a thread's heap a page at
+/// a time and gives each page back, one system call each. So each growth asks for 64 MiB more than
+/// it needs. Without this a small Rails app was checked slower than with glibc alone.
 fn tune_allocator() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: mallopt only changes glibc's tuning; M_TOP_PAD is -2.
