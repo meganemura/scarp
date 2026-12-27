@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-27
+
 ### Fixed
 
 - With `--exact-joins`, `x&.name && y` holds the nil of an `x` that may be nil. Steep gives the falsy value of a safe call the type of the call on a value that is there, so the nil was left out: `x&.name && 1` was `String | Integer`
