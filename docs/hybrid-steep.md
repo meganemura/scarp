@@ -199,7 +199,11 @@ partial output, restart the process or rerun a fresh check.
 The server keeps up to two resolved libraries and the last successful
 target environment. It reuses the latter only with the same library
 sources and identical ordered application signature paths and contents.
-Ruby files are checked again with fresh worker state. The current target
+A `skip` request can reuse the first target from the preceding `group`
+request. This requires identical resolved signature inputs, Ruby paths,
+bytes, diagnostic settings, implicit nil handling and per-worker order.
+The server restores each worker’s fresh variable counters before checking
+subsequent targets. Otherwise it rechecks all Ruby files. The current target
 determines validation, file ownership and implicit nil handling. Close the
 input on idle or on client exit. Restart for changes to the executable or
 the environment. The original per-file protocol is unchanged.

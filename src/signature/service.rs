@@ -412,6 +412,10 @@ const _: () = {
 };
 
 impl LoadedEnv {
+    pub(crate) fn inputs(&self) -> &[std::sync::Arc<SourceFile>] {
+        &self.env.files
+    }
+
     /// `f` with a type checking hierarchy of this environment of its own: its definitions,
     /// shapes, and caches belong to the caller, as each of Steep's workers builds its own.
     pub fn with_target<R>(&self, f: impl FnOnce(LoadedTarget<'_, '_>) -> R) -> R {
