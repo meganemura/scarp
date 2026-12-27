@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 
 use super::block::Block;
 use super::function::Function;
@@ -547,7 +547,7 @@ fn with_children_level<'a>(children: impl Iterator<Item = &'a Ty>) -> Vec<i64> {
 }
 
 fn hash_one<T: Hash + ?Sized>(t: &T) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = crate::hashed::FxHasher::default();
     t.hash(&mut h);
     h.finish()
 }

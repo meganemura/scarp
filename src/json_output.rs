@@ -8,7 +8,7 @@
 //! which are kept, is `services::type_check`'s and `check`'s; the type check that finds the self
 //! type under a cursor is the caller's closure.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::diagnostic::Position;
@@ -259,7 +259,7 @@ pub struct NodeIndex<'n> {
 impl<'n> NodeIndex<'n> {
     /// The index of `root`'s tree; empty when there are no diagnostics to look up.
     pub fn new(root: Option<&'n Node>, errors: &[RubyDiagnostic]) -> NodeIndex<'n> {
-        let mut nodes = HashMap::new();
+        let mut nodes = HashMap::default();
         if !errors.is_empty() {
             let mut stack: Vec<&Node> = root.into_iter().collect();
             while let Some(n) = stack.pop() {

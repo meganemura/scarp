@@ -5,8 +5,8 @@
 //! The boundary: an immutable value. Every update returns a new env, as
 //! Steep's does, and nothing here types a node.
 
+use crate::hashed::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::constant_env::{ConstantEnv, Decomposed};
@@ -104,7 +104,7 @@ impl<'a> TypeEnv<'a> {
             global_types: Table::default(),
             constant_types: Vec::new(),
             pure_method_calls: StructMap::new(),
-            pure_node_descendants: RefCell::new(HashMap::new()),
+            pure_node_descendants: RefCell::new(HashMap::default()),
         }
     }
 
@@ -123,7 +123,7 @@ impl<'a> TypeEnv<'a> {
             global_types,
             constant_types,
             pure_method_calls,
-            pure_node_descendants: RefCell::new(HashMap::new()),
+            pure_node_descendants: RefCell::new(HashMap::default()),
         }
     }
 

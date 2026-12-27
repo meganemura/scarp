@@ -4,7 +4,7 @@
 //! The boundary: it reads `rbs::resolver::ConstantResolver` and converts
 //! each constant's type with the factory; it caches nothing of its own.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use crate::rbs::ast::TypeName;
 use crate::rbs::env::Context;

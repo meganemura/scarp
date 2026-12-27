@@ -9,7 +9,8 @@
 //! The language-server helpers of `Source` (`find_nodes`, `without_unrelated_defs`, the heredoc
 //! walk) are not ported.
 
-use std::collections::{BTreeMap, HashMap};
+use crate::hashed::HashMap;
+use std::collections::BTreeMap;
 
 use super::ast::{Map, MapKind, Node, Range, TypeComment, TypeCommentKind, Value};
 use super::node_helper::{
@@ -149,7 +150,7 @@ impl Source {
         let mut source = Source {
             path: path.to_string(),
             node: None,
-            mapping: HashMap::new(),
+            mapping: HashMap::default(),
             comments,
             ignores: Vec::new(),
             lines,
@@ -159,7 +160,7 @@ impl Source {
             let n = insert_type_node(n, &mut type_comments, &source.lines);
             source.node = Some(Box::new(n));
             let root = source.node.as_deref().unwrap();
-            let mut mapping = HashMap::new();
+            let mut mapping = HashMap::default();
             construct_mapping(
                 root,
                 &mut annotations,

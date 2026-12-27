@@ -7,8 +7,8 @@
 //! It reads an `Environment` through `AncestorBuilder` and `MethodBuilder`;
 //! it writes nothing back.
 
+use crate::hashed::HashSet;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::ancestors::{AncestorBuilder, OneAncestors};
@@ -919,7 +919,7 @@ impl<'e> DefinitionBuilder<'e> {
         self_type_methods: Option<&SelfTypeMethods>,
     ) -> Result<(), Box<RbsError>> {
         let mut new_methods: Methods = Default::default();
-        let mut duplicates: HashSet<String> = HashSet::new();
+        let mut duplicates: HashSet<String> = HashSet::default();
         for (interface, methods, member) in interfaces_methods {
             let Ancestor::Instance { name, args, .. } = interface else {
                 continue;

@@ -6,7 +6,7 @@
 //! The boundary: ancestors, type parameter variances, alias bodies, and
 //! shapes come from the `Hierarchy`; the logger calls are left out.
 
-use std::collections::HashSet;
+use crate::hashed::HashSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -120,7 +120,7 @@ impl<'h> Check<'h> {
         self.instance_type = instance_type;
         self.class_type = class_type;
         self.constraints = Some(std::mem::take(constraints));
-        self.assumptions = Some(HashSet::new());
+        self.assumptions = Some(HashSet::default());
         let r = f(self);
         *constraints = self.constraints.take().unwrap_or_default();
         self.self_type = None;

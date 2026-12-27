@@ -5,7 +5,7 @@
 //! It reads the alias declarations of an `Environment`; an alias reached
 //! inside any other type (a class argument, a tuple, a proc) is no edge.
 
-use std::collections::{HashMap, HashSet};
+use crate::hashed::{HashMap, HashSet};
 
 use super::ast::{Decl, Type, TypeKind, TypeName};
 use super::env::Environment;
@@ -19,7 +19,7 @@ pub struct TypeAliasDependency {
 
 impl TypeAliasDependency {
     pub fn new(env: &Environment) -> TypeAliasDependency {
-        let mut direct = HashMap::new();
+        let mut direct = HashMap::default();
         for (name, entry) in env.type_alias_decls.iter() {
             let Decl::TypeAlias { ty, .. } = entry.decl.as_ref() else {
                 continue;
@@ -36,7 +36,7 @@ impl TypeAliasDependency {
     /// this; a search from the one alias gives the same answer.
     pub fn circular_definition(&self, env: &Environment, alias_name: &TypeName) -> bool {
         let start = env.normalize_type_name(alias_name);
-        let mut seen: HashSet<&TypeName> = HashSet::new();
+        let mut seen: HashSet<&TypeName> = HashSet::default();
         let mut todo: Vec<&TypeName> = self.direct.get(&start).into_iter().flatten().collect();
         while let Some(n) = todo.pop() {
             if *n == start {

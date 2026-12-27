@@ -12,7 +12,7 @@
 //! the method type rewrites of Steep's builder. The comparison fixtures are
 //! written inside those limits.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use super::factory::{Factory, name_kind, rbs_sub};
 use super::hierarchy::{Ancestor, Hierarchy, OneAncestors};

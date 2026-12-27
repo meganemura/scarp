@@ -14,7 +14,7 @@
 
 use super::ast::*;
 use super::env::{Environment, SourceFile};
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 

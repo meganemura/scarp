@@ -36,7 +36,7 @@ impl TypeName {
     }
 }
 
-type InternTable = std::collections::HashSet<&'static TypeNameData>;
+type InternTable = crate::hashed::HashSet<&'static TypeNameData>;
 
 /// The names of every thread; a thread looks in its own table first, so the lock is taken
 /// once per name a thread meets, not once per name it builds.

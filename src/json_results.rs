@@ -2,6 +2,7 @@
 //! so trying a different overload cannot leave a second answer behind.
 use crate::construction::TypeConstruction;
 use crate::diagnostic::Position;
+use crate::hashed::HashSet;
 use crate::json_output::{optional, string};
 use crate::method_name::MethodName;
 use crate::rbs::ast::{Function, Member, MethodType, Type};
@@ -12,7 +13,6 @@ use crate::types::Factory;
 use crate::types::Ty;
 use crate::types::ty::NameKind;
 use crate::typing::Typing;
-use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -126,13 +126,13 @@ fn chosen_locals<'n>(c: &TypeConstruction, node: &'n Node) -> HashSet<&'n str> {
     let mut parts: Vec<(&Node, HashSet<&str>)> = parts
         .into_iter()
         .map(|part| {
-            let mut names = HashSet::new();
+            let mut names = HashSet::default();
             changed_locals(part, &mut names);
             (part, names)
         })
         .filter(|(_, names)| !names.is_empty())
         .collect();
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     loop {
         let (more, rest): (Vec<_>, Vec<_>) = parts
             .into_iter()
@@ -899,7 +899,7 @@ pub fn append(out: &mut String, items: &[Observation]) {
     let mut ordered: Vec<_> = items.iter().collect();
     ordered.sort_by_key(|o| (o.range, &o.kind));
     ordered.dedup_by_key(|o| (o.range, &o.kind));
-    let mut returns = std::collections::HashMap::<Range, Vec<&Observation>>::new();
+    let mut returns = crate::hashed::HashMap::<Range, Vec<&Observation>>::default();
     let mut bodies: Vec<&Observation> = vec![];
     for &o in &ordered {
         bodies.retain(|b| b.range.end > o.range.start);

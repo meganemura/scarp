@@ -12,7 +12,7 @@
 //! A relative path in Ruby code is relative to the working directory, as it is for Steep; only
 //! the DSL's patterns and library paths are relative to the Steepfile's directory.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 use std::path::{Path, PathBuf};
 
 use ruby_prism::Node;
@@ -1060,7 +1060,7 @@ pub fn parse(src: &[u8], base_dir: PathBuf) -> Result<Steepfile, SteepfileError>
     let mut eval = Eval {
         src,
         base_dir: base_dir.clone(),
-        locals: HashMap::new(),
+        locals: HashMap::default(),
         targets: Vec::new(),
         current: None,
         current_group: None,

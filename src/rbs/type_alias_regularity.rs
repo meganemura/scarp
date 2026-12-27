@@ -6,7 +6,7 @@
 //! It reads the alias declarations of an `Environment` and expands them
 //! through a `DefinitionBuilder`; the error it raises is the validator's.
 
-use std::collections::HashMap;
+use crate::hashed::HashMap;
 
 use super::ast::{Decl, Type, TypeKind, TypeName};
 use super::builder::DefinitionBuilder;
@@ -30,13 +30,13 @@ impl TypeAliasRegularity {
     /// `TypeAliasRegularity.validate`.
     pub fn validate(builder: &DefinitionBuilder) -> Result<TypeAliasRegularity, Box<RbsError>> {
         let env = builder.env;
-        let mut diagnostics: HashMap<TypeName, Diagnostic> = HashMap::new();
+        let mut diagnostics: HashMap<TypeName, Diagnostic> = HashMap::default();
         for names in each_mutual_alias_defs(builder)? {
             // The first generic alias of a component is enough: the others
             // are reached from it.
             for name in &names {
                 if let Some(t) = build_alias_type(env, name) {
-                    let mut seen: HashMap<TypeName, Type> = HashMap::new();
+                    let mut seen: HashMap<TypeName, Type> = HashMap::default();
                     validate_alias_type(builder, &t, &names, &mut seen, &mut diagnostics)?;
                     break;
                 }

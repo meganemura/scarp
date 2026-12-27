@@ -7,8 +7,8 @@
 //! a definition that drew a fresh type variable name stays with its builder, since the
 //! names it drew depend on the order that builder's work asked for definitions.
 
+use crate::hashed::HashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::ast::TypeName;

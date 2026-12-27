@@ -60,7 +60,7 @@ fn row(target: &str, path: &str, facts: Option<&RubyFacts>) -> String {
 
 /// The CSV text `steep stats --format=csv`.
 pub fn csv(project: &crate::project::Steepfile, checked: &[crate::check::Checked]) -> String {
-    let mut facts: std::collections::HashMap<&str, &RubyFacts> = std::collections::HashMap::new();
+    let mut facts: crate::hashed::HashMap<&str, &RubyFacts> = crate::hashed::HashMap::default();
     for c in checked {
         if let Some(f) = &c.facts {
             facts.entry(c.path.as_str()).or_insert(f);

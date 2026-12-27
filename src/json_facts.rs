@@ -8,8 +8,8 @@
 //! and `services::type_check::check_file` the status, each on the worker thread that checks the
 //! file, so neither signature carries it; `check` takes the result after each file.
 
+use crate::hashed::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::diagnostic::Position;
@@ -300,8 +300,8 @@ impl<'t, 'a> Lookup<'t, 'a> {
             .iter()
             .map(|c| (c.node.ty, c.node.expression()))
             .collect();
-        let mut tree: HashSet<usize> = HashSet::new();
-        let mut by_shape: HashMap<(&str, Option<Range>), Vec<&Node>> = HashMap::new();
+        let mut tree: HashSet<usize> = HashSet::default();
+        let mut by_shape: HashMap<(&str, Option<Range>), Vec<&Node>> = HashMap::default();
         let mut stack: Vec<&Node> = root.into_iter().collect();
         while let Some(n) = stack.pop() {
             if addresses.contains(&address(n)) {
@@ -324,7 +324,7 @@ impl<'t, 'a> Lookup<'t, 'a> {
                 .unwrap_or(Canon::Built(address(node)))
         };
         let mut calls = Vec::new();
-        let mut call_index = HashMap::new();
+        let mut call_index = HashMap::default();
         for call in recorded {
             let key = canon(call.node);
             match call_index.get(&key) {
@@ -335,7 +335,7 @@ impl<'t, 'a> Lookup<'t, 'a> {
                 }
             }
         }
-        let mut types = HashMap::new();
+        let mut types = HashMap::default();
         if with_types {
             for (node, ty) in typing.each_typing() {
                 types.insert(node_key(node), ty.ty().to_string());
@@ -445,7 +445,7 @@ fn call_sites_of(root: &Node, lookup: &Lookup<'_, '_>) -> Vec<CallSite> {
         ty: type_of(n),
     };
     let mut out = Vec::new();
-    let mut asked: HashSet<usize> = HashSet::new();
+    let mut asked: HashSet<usize> = HashSet::default();
     // Each node with whether it is the send of the block above it.
     let mut stack: Vec<(&Node, Option<&Node>)> = vec![(root, None)];
     while let Some((node, block)) = stack.pop() {

@@ -7,8 +7,8 @@
 //! carries the RBS definitions it comes from (`method_defs`), which the
 //! builder compares when it joins the overloads of a union.
 
+use crate::hashed::HashMap;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 

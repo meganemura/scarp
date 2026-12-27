@@ -436,7 +436,7 @@ impl Loader {
             .into_iter()
             .enumerate()
             .map(|(i, (_, dir))| (dir, i < library_count));
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = crate::hashed::HashSet::default();
         let mut files = Vec::new();
         for (dir, skip_hidden) in dirs {
             for f in each_file(&dir, skip_hidden) {

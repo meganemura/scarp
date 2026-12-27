@@ -8,7 +8,7 @@
 //! checks subtyping through a `Check`; it collects diagnostics and leaves
 //! choosing which belong to which file to the caller.
 
-use std::collections::HashSet;
+use crate::hashed::HashSet;
 use std::sync::Arc;
 
 use crate::diagnostic::signature::{
@@ -50,9 +50,9 @@ impl<'c, 'h, 'b, 'e> Validator<'c, 'h, 'b, 'e> {
             builder,
             rbs: RbsValidator::new(builder),
             errors: Vec::new(),
-            error_keys: HashSet::new(),
+            error_keys: HashSet::default(),
             context: Vec::new(),
-            validated_definitions: HashSet::new(),
+            validated_definitions: HashSet::default(),
         }
     }
 
