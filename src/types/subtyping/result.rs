@@ -246,6 +246,22 @@ impl AllBuilder {
         self.success()
     }
 
+    /// Only a skipped branch needs a separate copy of its relation.
+    /// A checked branch already owns the relation in its result.
+    pub(super) fn check_or_skip(
+        &mut self,
+        skipped: impl FnOnce() -> AnyRelation,
+        check: impl FnOnce() -> Res,
+    ) {
+        if self.success() {
+            let r = check();
+            self.failed = r.failure();
+            self.branches.push(r);
+        } else {
+            self.branches.push(Rc::new(CheckResult::Skip(skipped())));
+        }
+    }
+
     /// `add` of several relations with one block.
     pub fn add_each(
         &mut self,
@@ -296,6 +312,20 @@ impl AnyBuilder {
 
     pub fn failure(&self) -> bool {
         !self.held
+    }
+
+    pub(super) fn check_or_skip(
+        &mut self,
+        skipped: impl FnOnce() -> AnyRelation,
+        check: impl FnOnce() -> Res,
+    ) {
+        if self.failure() {
+            let r = check();
+            self.held = r.success();
+            self.branches.push(r);
+        } else {
+            self.branches.push(Rc::new(CheckResult::Skip(skipped())));
+        }
     }
 
     pub fn add(&mut self, relation: AnyRelation, f: impl FnOnce(&AnyRelation) -> Res) -> bool {

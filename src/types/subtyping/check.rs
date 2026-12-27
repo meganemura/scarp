@@ -506,7 +506,7 @@ impl<'h> Check<'h> {
             let mut all = AllBuilder::new(any_rel);
             for s in sups.iter() {
                 let r = rel(sub.clone(), s.clone());
-                all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
             }
             return all.finish();
         }
@@ -514,7 +514,7 @@ impl<'h> Check<'h> {
             let mut all = AllBuilder::new(any_rel);
             for s in subs.iter() {
                 let r = rel(s.clone(), sup.clone());
-                all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
             }
             return all.finish();
         }
@@ -629,7 +629,7 @@ impl<'h> Check<'h> {
                 let mut all = AllBuilder::new(any_rel);
                 for (a, b) in t1.iter().zip(t2.iter()) {
                     let r = rel(a.clone(), b.clone());
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
                 return all.finish();
             }
@@ -660,10 +660,10 @@ impl<'h> Check<'h> {
                         sub_element.cloned().unwrap_or(Ty::Nil),
                         super_element.clone(),
                     );
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 } else if let Some(se) = sub_element {
                     let r = rel(se.clone(), super_element.clone());
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
                 unchecked.retain(|k| *k != key);
             }
@@ -740,11 +740,11 @@ impl<'h> Check<'h> {
             match params.get(i).map_or(Variance::Invariant, |p| p.variance) {
                 Variance::Covariant => {
                     let r = rel(sub_arg.clone(), sup_arg.clone());
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
                 Variance::Contravariant => {
                     let r = rel(sup_arg.clone(), sub_arg.clone());
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
                 Variance::Invariant => {
                     let r = rel(sub_arg.clone(), sup_arg.clone());
@@ -778,22 +778,23 @@ impl<'h> Check<'h> {
         }
         let mut all = AllBuilder::new(relation.any());
         for (name, r) in pairs {
-            all.add(r.any(), |_| Some(self.check_method(&name, &r)));
+            all.check_or_skip(|| r.any(), || self.check_method(&name, &r));
         }
         all.finish()
     }
 
     pub fn check_method(&mut self, name: &str, relation: &Relation<Entry>) -> Res {
         let mut all = AllBuilder::new(relation.any());
-        for super_type in relation.super_type.method_types() {
-            let r: AnyRelation = rel(relation.sub_type.operand(), super_type.operand());
-            all.add(r.clone(), |_| {
-                let mut any = AnyBuilder::new(r.clone());
+        for overload in relation.super_type.overloads.iter().flat_map(|os| os.iter()) {
+            let super_type = &overload.method_type;
+            let branch = || rel(relation.sub_type.operand(), super_type.operand());
+            all.check_or_skip(branch, || {
+                let mut any = AnyBuilder::new(branch());
                 for sub_type in relation.sub_type.method_types() {
                     let mr = rel(sub_type, super_type.clone());
-                    any.add(mr.any(), |_| self.check_generic_method_type(name, &mr));
+                    any.check_or_skip(|| mr.any(), || self.check_generic_method_type(name, &mr));
                 }
-                Some(any.finish())
+                any.finish()
             });
         }
         all.finish()
@@ -830,7 +831,7 @@ impl<'h> Check<'h> {
             for (arg, param) in sub_args.iter().zip(&sub.type_params) {
                 if let Some(ub) = &param.upper_bound {
                     let r = rel(arg.clone(), ub.clone());
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
             }
             match self.match_method_type_fails(name, &sub_, sup) {
@@ -1018,14 +1019,16 @@ impl<'h> Check<'h> {
             &rel(sub.block.as_deref().cloned(), sup.block.as_deref().cloned()),
         ) {
             BlockGiven::Neither => {
-                all.add(type_relation.any(), |_| {
-                    Some(self.check_function(name, &type_relation))
-                });
+                all.check_or_skip(
+                    || type_relation.any(),
+                    || self.check_function(name, &type_relation),
+                );
             }
             BlockGiven::Pair(ret) => {
-                all.add(type_relation.any(), |_| {
-                    Some(self.check_function(name, &type_relation))
-                });
+                all.check_or_skip(
+                    || type_relation.any(),
+                    || self.check_function(name, &type_relation),
+                );
                 all.add(ret.any(), |_| {
                     let mut inner = AllBuilder::new(ret.any());
                     let b = self.check_self_type_binding(
@@ -1067,13 +1070,13 @@ impl<'h> Check<'h> {
         let mut all = AllBuilder::new(relation.any());
         if let (Some(p1), Some(p2)) = (&relation.sub_type.params, &relation.super_type.params) {
             let pr = rel(p1.clone(), p2.clone());
-            all.add(pr.any(), |_| Some(self.check_method_params(name, &pr)));
+            all.check_or_skip(|| pr.any(), || self.check_method_params(name, &pr));
         }
         let rr = rel(
             relation.sub_type.return_type.clone(),
             relation.super_type.return_type.clone(),
         );
-        all.add(rr.any(), |_| Some(self.check_type(rr.clone())));
+        all.check_or_skip(|| rr.any(), || self.check_type(rr.clone()));
         all.finish()
     }
 
@@ -1100,7 +1103,7 @@ impl<'h> Check<'h> {
                 let mut all = AllBuilder::new(relation.any());
                 for (sub, sup) in pairs {
                     let r = rel(sup, sub);
-                    all.add(r.any(), |_| Some(self.check_type(r.clone())));
+                    all.check_or_skip(|| r.any(), || self.check_type(r.clone()));
                 }
                 all.finish()
             }
