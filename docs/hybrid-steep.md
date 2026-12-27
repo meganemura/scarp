@@ -184,3 +184,19 @@ Cut (b), whole files, through a resident `scarp serve` per worker, is the one hy
 Cuts (c) and (d) are not worth building: a per-call crossing costs more than the Ruby work it would replace, and the environment share cannot be handed to Ruby more cheaply than Ruby builds it.
 
 The `master` level is within 4 to 5 s of `scarp check` on the same machine, and most of that gap is four servers loading the same environment; for the command line alone, `scarp check` (cut a) stays the fastest. The hybrid is the way to keep Steep's language server and its other commands while taking Scarp's speed for diagnostics; making it a product needs the signature update request, one shared server, and a fallback to Steep for what Scarp does not support.
+
+### Full checks after signature edits
+
+The experimental command `scarp serve --checks` accepts one project at a time.
+It prints `ready` and then reads three fields per line separated by tabs:
+`group` or `skip` for validation, the absolute project directory, and an
+absolute output file. Use a new output file for each request. Tabs and
+newlines cannot occur in these paths. The response line is the exit status
+of `check --format=json --calls --results --with-fixes --exact-joins`
+with that validation mode. A missing response means failure. Discard any
+partial output, restart the process or rerun a fresh check.
+
+Only resolved libraries with matching paths and contents are reused.
+All application declarations and Ruby files are checked again. Close the
+input on idle or on client exit. Restart for changes to the executable or
+the environment. The original per-file protocol is unchanged.

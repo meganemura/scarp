@@ -683,12 +683,16 @@ fn default_rbs_dir() -> Result<PathBuf, String> {
 }
 
 pub fn run(options: &Options) -> Result<i32, String> {
+    run_check(options, true)
+}
+
+pub(crate) fn run_check(options: &Options, once: bool) -> Result<i32, String> {
     let started = std::time::Instant::now();
     let project = steepfile::load(&options.steepfile).map_err(|e| e.to_string())?;
     if !options.expressions.is_empty() {
         return crate::expressions::run(&project, options);
     }
-    crate::signature::service::LEAVE_TO_EXIT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::signature::service::LEAVE_TO_EXIT.store(once, std::sync::atomic::Ordering::Relaxed);
     timing("steepfile loaded", started);
     let sources = library_sources()?;
     timing("library sources found", started);

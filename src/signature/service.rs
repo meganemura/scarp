@@ -261,6 +261,15 @@ fn resolved_libraries(loader: &mut Loader) -> Result<Option<Environment>, LoadEr
     Ok(Some(env))
 }
 
+type ResidentLibrary = (Vec<PathBuf>, Vec<String>, Environment);
+thread_local! {
+    static RESIDENT: std::cell::RefCell<Option<Vec<ResidentLibrary>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn reuse_libraries() {
+    RESIDENT.with(|cell| *cell.borrow_mut() = Some(Vec::new()));
+}
+
 enum Cached {
     Resolved(Environment),
     /// The files parse and load, and do not resolve.
@@ -281,16 +290,37 @@ fn cached_libraries(paths: &[PathBuf]) -> Result<Cached, LoadError> {
     let Some((texts, key)) = env_cache::read_and_key(paths) else {
         return Ok(Cached::Off);
     };
-    if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
+    if let Some(env) = RESIDENT.with(|cell| {
+        cell.borrow()
+            .as_ref()?
+            .iter()
+            .find(|(p, t, _)| p == paths && *t == texts)
+            .map(|(_, _, env)| env.clone())
+    }) {
         return Ok(Cached::Resolved(env));
     }
+    let remember = |env: Environment, texts: Vec<String>| {
+        RESIDENT.with(|cell| {
+            if let Some(entries) = cell.borrow_mut().as_mut() {
+                if entries.len() >= 2 {
+                    entries.remove(0);
+                }
+                entries.push((paths.to_vec(), texts, env.clone()));
+            }
+        });
+        Cached::Resolved(env)
+    };
+    if let Some(env) = env_cache::load(&dir, key, paths, &texts) {
+        return Ok(remember(env, texts));
+    }
+
     let mut library_env = Environment::new();
     Loader::load_texts(paths, &texts, &mut library_env)?;
     let Ok(env) = library_env.resolve_library() else {
         return Ok(Cached::Unresolved);
     };
     env_cache::store(&dir, key, &env);
-    Ok(Cached::Resolved(env))
+    Ok(remember(env, texts))
 }
 
 /// Set by a command that exits once the check is done: `check_target` then leaves a loaded
