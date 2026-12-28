@@ -212,10 +212,18 @@ impl Builder {
     pub fn clear(&self) {
         self.object_shape_cache.borrow_mut().clear();
         self.singleton_shape_cache.borrow_mut().clear();
+        self.clear_applied_shapes();
+        *self.subtyping_cache.borrow_mut() = Cache::default();
+    }
+
+    /// Union equality ignores arm order, but a substituted method signature
+    /// prints its arms in the order used to build the shape. For call records,
+    /// don't let an earlier file choose that order. Keep class definitions
+    /// and their unsubstituted methods shared across the worker.
+    pub(crate) fn clear_applied_shapes(&self) {
         self.union_shape_cache.borrow_mut().clear();
         self.closed_shape_cache.borrow_mut().clear();
         self.interface_cache.borrow_mut().clear();
-        *self.subtyping_cache.borrow_mut() = Cache::default();
     }
 
     /// The shape `calculate_interface` answered for `ty` under `config`, if it was kept.

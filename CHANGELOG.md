@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--calls`, an earlier file can no longer reverse the union arms in a recorded method signature by populating the shape caches first.
+
 ## [0.4.9] - 2026-12-27
 
 ### Fixed
