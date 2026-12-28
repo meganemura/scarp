@@ -23,6 +23,9 @@ impl RubyChecker for Checker {
         let sub = Subtyping::new(hierarchy);
         Box::new(move |source: &Source, cache: &mut Cache| {
             let constant_resolver = constant_resolver.as_ref()?;
+            if crate::json_facts::call_sites() {
+                hierarchy.builder().clear_applied_shapes();
+            }
             // An internal panic stands for a RuntimeError in Steep, which
             // `type_check_file` rescues into a file with no data; one bug
             // must not stop the other files.
