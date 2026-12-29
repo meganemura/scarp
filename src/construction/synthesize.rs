@@ -935,10 +935,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             "lvasgn" | "ivasgn" | "gvasgn" => {
                 let pair = self.synthesize(rhs, hint, false);
                 let ty = pair.ty();
+                // A skipped RHS also skips any writes to unrelated locals.
+                let constr = if crate::exact_joins::enabled() {
+                    let before = self.type_env();
+                    let env = before.join(&[before.clone(), pair.constr.type_env().clone()]);
+                    pair.constr.update_type_env(env)
+                } else {
+                    pair.constr
+                };
                 let assigned = match asgn.ty {
-                    "lvasgn" => pair.constr.lvasgn(asgn, ty),
-                    "ivasgn" => pair.constr.ivasgn(asgn, ty),
-                    _ => pair.constr.gvasgn(asgn, ty),
+                    "lvasgn" => constr.lvasgn(asgn, ty),
+                    "ivasgn" => constr.ivasgn(asgn, ty),
+                    _ => constr.gvasgn(asgn, ty),
                 };
                 // The assignment checks the value written, but a caller
                 // of (@item ||= other).name may see the old value instead.

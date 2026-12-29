@@ -2,7 +2,25 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 40] = [
+const CASES: [(&str, &str, &str, &str); 43] = [
+    (
+        "skip_or",
+        "v = x; @cached ||= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "skip_and",
+        "v = x; @cached &&= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "skip_global",
+        "v = x; $shared ||= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
     ("cached_or", "(@cached ||= 1)", "::Integer", "untyped"),
     ("cached_and", "(@cached &&= 1)", "::Integer", "untyped"),
     ("shared_or", "($shared ||= 1)", "::Integer", "untyped"),

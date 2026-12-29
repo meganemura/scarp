@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- With `--exact-joins`, an instance or global variable assigned with `||=` or `&&=` gives an untyped result when the old type differs from the right side. Ruby can keep the old value.
+- With `--exact-joins`, an instance or global variable assigned with `||=` or `&&=` gives an untyped result when the old type differs from the right side. Ruby can keep the old value. Local assignments inside the skipped right side also retain their previous possibilities.
 
 ## [0.4.9] - 2026-12-27
 
