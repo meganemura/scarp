@@ -935,10 +935,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             "lvasgn" | "ivasgn" | "gvasgn" => {
                 let pair = self.synthesize(rhs, hint, false);
                 let ty = pair.ty();
-                match asgn.ty {
+                let assigned = match asgn.ty {
                     "lvasgn" => pair.constr.lvasgn(asgn, ty),
                     "ivasgn" => pair.constr.ivasgn(asgn, ty),
                     _ => pair.constr.gvasgn(asgn, ty),
+                };
+                // The assignment checks the value written, but a caller
+                // of (@item ||= other).name may see the old value instead.
+                // Exact local assignments took the branch above.
+                if crate::exact_joins::enabled()
+                    && self.type_env().var(sym(asgn, 0).unwrap_or("")) != Some(assigned.ty())
+                {
+                    assigned.constr.add_typing(node, Ty::Any)
+                } else {
+                    assigned
                 }
             }
             "send" => {
