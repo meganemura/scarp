@@ -20,13 +20,13 @@ use crate::ruby::ast::{Node, TypeComment, Value};
 use crate::ruby::node_helper::{deconstruct_send_node, value_node};
 use crate::type_inference::block_params::{AnyParam, BlockParams};
 use crate::type_inference::context::{ForwardArgType, TypeVariableContext};
-use crate::type_inference::method_call::{MethodCall, MethodDecl};
+use crate::type_inference::method_call::{CallKind, MethodCall, MethodDecl};
 use crate::type_inference::send_args::{ArgItem, SendArgs};
 use crate::types::builtin::{ARRAY, HASH};
 use crate::types::subtyping::relation::Relation;
 use crate::types::subtyping::{Constraints, VariableVariance};
 use crate::types::{
-    Entry, FreeVar, FreeVars, MethodOverload, MethodType, Params, Substitution, Ty, TypeParam,
+    Entry, FreeVar, FreeVars, Lit, MethodOverload, MethodType, Params, Substitution, Ty, TypeParam,
 };
 
 /// `KNOWN_PURE_METHODS`.
@@ -746,6 +746,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         hint: Option<&Ty>,
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
+        let mut passed = crate::every_overload::forced(node, method, &self.source().text);
         for overload in method.overloads.iter().flat_map(|os| os.iter()) {
             let (call, constr) = self.try_overload(
                 node,
@@ -759,11 +760,36 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 hint,
             );
             if call.is_typed() {
+                if passed > 0 {
+                    passed -= 1;
+                    continue;
+                }
+                if crate::every_overload::in_reading() {
+                    constr.note_choice(node, method, arguments);
+                }
                 constr.save();
                 let env = constr.type_env().clone();
                 return Some((call, self.update_type_env(env)));
             }
             fails.push((call, constr));
+        }
+        if passed > 0 {
+            crate::every_overload::exhausted();
+        }
+        if crate::every_overload::splits()
+            && let Some(found) = self.type_by_parts(
+                node,
+                method_name,
+                receiver_type,
+                method,
+                arguments,
+                block_params,
+                block_body,
+                tapp,
+                hint,
+            )
+        {
+            return Some(found);
         }
 
         let arity = |e: &RubyDiagnostic| {
@@ -805,6 +831,220 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         } else {
             None
         }
+    }
+
+    /// Tells `every_overload` of a call whose overload an untyped argument chose. `Array(x)` is
+    /// left out: its first overload is the empty list of a nil, and what the others give says
+    /// nothing of the values that code puts into the list.
+    fn note_choice(&self, node: &'a Node, method: &Entry, arguments: &[&'a Node]) {
+        let several = method.overloads.as_ref().is_some_and(|os| os.len() > 1);
+        let open = arguments
+            .iter()
+            .any(|a| crate::json_results::untyped_argument(&self.typing, a));
+        let wraps = method.method_name == "Array" && method.private_method;
+        if several && open && !wraps {
+            crate::every_overload::took(node, method, &self.source().text);
+        }
+    }
+
+    /// The call where no overload takes the arguments as they are, but some overload takes each
+    /// member of an argument of a union type, or a list of some length in place of a splat. Its
+    /// type is the union of what those overloads return.
+    #[allow(clippy::too_many_arguments)]
+    fn type_by_parts(
+        &self,
+        node: &'a Node,
+        method_name: &str,
+        receiver_type: &Ty,
+        method: &Entry,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
+        use crate::every_overload::{ELEMENT, MOST_PARTS, assumed, assuming, in_reading};
+        // The union members of each value that the call passes, and the elements of a splat.
+        let read = self.with_child_typing();
+        let mut parts: Vec<(&'a Node, Vec<Ty>)> = Vec::new();
+        let mut list: Option<(usize, Ty)> = None;
+        for (i, argument) in arguments.iter().copied().enumerate() {
+            let values: Vec<&'a Node> = match argument.ty {
+                "hash" | "kwargs" => argument
+                    .children
+                    .iter()
+                    .filter_map(Value::node)
+                    .filter(|p| p.ty == "pair")
+                    .filter_map(|p| p.child_node(1))
+                    .collect(),
+                "splat" if in_reading() && list.is_none() => {
+                    let value = argument.child_node(0)?;
+                    // A list written there has the length that it shows.
+                    if value.ty == "array" {
+                        let elements: Vec<&'a Node> =
+                            value.children.iter().filter_map(Value::node).collect();
+                        if elements.iter().any(|e| e.ty == "splat") {
+                            return None;
+                        }
+                        let mut whole = arguments[..i].to_vec();
+                        whole.extend(elements);
+                        whole.extend(&arguments[i + 1..]);
+                        return self
+                            .with_child_typing()
+                            .type_method_call(
+                                node,
+                                method_name,
+                                receiver_type,
+                                method,
+                                &whole,
+                                block_params,
+                                block_body,
+                                tapp,
+                                hint,
+                            )
+                            .filter(|(call, _)| call.is_typed())
+                            .map(|(call, typed)| {
+                                typed.save();
+                                let env = typed.type_env().clone();
+                                (call, self.update_type_env(env))
+                            });
+                    }
+                    let ty = self.expand_alias(&read.synthesize(value, None, false).ty());
+                    list = match &ty {
+                        Ty::Any => Some((i, Ty::Any)),
+                        _ => ARRAY.instance_type_of(&ty).and_then(|t| match t {
+                            Ty::Name { args, .. } => Some((i, args[0].clone())),
+                            _ => None,
+                        }),
+                    };
+                    continue;
+                }
+                "splat"
+                | "kwsplat"
+                | "block_pass"
+                | "forwarded_args"
+                | "forwarded_restarg"
+                | "forwarded_kwrestarg" => continue,
+                _ => vec![argument],
+            };
+            for value in values {
+                if assumed(value).is_some() {
+                    continue;
+                }
+                let members: Vec<Ty> = self
+                    .flatten_types(&read.synthesize(value, None, false).ty())
+                    .into_iter()
+                    .flat_map(|ty| match ty {
+                        Ty::Boolean => {
+                            vec![Ty::Literal(Lit::Bool(true)), Ty::Literal(Lit::Bool(false))]
+                        }
+                        ty => vec![ty],
+                    })
+                    .collect();
+                if members.len() > 1 {
+                    parts.push((value, members));
+                }
+            }
+        }
+
+        if let Some((at, element)) = list {
+            let most = method
+                .overloads
+                .iter()
+                .flat_map(|os| os.iter())
+                .filter_map(|o| o.method_type.ty.params.as_ref())
+                .map(|p| p.positional.len())
+                .max()?;
+            for length in 1..=most {
+                let made: Vec<&'a Node> = (0..length)
+                    .map(|_| self.alloc(Node::new(ELEMENT, vec![], arguments[at].loc.clone())))
+                    .collect();
+                let mut whole = arguments[..at].to_vec();
+                whole.extend(&made);
+                whole.extend(&arguments[at + 1..]);
+                let types: Vec<(&Node, Ty)> = made.iter().map(|n| (*n, element.clone())).collect();
+                let constr = self.with_child_typing();
+                let found = assuming(&types, || {
+                    constr.type_method_call(
+                        node,
+                        method_name,
+                        receiver_type,
+                        method,
+                        &whole,
+                        block_params,
+                        block_body,
+                        tapp,
+                        hint,
+                    )
+                });
+                if let Some((call, typed)) = found
+                    && call.is_typed()
+                {
+                    typed.save();
+                    let env = typed.type_env().clone();
+                    return Some((call, self.update_type_env(env)));
+                }
+            }
+            return None;
+        }
+
+        let ways = parts.iter().map(|(_, m)| m.len()).product::<usize>();
+        if parts.is_empty() || ways > MOST_PARTS {
+            return None;
+        }
+        let mut found: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
+        for way in 0..ways {
+            let mut rest = way;
+            let types: Vec<(&Node, Ty)> = parts
+                .iter()
+                .map(|(n, members)| {
+                    let ty = members[rest % members.len()].clone();
+                    rest /= members.len();
+                    (*n, ty)
+                })
+                .collect();
+            let constr = self.with_child_typing();
+            let (call, typed) = assuming(&types, || {
+                constr.type_method_call(
+                    node,
+                    method_name,
+                    receiver_type,
+                    method,
+                    arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                )
+            })?;
+            if !call.is_typed() {
+                return None;
+            }
+            found.push((call, typed));
+        }
+        let returns: Vec<Ty> = found.iter().map(|(c, _)| c.return_type.clone()).collect();
+        let ty = if returns.iter().any(|t| matches!(t, Ty::Any)) {
+            Ty::Any
+        } else {
+            Self::union_type(returns)
+        };
+        let mut decls: Vec<MethodDecl> = Vec::new();
+        for (call, _) in &found {
+            for d in call.method_decls() {
+                if !decls.contains(d) {
+                    decls.push(d.clone());
+                }
+            }
+        }
+        let (mut call, typed) = found.swap_remove(0);
+        if let CallKind::Typed { method_decls, .. } | CallKind::Special { method_decls, .. } =
+            &mut call.kind
+        {
+            *method_decls = decls;
+        }
+        typed.save();
+        let env = typed.type_env().clone();
+        Some((call.with_return_type(ty), self.update_type_env(env)))
     }
 
     /// One step of the loop in `type_method_call`: the call typed with one overload, in a
@@ -1029,7 +1269,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         report_node: &'a Node,
         errors: &mut Vec<RubyDiagnostic>,
     ) -> Pair<'c, 'a> {
-        self.check_node(node, ty, constraints, |expected, actual, result| {
+        let pair = self.check_node(node, ty, constraints, |expected, actual, result| {
             errors.push(RubyDiagnostic::new(
                 report_node,
                 Kind::ArgumentTypeMismatch {
@@ -1038,7 +1278,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     result,
                 },
             ));
-        })
+        });
+        if matches!(pair.ty.ty(), Ty::Any) && ty.free_variables().is_empty() {
+            crate::every_overload::wanted(node, ty);
+        }
+        pair
     }
 
     /// `type_check_args(method_name, args, constraints, errors)`.

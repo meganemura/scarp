@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check --every-overload` leaves out a refusal that stands only on the overload that an untyped argument chose, where another overload that takes the call makes the code around it right. `v = box.at(x); v.upcase` with `(Integer) -> Integer | (String) -> String` and an untyped `x` is no longer refused, and `v.upcase; v.abs` still is, since one value is not both
+- `scarp check --split-arguments` types a call that no overload takes for an argument of a union type by each member of the union, and gives it the union of what those overloads return. `box.at(c ? 1 : "s")` is `Integer | String` in place of an `UnresolvedOverloading`
+- [docs/extensions.md](docs/extensions.md) lists the flags that go beyond Steep. Without them the output is the same as before
+
 ## [0.4.9] - 2026-12-27
 
 ### Fixed
