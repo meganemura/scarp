@@ -1,11 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.12] - 2026-12-30
 
 ### Fixed
 
 - `scarp check --every-overload` leaves a refusal out only where one overload also makes the other uses of the same value right. `each_at(x) { |v| v.upcase; v.abs }` is refused again: each of the two calls has an overload, and the block has none. The same holds for what is done with the result, as in `each_at(x) { |v| v.upcase }.abs`
-- Two uses count as uses of one value only where both run and read the same value: `return v.upcase if short; v.abs` is right in either order, and so are two blocks that each have a `v`, and `at(x).abs; x = x.to_s; at(x).upcase`
+- Of two uses of one value, the one that runs first decides. One that always runs is held against the later ones; one behind a condition is not, so `return v.upcase if short; v.abs` and `order = order.first if many; order.touch` are right. Two blocks that each have a `v`, and `at(x).abs; x = x.to_s; at(x).upcase`, are two values
 - `scarp check --every-overload` weighs a call that passes a union and holds a block: each member is typed with the block, so `/re/.match?(names.find { |name| name == given })` is no longer refused
 - A call that is right for each member of a union stays refused where none of its results fits what the code does with it
 
