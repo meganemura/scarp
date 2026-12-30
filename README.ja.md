@@ -69,6 +69,7 @@ scarp check --jobs=2              # 2 ワーカーで動かしたつもりで型
 scarp check --format=json         # 診断と、診断のあるメソッド呼び出しの型を JSON で出す
 scarp check --format=json --calls # すべての Ruby ファイルのすべてのメソッド呼び出しと型も出す
 scarp stats                       # `steep stats --format=csv` と同じ
+scarp coverage                    # 値を生む場所のうち、型が付いている数
 ```
 
 `--group=app` はターゲットに直接属するファイルだけを、`'--group=app.*'` はグループに属するファイルも含めて検査します。

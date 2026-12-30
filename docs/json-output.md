@@ -7,6 +7,7 @@ Beside the diagnostics, it writes what that tool would read from Steep:
 - for each diagnostic the type checker reported, the context at its start: the self type, the class, and the method;
 - for each Ruby file, whether Steep kept a typing for it, the code it did not check, and its calls counted as `steep stats` counts them;
 - with `--calls`, every method call of every Ruby file, with its receiver type, its arguments, the methods it resolved to, and for a call on an `untyped` receiver the type of every node along the receiver chain and the context where the type was lost;
+- with `--values`, every place of every Ruby file that gives a value, with its type;
 - for each target of the Steepfile, its files, the library directories it loads, and the state of its rbs collection.
 
 ```sh
@@ -14,6 +15,7 @@ scarp check --format=json                      # the document on standard output
 scarp check --format=json --output=check.json  # the document in a file (also `--output PATH`)
 scarp check --format=json --severity-level=hint
 scarp check --format=json --calls              # every call of every Ruby file, too
+scarp check --format=json --values             # the type of every place that gives a value
 scarp stats                                    # `steep stats --format=csv`
 ```
 
@@ -75,6 +77,7 @@ This is `test/fixtures/json_output` with `--calls`, shortened: each list keeps s
 | `stats` | Ruby files only. With a typing, `{"typed_calls", "untyped_calls", "error_calls"}`, the counts `steep stats` prints for the file; `null` without a typing, where `steep stats` prints an `error` row. |
 | `diagnostics` | In the order `--save-expectations` writes them: by start, end, code, severity, and message. A signature file's diagnostics are those `TypeCheckService#validate_signature` gives it (`RBS::UnknownTypeName`, `RBS::DuplicatedMethodDefinition`, ...), and Steep reports each as an error. |
 | `calls` | Ruby files with a typing, and only with `--calls`: every call of the file. See below. |
+| `values` | Ruby files with a typing, and only with `--values`: every place that gives a value, in the order they start, each `{"kind", "name", "start", "end", "type", "state"}`. `type` is `null` where the checker has none. [coverage.md](coverage.md) says what a place is, and what each `kind` and `state` means. |
 
 ### Unchecked code
 

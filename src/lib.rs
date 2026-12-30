@@ -3,6 +3,7 @@
 pub mod annotation;
 pub mod check;
 pub mod construction;
+pub mod coverage;
 pub mod diagnostic;
 pub mod every_overload;
 pub mod exact_joins;
@@ -16,6 +17,7 @@ pub mod json_facts;
 pub mod json_output;
 mod json_results;
 pub mod json_targets;
+pub mod json_values;
 pub mod method_name;
 pub mod narrow_values;
 pub mod project;

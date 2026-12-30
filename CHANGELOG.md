@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp coverage` counts every place of the checked Ruby files that gives a value (calls, reads of locals, parameters, constants, literals and so on) and how many of them have a type, hold an `untyped`, are `untyped`, or were not checked. Literals are counted apart, and a file that could not be checked is named. `scarp check --format=json --values` lists the places. [docs/coverage.md](docs/coverage.md) says what is counted
+
 ### Changed
 
 - `scarp check --narrow-values` also takes away a refusal that the text disproves: a place of a list or a key of a hash written there holds one class (`pair = ["x", 3]; pair[1] + 1`, `[{ name: "a", size: 1 }].sum { |row| row[:size] + 1 }`), and a place of a String that is long enough is no nil (`"#{name}!"[0].upcase`, `"abc"[number.to_i % 3].upcase`). It also finds a key that none of the rows in a list holds, and one given to `values_at`

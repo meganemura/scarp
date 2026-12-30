@@ -61,6 +61,7 @@ scarp check --jobs=2              # number fresh type variables as 2 workers wou
 scarp check --format=json         # the diagnostics, with the call each sits on, as JSON
 scarp check --format=json --calls # and every call of every Ruby file with its types
 scarp stats                       # like `steep stats --format=csv`
+scarp coverage                    # how many of the places that give a value have a type
 ```
 
 Use `--group=app` for files owned directly by the target or `'--group=app.*'` to include its groups.

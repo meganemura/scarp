@@ -11,6 +11,6 @@ Without a flag, Scarp reports what Steep reports. Each flag below changes that o
 | `--split-arguments` | A call that no overload takes for a union argument is typed by each member of the union: `f(c ? 1 : "s")` with `(Integer) -> A \| (String) -> B` is `A \| B`. |
 | `--narrow-values` | A method called on the nil that a read gives for sure is refused where the text shows the value, as `{ a: 1 }[:b] + 1`, and so is an Integer divided by 0 (`Ruby::ZeroDivision`). A read has the one class that the text shows, as in `["x", 3][1] + 1`, so a refusal that the text disproves goes. |
 
-`--results`, `--calls`, and `scarp check --format=json` only add output: see [json-output.md](json-output.md).
+`--results`, `--calls`, `--values`, `scarp check --format=json`, and `scarp coverage` only add output: see [json-output.md](json-output.md) and [coverage.md](coverage.md).
 
 A new flag adds one row here, in the commit that adds the flag.
