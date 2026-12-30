@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 27] = [
+const CHOICES: [(&str, bool); 45] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -31,7 +31,30 @@ const CHOICES: [(&str, bool); 27] = [
     // A block gets the value of each member.
     ("box.each(c ? 1 : \"s\") { |one| one + 1 }", true),
     ("box.each(c ? 1 : \"s\") { |one| one.upcase }", true),
-    ("box.each(c ? 1 : \"s\", &:succ)", true),
+    ("box.each(c ? 1 : \"s\", &:succ)", false),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s }", false),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s; one.nope }", true),
+    (
+        "v = 1; box.each(c ? 1 : \"s\") { |one| v = one }; v.upcase",
+        true,
+    ),
+    ("box.at(%w[red blue].find { |one| one == c } || 1)", false),
+    ("/re/.match?(%w[red blue].find { |one| one == c })", false),
+    ("/re/.match?(%w[red blue].find { |one| one.nope })", true),
+    // One of the results has to fit what the code does with it.
+    ("box.at(c ? 1 : \"s\").upcase", false),
+    ("box.at(c ? 1 : \"s\").nope", true),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s }.nope", true),
+    ("v = box.at(c ? 1 : \"s\"); v.upcase; v.abs", true),
+    // The block and what is done with the result get one value.
+    ("box.each(x) { |one| one.upcase; one.abs }", true),
+    ("box.each(x) { |one| one.upcase if c; one.abs if c }", true),
+    ("box.each(x) { |one| one.upcase }.abs", true),
+    ("box.each(x) { |one| one.upcase }.upcase", false),
+    ("box.each(x) { |one| one.upcase; one.nope }", true),
+    ("v = box.at(x); v.upcase; v.abs", true),
+    ("v = box.at(x); c ? v.upcase : v.abs", false),
+    ("v = box.at(x); w = box.at(x.y); v.upcase; w.upcase", false),
     // Only one member gives the nil.
     ("box.clean(c ? \"s\" : nil).upcase", false),
     ("box.some(box.clean(c ? \"s\" : nil))", false),

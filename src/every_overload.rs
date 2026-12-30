@@ -84,6 +84,19 @@ struct Reading {
     chosen: Vec<Chosen>,
     /// The type that the overload taken asks of each untyped argument, by its range.
     wanted: HashMap<Range, Ty>,
+    /// The calls that some overload takes for each value but a nil.
+    nil_alone: HashSet<Range>,
+    parted: Vec<Parted>,
+}
+
+/// A call typed by the members of a union argument, whose results differ.
+#[derive(Clone)]
+struct Parted {
+    range: Range,
+    key: Vec<u8>,
+    /// Whether the choice says which result it gives. Without that, the result may be used in any
+    /// way.
+    settled: bool,
 }
 
 thread_local! {
@@ -178,6 +191,31 @@ pub(crate) fn wanted(node: &Node, ty: &Ty) {
         && let Some(range) = node.loc.expression
     {
         reading(|r| r.wanted.insert(range, ty.clone()));
+    }
+}
+
+/// Which of the results of the members of a union argument a call gives, or none for a result
+/// that this typing says nothing about.
+pub(crate) fn member(node: &Node, method: &Entry, source: &[u8], results: usize) -> Option<usize> {
+    reading(|r| {
+        let mut key = key(call_range(node)?, method, source);
+        key.push(1);
+        let taken = r.choice.get(&key).map(|n| n - 1);
+        r.exhausted |= taken.is_some_and(|n| n >= results);
+        r.parted.push(Parted {
+            range: node.loc.expression?,
+            key,
+            settled: taken.is_some(),
+        });
+        taken.filter(|n| *n < results)
+    })
+    .flatten()
+}
+
+/// A call that some overload takes for each value but a nil.
+pub(crate) fn nil_alone(node: &Node) {
+    if let Some(range) = node.loc.expression {
+        reading(|r| r.nil_alone.insert(range));
     }
 }
 
@@ -456,11 +494,195 @@ struct Outcome {
     exhausted: bool,
     chosen: Vec<Chosen>,
     wanted: Vec<(Range, Ty)>,
+    nil_alone: HashSet<Range>,
+    parted: Vec<Parted>,
+}
+
+/// A refusal of the file and what decides it.
+struct Refusal<'r, 'n> {
+    own: Place,
+    path: Vec<&'n Node>,
+    scope: &'n Node,
+    root: &'n Node,
+    source: &'r [u8],
+    first: &'r HashSet<Place>,
+    /// Where the statement of the refusal lies in the path.
+    at: usize,
+    around: Range,
+    /// The places whose value may reach the statement.
+    reach: Vec<Range>,
+    /// The places whose value may reach the refused call itself.
+    near: Vec<Range>,
+}
+
+/// What the errors of one typing say of a choice.
+enum Verdict {
+    Right,
+    Wrong,
+    /// Right, but for these refusals of the first typing, which a value of the choice reaches
+    /// too. They are wrong whatever runs, or another choice answers them and no choice answers
+    /// both.
+    Beside(Vec<Place>),
+}
+
+impl<'n> Refusal<'_, 'n> {
+    fn verdict(&self, outcome: &Outcome, choice: &Choice) -> Verdict {
+        let mut beside = Vec::new();
+        for e in &outcome.errors {
+            let Some(new) = place(e) else { continue };
+            if new == self.own {
+                return Verdict::Wrong;
+            }
+            let known = self.first.contains(&new);
+            if !against(&e.kind) {
+                continue;
+            }
+            let to = path_to(self.root, new.0);
+            if asked_first(&to, self.source) {
+                continue;
+            }
+            if known {
+                if self.runs_with(&to) && self.shares(&to, outcome, choice) {
+                    beside.push(new);
+                }
+                continue;
+            }
+            if self.answered_for(&to) {
+                continue;
+            }
+            if meets(new.0, self.around) {
+                let nested = to.iter().skip(self.at).any(|n| {
+                    matches!(n.ty, "block" | "numblock" | "itblock")
+                        && n.child_node(2)
+                            .and_then(|b| b.loc.expression)
+                            .is_some_and(|b| within(new.0, b) && !within(self.own.0, b))
+                });
+                if nested && on_nil(&e.kind) {
+                    continue;
+                }
+                return Verdict::Wrong;
+            }
+            // It is wrong on the way that the value takes to the statement.
+            if self.reach.iter().any(|r| within(new.0, *r)) || self.runs_first(&to, new.0) {
+                return Verdict::Wrong;
+            }
+            // The value that the choice makes right here is wrong there. A nil among its values
+            // may be ruled out in a way that no type tells.
+            if !on_nil(&e.kind)
+                && !outcome.nil_alone.contains(&new.0)
+                && self.runs_with(&to)
+                && self.shares(&to, outcome, choice)
+            {
+                return Verdict::Wrong;
+            }
+        }
+        if beside.is_empty() {
+            Verdict::Right
+        } else {
+            Verdict::Beside(beside)
+        }
+    }
+
+    /// Whether a place lies in a block whose values another refused call hands it. That call
+    /// answers for the block.
+    fn answered_for(&self, to: &[&Node]) -> bool {
+        to.iter().any(|n| {
+            matches!(n.ty, "block" | "numblock" | "itblock")
+                && [Some(*n), n.child_node(0)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.loc.expression)
+                    .any(|c| {
+                        self.first
+                            .iter()
+                            .any(|(r, _)| *r == c && !meets(*r, self.around))
+                    })
+        })
+    }
+
+    /// Whether a wrong call stands in front of the statement in a body that runs on the way to it.
+    fn runs_first(&self, to: &[&Node], range: Range) -> bool {
+        let there = statement(to);
+        // A statement that is refused as it stands says nothing of the choice.
+        let own_fault = to[there]
+            .loc
+            .expression
+            .is_some_and(|s| self.first.iter().any(|(r, _)| within(*r, s)));
+        !own_fault
+            && range.start < self.around.start
+            && there > 0
+            && self.path[..=self.at]
+                .iter()
+                .any(|n| std::ptr::eq(*n, to[there - 1]))
+    }
+
+    /// Whether one value of the choice reaches both the refused call and another place.
+    fn shares(&self, to: &[&'n Node], outcome: &Outcome, choice: &Choice) -> bool {
+        let there = sources(self.scope, to, to.len() - 1);
+        let chosen = outcome.chosen.iter().map(|c| (&c.key, c.range));
+        let parted = outcome.parted.iter().map(|p| (&p.key, p.range));
+        chosen.chain(parted).any(|(key, range)| {
+            choice.contains_key(key)
+                && self.near.iter().any(|r| within(range, *r))
+                && there.iter().any(|r| within(range, *r))
+        })
+    }
+
+    /// Whether a place runs where the refused call does. In the body of one block, a place that
+    /// only some runs reach counts too: the block says what it does with its values.
+    fn runs_with(&self, to: &[&Node]) -> bool {
+        let common = self
+            .path
+            .iter()
+            .zip(to)
+            .take_while(|(a, b)| std::ptr::eq(**a, **b))
+            .count();
+        let Some(fork) = common.checked_sub(1) else {
+            return false;
+        };
+        let parent = to[fork];
+        if let (Some(a), Some(b)) = (self.path.get(common), to.get(common)) {
+            let condition = |n: &Node| parent.child_node(0).is_some_and(|c| std::ptr::eq(c, n));
+            let apart = matches!(parent.ty, "if" | "case" | "case_match" | "rescue");
+            if apart && !condition(a) && !condition(b) {
+                return false;
+            }
+        }
+        let in_block = to[..common]
+            .iter()
+            .any(|n| matches!(n.ty, "block" | "numblock" | "itblock"));
+        in_block
+            || !to[fork..]
+                .windows(2)
+                .any(|pair| only_sometimes(pair[0], pair[1]))
+    }
+}
+
+/// Whether a part of a node runs in some runs of the node alone.
+fn only_sometimes(node: &Node, part: &Node) -> bool {
+    matches!(
+        node.ty,
+        "if" | "and"
+            | "or"
+            | "case"
+            | "case_match"
+            | "while"
+            | "until"
+            | "for"
+            | "rescue"
+            | "csend"
+            | "or_asgn"
+            | "and_asgn"
+    ) && !node.child_node(0).is_some_and(|c| std::ptr::eq(c, part))
 }
 
 /// Leaves out of the errors of a file the refusals that another overload answers. `type_check`
 /// types the file again and gives its errors, and `fits` says whether one value can have both
 /// types.
+///
+/// A choice answers a refusal only where it leaves the other uses of the same value right: in
+/// `each_at(x) { |v| v.upcase; v.abs }` each of the two calls has an overload, and the block has
+/// none.
 pub(crate) fn leave_out(
     errors: &mut Vec<RubyDiagnostic>,
     root: &Node,
@@ -492,17 +714,31 @@ pub(crate) fn leave_out(
         let Some(around) = path[at].loc.expression else {
             continue;
         };
-        let reach = sources(scope, &path, at);
-        // The bodies that run on the way to the statement: a wrong call in front of it there runs
-        // whenever the statement does.
-        let bodies: Vec<*const Node> = path[..=at].iter().map(|n| *n as *const Node).collect();
+        let refusal = Refusal {
+            reach: sources(scope, &path, at),
+            near: sources(scope, &path, path.len() - 1),
+            own,
+            path,
+            scope,
+            root,
+            source,
+            first: &first,
+            at,
+            around,
+        };
 
         let mut waiting: VecDeque<Choice> = VecDeque::from([Choice::new()]);
         let mut seen: HashSet<Choice> = HashSet::from([Choice::new()]);
         let mut readings = 0;
+        // The refusals that some choice answers, and those that stand beside a choice that is
+        // right but for them.
+        let mut answered: HashSet<Place> = HashSet::new();
+        let mut beside: Vec<Vec<Place>> = Vec::new();
+        let mut right = false;
         while let Some(choice) = waiting.pop_front() {
             readings += 1;
             if readings > MOST_READINGS {
+                beside.clear();
                 break;
             }
             let outcome = outcomes.entry((part, choice.clone())).or_insert_with(|| {
@@ -520,56 +756,44 @@ pub(crate) fn leave_out(
                     exhausted: r.exhausted,
                     chosen: r.chosen,
                     wanted: r.wanted.into_iter().collect(),
+                    nil_alone: r.nil_alone,
+                    parted: r.parted,
                 }
             });
             if outcome.exhausted {
                 continue;
             }
-            let right = outcome.errors.iter().all(|e| {
-                let Some(new) = place(e) else { return true };
-                if new == own {
-                    return false;
+            let here: HashSet<Place> = outcome.errors.iter().filter_map(place).collect();
+            answered.extend(first.difference(&here).cloned());
+            // The refused call has a result for each member of its argument, and one of them has
+            // to fit what the code does with it.
+            let own = outcome.parted.iter().find(|p| p.range == refusal.own.0);
+            if let Some(own) = own {
+                let mut other = choice.clone();
+                *other.entry(own.key.clone()).or_insert(0) += 1;
+                if seen.insert(other.clone()) {
+                    waiting.push_back(other);
                 }
-                // Another refusal of the first typing is asked about on its own.
-                if first.contains(&new) || !against(&e.kind) {
-                    return true;
+            }
+            let verdict = if own.is_some_and(|p| !p.settled) {
+                Verdict::Wrong
+            } else {
+                refusal.verdict(outcome, &choice)
+            };
+            if !matches!(verdict, Verdict::Wrong)
+                && agrees(outcome, scope, &refusal.reach, source, fits)
+            {
+                match verdict {
+                    Verdict::Beside(places) => beside.push(places),
+                    _ => {
+                        right = true;
+                        break;
+                    }
                 }
-                let to = path_to(root, new.0);
-                if asked_first(&to, source) {
-                    return true;
-                }
-                if meets(new.0, around) {
-                    let nested = to.iter().skip(at).any(|n| {
-                        matches!(n.ty, "block" | "numblock" | "itblock")
-                            && n.child_node(2)
-                                .and_then(|b| b.loc.expression)
-                                .is_some_and(|b| within(new.0, b) && !within(own.0, b))
-                    });
-                    return nested && on_nil(&e.kind);
-                }
-                // It is wrong on the way that the value takes to the statement.
-                if reach.iter().any(|r| within(new.0, *r)) {
-                    return false;
-                }
-                let there = statement(&to);
-                // A statement that is refused as it stands says nothing of the choice.
-                let own_fault = to[there]
-                    .loc
-                    .expression
-                    .is_some_and(|s| first.iter().any(|(r, _)| within(*r, s)));
-                let runs_first = !own_fault
-                    && new.0.start < around.start
-                    && there > 0
-                    && bodies.contains(&(to[there - 1] as *const Node));
-                !runs_first
-            });
-            if right && agrees(outcome, scope, &reach, source, fits) {
-                dropped.insert(own.clone());
-                break;
             }
             let mut texts: Vec<&Chosen> = Vec::new();
             for one in &outcome.chosen {
-                if reach.iter().any(|r| within(one.range, *r))
+                if refusal.reach.iter().any(|r| within(one.range, *r))
                     && !texts
                         .iter()
                         .any(|t| t.key == one.key && t.taken == one.taken)
@@ -584,6 +808,13 @@ pub(crate) fn leave_out(
                     waiting.push_back(other);
                 }
             }
+        }
+        if right
+            || beside
+                .iter()
+                .any(|places| places.iter().all(|p| !answered.contains(p)))
+        {
+            dropped.insert(refusal.own);
         }
     }
     if !dropped.is_empty() {
