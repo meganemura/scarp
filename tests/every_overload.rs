@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 45] = [
+const CHOICES: [(&str, bool); 46] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -55,6 +55,11 @@ const CHOICES: [(&str, bool); 45] = [
     ("v = box.at(x); v.upcase; v.abs", true),
     ("v = box.at(x); c ? v.upcase : v.abs", false),
     ("v = box.at(x); w = box.at(x.y); v.upcase; w.upcase", false),
+    // Each overload refuses the first call, in other words.
+    (
+        "v = box.all(x); v.first(1, 2); v.map { |one| one.upcase }",
+        true,
+    ),
     // Only one member gives the nil.
     ("box.clean(c ? \"s\" : nil).upcase", false),
     ("box.some(box.clean(c ? \"s\" : nil))", false),

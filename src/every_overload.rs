@@ -286,6 +286,29 @@ fn place(d: &RubyDiagnostic) -> Option<Place> {
     Some((d.location?, d.diagnostic_code()))
 }
 
+/// The call that a diagnostic refuses, without its block. Another overload may refuse the same
+/// call in other words and at another of its parts.
+fn refused_call(root: &Node, error: &RubyDiagnostic) -> Option<Range> {
+    let path = path_to(root, error.location?);
+    let of_argument = matches!(
+        error.kind,
+        Kind::ArgumentTypeMismatch { .. }
+            | Kind::UnexpectedPositionalArgument
+            | Kind::UnexpectedKeywordArgument
+            | Kind::BlockTypeMismatch { .. }
+    );
+    path.iter()
+        .rev()
+        .skip(usize::from(of_argument))
+        .find(|n| {
+            matches!(
+                n.ty,
+                "send" | "csend" | "super" | "block" | "numblock" | "itblock"
+            )
+        })
+        .and_then(|n| call_range(n))
+}
+
 fn within(inner: Range, outer: Range) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
@@ -506,6 +529,9 @@ struct Refusal<'r, 'n> {
     root: &'n Node,
     source: &'r [u8],
     first: &'r HashSet<Place>,
+    /// The calls that the first typing refuses, and the one of this refusal.
+    calls: &'r HashSet<Range>,
+    call: Option<Range>,
     /// Where the statement of the refusal lies in the path.
     at: usize,
     around: Range,
@@ -522,7 +548,7 @@ enum Verdict {
     /// Right, but for these refusals of the first typing, which a value of the choice reaches
     /// too. They are wrong whatever runs, or another choice answers them and no choice answers
     /// both.
-    Beside(Vec<Place>),
+    Beside(Vec<Range>),
 }
 
 impl<'n> Refusal<'_, 'n> {
@@ -533,17 +559,19 @@ impl<'n> Refusal<'_, 'n> {
             if new == self.own {
                 return Verdict::Wrong;
             }
-            let known = self.first.contains(&new);
             if !against(&e.kind) {
                 continue;
             }
+            let call = refused_call(self.root, e);
+            let known = self.first.contains(&new)
+                || call != self.call && call.is_some_and(|c| self.calls.contains(&c));
             let to = path_to(self.root, new.0);
             if asked_first(&to, self.source) {
                 continue;
             }
             if known {
                 if self.runs_with(&to) && self.shares(&to, outcome, choice) {
-                    beside.push(new);
+                    beside.extend(call);
                 }
                 continue;
             }
@@ -563,7 +591,9 @@ impl<'n> Refusal<'_, 'n> {
                 return Verdict::Wrong;
             }
             // It is wrong on the way that the value takes to the statement.
-            if self.reach.iter().any(|r| within(new.0, *r)) || self.runs_first(&to, new.0) {
+            let before = new.0.start < self.around.start;
+            if before && self.reach.iter().any(|r| within(new.0, *r)) || self.runs_first(&to, new.0)
+            {
                 return Verdict::Wrong;
             }
             // The value that the choice makes right here is wrong there. A nil among its values
@@ -692,6 +722,11 @@ pub(crate) fn leave_out(
 ) {
     let mut outcomes: HashMap<(Range, Choice), Outcome> = HashMap::new();
     let first: HashSet<Place> = errors.iter().filter_map(place).collect();
+    let calls: HashSet<Range> = errors
+        .iter()
+        .filter(|e| against(&e.kind))
+        .filter_map(|e| refused_call(root, e))
+        .collect();
     let mut dropped: HashSet<Place> = HashSet::new();
     for error in errors.iter().filter(|e| by_choice(&e.kind)) {
         let Some(own) = place(error) else { continue };
@@ -723,6 +758,8 @@ pub(crate) fn leave_out(
             root,
             source,
             first: &first,
+            calls: &calls,
+            call: refused_call(root, error),
             at,
             around,
         };
@@ -730,10 +767,10 @@ pub(crate) fn leave_out(
         let mut waiting: VecDeque<Choice> = VecDeque::from([Choice::new()]);
         let mut seen: HashSet<Choice> = HashSet::from([Choice::new()]);
         let mut readings = 0;
-        // The refusals that some choice answers, and those that stand beside a choice that is
+        // The calls that some choice answers, and those that stand beside a choice that is
         // right but for them.
-        let mut answered: HashSet<Place> = HashSet::new();
-        let mut beside: Vec<Vec<Place>> = Vec::new();
+        let mut answered: HashSet<Range> = HashSet::new();
+        let mut beside: Vec<Vec<Range>> = Vec::new();
         let mut right = false;
         while let Some(choice) = waiting.pop_front() {
             readings += 1;
@@ -763,8 +800,13 @@ pub(crate) fn leave_out(
             if outcome.exhausted {
                 continue;
             }
-            let here: HashSet<Place> = outcome.errors.iter().filter_map(place).collect();
-            answered.extend(first.difference(&here).cloned());
+            let here: HashSet<Range> = outcome
+                .errors
+                .iter()
+                .filter(|e| against(&e.kind))
+                .filter_map(|e| refused_call(root, e))
+                .collect();
+            answered.extend(calls.difference(&here));
             // The refused call has a result for each member of its argument, and one of them has
             // to fit what the code does with it.
             let own = outcome.parted.iter().find(|p| p.range == refusal.own.0);
