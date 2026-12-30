@@ -11,6 +11,7 @@ const TYPES: &str = "class Box
   def list: () -> Array[untyped]
   def quiet: () -> void
   def pair: () -> [String, Integer]
+  def pick: (Symbol | Array[untyped]) -> void
   def each: () { (String) -> void } -> self
 end
 class P
@@ -23,7 +24,12 @@ end
 /// A body, and its places in the order they start, a receiver before
 /// the call on it: `kind name state`, with `t` typed, `p` partial,
 /// `u` untyped, `v` void, and `-` no type.
-const CASES: [(&str, &[&str]); 25] = [
+const CASES: [(&str, &[&str]); 26] = [
+    // The text says the class of a literal, whatever wide type its place asks for.
+    (
+        "box.pick(:a)",
+        &["local_read box t", "call pick v", "literal  t"],
+    ),
     // A value read twice is two places, and the call on it is one more.
     (
         "box.name + box.name",

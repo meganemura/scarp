@@ -35,6 +35,7 @@ The places are chosen from the text alone, before any type is looked up. So code
 | `lambda_literal` | `-> { }` and `lambda { }`. |
 
 The last three are the literals. Their class is written in the text, so the table adds them up apart, and `without literals` is the number to look at.
+A `literal` is always `typed`, with the class that the text shows, also where its place asks for a wider type (`:items` in `includes(:items)`). A list, a hash, or a lambda is `partial` where something in it has no type, as `[x]` with an untyped `x`.
 Names of classes are nearly as sure, so read the row `constant` beside that number too.
 
 ## What is not counted twice
