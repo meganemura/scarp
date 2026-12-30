@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 90] = [
+const CHOICES: [(&str, bool); 98] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -168,7 +168,7 @@ const CHOICES: [(&str, bool); 90] = [
     ("[1].each { v = box.at(x); v.upcase; v.abs }", true),
     // One that always runs is wrong with each other one.
     ("v = box.at(x); v.upcase; v.abs if c", true),
-    ("v = box.at(x); v.abs if c; v.upcase", true),
+    ("v = box.at(x); v.abs if v.upcase", true),
     ("box.each(x) { |v| v.upcase; v.abs if c }", true),
     ("box.each(x) { |v| v.upcase && v.abs }", true),
     (
@@ -177,6 +177,24 @@ const CHOICES: [(&str, bool); 90] = [
     ),
     (
         "z = c ? 1 : \"s\"; v = box.at(z); return v.upcase if z.is_a?(String); v.abs",
+        false,
+    ),
+    // One behind a condition may write the variable again or leave in a way no text shows.
+    ("v = box.at(x); v = v.upcase.size if c; v.abs", false),
+    ("v = box.at(x); w = c ? v.upcase.size : v; w.abs", false),
+    ("box.at(x).then { |v| c ? v.upcase.size : v }.abs", false),
+    ("v = box.at(x); return 1 if c && v.upcase; v.abs", false),
+    ("v = box.at(x); return 1 if c && v.abs; v.upcase", false),
+    (
+        "v = box.at(x); if c then puts(v.upcase); puts(1) end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v = v.upcase.size if c; v.abs }",
+        false,
+    ),
+    (
+        "v = box.at(x); w = (v.upcase rescue nil); w || v.abs",
         false,
     ),
 ];
