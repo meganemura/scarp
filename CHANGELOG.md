@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check --narrow-values` reports a method called on the nil that a read gives for sure, where the text shows the value: a key that a frozen constant does not hold (`RATES[:lwo] + 1`), a key of the wrong class (`{ "a" => 1 }[:a] + 1`), a place outside a list, `dig`, `merge`, `index`, and an element of an empty literal (`[].max + 1`). It also reports a division of an Integer by the literal 0. Steep says nothing of these, so the flag is off by default, and without it nothing changes
+
 ## [0.4.9] - 2026-12-27
 
 ### Fixed

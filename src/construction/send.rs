@@ -22,11 +22,11 @@ use crate::type_inference::block_params::{AnyParam, BlockParams};
 use crate::type_inference::context::{ForwardArgType, TypeVariableContext};
 use crate::type_inference::method_call::{MethodCall, MethodDecl};
 use crate::type_inference::send_args::{ArgItem, SendArgs};
-use crate::types::builtin::{ARRAY, HASH};
+use crate::types::builtin::{ARRAY, HASH, INTEGER};
 use crate::types::subtyping::relation::Relation;
 use crate::types::subtyping::{Constraints, VariableVariance};
 use crate::types::{
-    Entry, FreeVar, FreeVars, MethodOverload, MethodType, Params, Substitution, Ty, TypeParam,
+    Entry, FreeVar, FreeVars, Lit, MethodOverload, MethodType, Params, Substitution, Ty, TypeParam,
 };
 
 /// `KNOWN_PURE_METHODS`.
@@ -136,9 +136,38 @@ fn param_variable(method_type: &MethodType, var: &str) -> bool {
         })
 }
 
+/// Whether every value of the type is an Integer.
+fn integer(ty: &Ty) -> bool {
+    match ty {
+        Ty::Literal(Lit::Integer(_)) => true,
+        _ => INTEGER.instance_type_of(ty).is_some(),
+    }
+}
+
 impl<'c, 'a> TypeConstruction<'c, 'a> {
-    /// `synthesize_sendish(node, hint:, tapp:)`.
+    /// `synthesize_sendish(node, hint:, tapp:)`, and what `narrow_values` knows of the call.
     pub fn synthesize_sendish(
+        &self,
+        node: &'a Node,
+        hint: Option<&Ty>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+    ) -> Pair<'c, 'a> {
+        let pair = self.steeps_sendish(node, hint, tapp);
+        if crate::narrow_values::divides_by_zero(node)
+            && node
+                .child_node(0)
+                .is_some_and(|receiver| self.typing.type_of(receiver).is_ok_and(|ty| integer(&ty)))
+        {
+            let method = node.children[1].sym().unwrap_or("").to_owned();
+            self.add_error(RubyDiagnostic::new(node, Kind::ZeroDivision { method }));
+        }
+        if crate::narrow_values::gives_nil(node) {
+            return pair.constr.add_typing(node, Ty::Nil);
+        }
+        pair
+    }
+
+    fn steeps_sendish(
         &self,
         node: &'a Node,
         hint: Option<&Ty>,

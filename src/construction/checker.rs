@@ -29,6 +29,7 @@ impl RubyChecker for Checker {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let counter = crate::types::Ty::swap_fresh_counter(0);
                 crate::types::Ty::swap_fresh_counter(counter);
+                crate::narrow_values::read(source.node.as_deref(), &source.text);
                 let typing = type_check_with_cache(source, &sub, constant_resolver, None, cache);
                 let mut errors = typing.errors().clone();
                 let root = source.node.as_deref();

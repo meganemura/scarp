@@ -111,7 +111,15 @@ impl RubyConfig {
 
     /// `LSPFormatter#severity_for`: `config.fetch(klass, :error)`, so a name the configuration
     /// does not hold is an error, and one it holds as `nil` is hidden.
+    ///
+    /// Steep has no `ZeroDivision`, so no configuration names it. It goes with `NoMethod`: both
+    /// say that the call raises.
     pub fn severity(&self, name: &str) -> Option<Level> {
+        let name = if name == "ZeroDivision" {
+            "NoMethod"
+        } else {
+            name
+        };
         match self.levels.iter().find(|(n, _)| *n == name) {
             Some((_, level)) => *level,
             None => Some(Level::Error),
