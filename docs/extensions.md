@@ -9,6 +9,7 @@ Without a flag, Scarp reports what Steep reports. Each flag below changes that o
 | `--untyped-answers=NAME:TYPE,...` | A call by a listed name on an untyped receiver has the type that the caller names. |
 | `--every-overload` | A refusal goes when it stands only on the overload that an untyped argument chose, and another overload makes the code right. |
 | `--split-arguments` | A call that no overload takes for a union argument is typed by each member of the union: `f(c ? 1 : "s")` with `(Integer) -> A \| (String) -> B` is `A \| B`. |
+| `--narrow-values` | A method called on the nil that a read gives for sure is refused where the text shows the value, as `{ a: 1 }[:b] + 1`, and so is an Integer divided by 0 (`Ruby::ZeroDivision`). |
 
 `--results`, `--calls`, and `scarp check --format=json` only add output: see [json-output.md](json-output.md).
 

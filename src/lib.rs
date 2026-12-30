@@ -17,6 +17,7 @@ pub mod json_output;
 mod json_results;
 pub mod json_targets;
 pub mod method_name;
+pub mod narrow_values;
 pub mod project;
 pub mod rbs;
 pub mod ruby;
