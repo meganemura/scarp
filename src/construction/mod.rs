@@ -22,6 +22,7 @@ pub mod checker;
 mod collections;
 pub mod debug;
 mod helpers;
+mod ivar_flow;
 mod send;
 mod synthesize;
 
@@ -200,6 +201,9 @@ pub fn type_check_with_cursors<'a>(
     cursors: Vec<usize>,
     cache: &mut Cache,
 ) -> Typing<'a> {
+    if crate::narrow_ivars::enabled() {
+        crate::narrow_ivars::flow::start_file();
+    }
     let mut check = Check::new(sub.hierarchy);
     check.cache = std::mem::take(cache);
     let shared = Shared {

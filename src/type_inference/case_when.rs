@@ -126,6 +126,9 @@ impl<'a, C: Construction<'a>> CaseWhen<'a, C> {
         env: &TypeEnv<'a>,
     ) -> Option<TypeEnv<'a>> {
         let value_node = self.value_node?;
+        if value_node.ty == "ivar" {
+            return Some(logic.narrow_ivar(env, value_node, &env.var(&self.var_name)?));
+        }
         let call = self.initial_constr.typing().own_call(value_node)?;
         if !call.is_typed() {
             return None;

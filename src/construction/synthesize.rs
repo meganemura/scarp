@@ -7,8 +7,9 @@
 //! are delegated to their own files, as Steep delegates them to methods.
 
 use super::helpers::literal_of;
-use super::{Pair, TypeConstruction};
+use super::{Pair, TypeConstruction, ivar_flow};
 use crate::diagnostic::ruby::{ConstantKind, Kind, RubyDiagnostic};
+use crate::narrow_ivars::flow;
 use crate::ruby::ast::{Node, Value};
 use crate::ruby::node_helper::{deconstruct_if_node, each_child_node};
 use crate::type_inference::case_when::{self, Construction};
@@ -70,7 +71,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// the same way, as a `RuntimeError`, rather than ending the check.
     pub fn synthesize(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.synthesize_node(node, hint, condition)
+            if crate::narrow_ivars::enabled() {
+                self.synthesize_flow(node, hint, condition)
+            } else {
+                self.synthesize_node(node, hint, condition)
+            }
         }));
         match result {
             Ok(pair) => pair,
@@ -105,7 +110,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    fn synthesize_node(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
+    pub(super) fn synthesize_node(
+        &self,
+        node: &'a Node,
+        hint: Option<&Ty>,
+        condition: bool,
+    ) -> Pair<'c, 'a> {
         match node.ty {
             "begin" | "kwbegin" => {
                 let children: Vec<&'a Node> = each_child_node(node).collect();
@@ -208,7 +218,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
             "ivar" => {
                 let name = sym(node, 0).unwrap_or("");
-                match self.type_env().var(name) {
+                if crate::narrow_ivars::enabled()
+                    && !flow::shared(&self.hierarchy().definitions, self.self_type(), name)
+                {
+                    flow::see(node, name);
+                }
+                match self.type_env().ivar(name) {
                     Some(t) => self.add_typing(node, t),
                     None => self.fallback_to_any(node, None),
                 }
@@ -605,14 +620,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
 
             "ensure" => {
-                let body_type = node
-                    .child_node(0)
-                    .map(|b| self.synthesize(b, None, false).ty());
+                let mut body_ivars = None;
+                let body_type = node.child_node(0).map(|b| {
+                    let pair = self.synthesize(b, None, false);
+                    body_ivars = Some(pair.constr.type_env().narrowed_ivars.clone());
+                    pair.ty()
+                });
                 if let Some(ensure_body) = node.child_node(1) {
-                    let ensure_constr = self.for_branch(node, None);
+                    let ensure_constr = self.widened_by(node.child_node(0)).for_branch(node, None);
                     ensure_constr.synthesize(ensure_body, None, false);
                 }
-                self.add_typing(node, body_type.unwrap_or(Ty::Nil))
+                self.after_ensure(body_ivars, node.child_node(1))
+                    .add_typing(node, body_type.unwrap_or(Ty::Nil))
             }
 
             "masgn" => self.type_masgn(node),
@@ -937,6 +956,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let ty = pair.ty();
                 match asgn.ty {
                     "lvasgn" => pair.constr.lvasgn(asgn, ty),
+                    "ivasgn" if crate::narrow_ivars::enabled() => {
+                        let kept = self.type_env().ivar(sym(asgn, 0).unwrap_or(""));
+                        let unsaid = ivar_flow::may_be_unsaid_nil(&self.typing, rhs);
+                        pair.constr.ivar_op_asgn(node.ty, asgn, kept, ty, unsaid)
+                    }
                     "ivasgn" => pair.constr.ivasgn(asgn, ty),
                     _ => pair.constr.gvasgn(asgn, ty),
                 }
@@ -1638,7 +1662,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     .join(&[self.type_env().clone(), p.constr.type_env().clone()]),
             ),
             None => self.clone(),
-        };
+        }
+        .widened_by(body);
 
         let mut resbody_pairs: Vec<Pair<'c, 'a>> = Vec::new();
         for resbody in resbodies {

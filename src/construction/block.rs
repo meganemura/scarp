@@ -421,6 +421,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             type_env = type_env.invalidate_pure_node(&Node::new("self", vec![], Map::none()));
         }
         type_env = type_env.merge_locals(&pins, &StructMap::new());
+        if crate::narrow_ivars::enabled() {
+            // A block with a self of its own reads the variables of that object.
+            type_env = if block_self_hint.is_some() || block_annotations.self_type().is_some() {
+                type_env.with_ivars(Table::default())
+            } else {
+                type_env.widen_ivars(&crate::narrow_ivars::flow::at_block(body_node))
+            };
+        }
         type_env = type_env.merge_locals(&param_types, &StructMap::new());
 
         let self_binding = block_annotations

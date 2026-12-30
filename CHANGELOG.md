@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check --narrow-ivars` narrows an instance variable from a test or a write of it, as Steep narrows a local: `@user.name` is not refused behind `return unless @user`, `if @user`, or `@user ||= User.new`. The variable has its declared type again behind a call, a block, a `yield`, or a thread that may write it, which Scarp reads from the project's Ruby files. Steep has no such rule, so a check with the flag reports less than Steep. Without the flag nothing changes. [docs/narrow-ivars.md](docs/narrow-ivars.md) says what the flag takes for granted.
+
 ## [0.4.9] - 2026-12-27
 
 ### Fixed

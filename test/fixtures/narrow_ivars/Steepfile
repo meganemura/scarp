@@ -1,0 +1,4 @@
+target :app do
+  check "case.rb", "there.rb", "nil.rb"
+  signature "cases.rbs"
+end

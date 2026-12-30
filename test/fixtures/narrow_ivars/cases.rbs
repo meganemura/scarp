@@ -1,0 +1,362 @@
+class User
+  def name: () -> String
+  def admin?: () -> bool
+  def left?: (untyped) -> bool
+end
+
+class Case
+  @user: User?
+  @other: User?
+  @third: User?
+  @fourth: User?
+  @fifth: User?
+  @count: Integer?
+  @blocks: untyped
+  @kept: untyped
+
+  def initialize: () -> void
+  def run: () -> untyped
+  def clear: () -> untyped
+end
+
+class Alone
+  @user: User?
+
+  def initialize: () -> void
+  def run: () -> untyped
+end
+
+class Record < Case
+  self.@callback: untyped
+  def self.callback: () -> untyped
+  def self.before_save: (?Symbol) ?{ () [self: Case] -> untyped } -> untyped
+  def save: () -> untyped
+end
+
+class Button
+  @block: untyped
+  def on: () { () -> untyped } -> untyped
+  def press: () -> untyped
+end
+
+class Helper
+  @one: untyped
+  def visit: (Case) -> untyped
+  def hold: (Case) -> untyped
+  def work: () -> untyped
+end
+
+class Branch < Case
+end
+
+class EarlyReturn < Case
+end
+
+class Raises < Case
+end
+
+class Operators < Case
+end
+
+class Memo < Case
+  def find: () -> User?
+end
+
+class Written < Case
+end
+
+class Safe < Case
+end
+
+class Cases < Case
+end
+
+class Tested < Case
+end
+
+class CallsBetween < Case
+  def count: () -> Integer
+end
+
+class Forgetful
+  @user: untyped
+  def forget: () -> untyped
+end
+
+class BothWrite < Case
+end
+
+class Loops < Case
+end
+
+class Rescues < Case
+end
+
+class Memoized < Case
+  def user: () -> User
+end
+
+class LaterButNeverWritten < Case
+  def later: () { () -> untyped } -> untyped
+end
+
+class NotTested < Case
+end
+
+class CallClears < Case
+end
+
+class CallClearsThroughAnother < Case
+  def step: () -> untyped
+  def finish: () -> untyped
+end
+
+class Super < Case
+end
+
+class BlockClears < Case
+end
+
+class BlockRunsAgain < Case
+end
+
+class LoopRunsAgain < Case
+end
+
+class BreakLeaves < Case
+end
+
+class NextStarts < Case
+end
+
+class LaterBlock < Case
+end
+
+class LaterBlockOfAMethod < Case
+  def keep: () { () -> untyped } -> untyped
+end
+
+class KeptBlockClears < Case
+end
+
+class KeptBlockOfAnother < Case
+end
+
+class YieldsToTheCaller < Case
+  def look: () ?{ () -> untyped } -> untyped
+end
+
+class CallsTheCallersBlock < Case
+  def look: () ?{ () -> untyped } -> untyped
+end
+
+class HandsTheCallersBlockOn < Case
+  def look: () ?{ () -> untyped } -> untyped
+end
+
+class BlockByName < Case
+  def clear_with: (untyped) -> untyped
+end
+
+class Shared < Alone
+end
+
+class InAThread < Case
+end
+
+class Sends < Case
+end
+
+class SendsAnyName < Case
+end
+
+class SetsByName < Case
+end
+
+class SetsByAnyName < Case
+end
+
+class Removes < Case
+end
+
+class Evals < Case
+end
+
+class Setter < Case
+  attr_writer user: User?
+end
+
+class Aliased < Case
+  def wipe: () -> untyped
+end
+
+class Defined < Case
+  def wipe: () -> untyped
+end
+
+class HandedOn < Case
+end
+
+class HandedOnBefore < Case
+end
+
+class OwnName < Case
+end
+
+class TapsItself < Case
+end
+
+class ClearsInTheTest < Case
+end
+
+class ClearsInTheArguments < Case
+  def p: (untyped) -> untyped
+end
+
+class ClearsBehindTheSafeCall < Case
+end
+
+class RescueAfterTheWrite < Case
+end
+
+class EnsureAfterTheWrite < Case
+end
+
+class AfterTheRescue < Case
+end
+
+class AfterTheEnsure < Case
+end
+
+class Retried < Case
+end
+
+class OneBranch < Case
+end
+
+class WhenBranch < Case
+end
+
+class WritesNil < Case
+end
+
+class WritesTwo < Case
+end
+
+class AndWrites < Case
+end
+
+class ForWrites < Case
+end
+
+class Callback < Record
+end
+
+class CallbackBlock < Record
+end
+
+class Below < Case
+  def step: () -> untyped
+end
+
+class Lower < Below
+  def step: () -> untyped
+end
+
+module Clearing : Case
+  def step: () -> untyped
+end
+
+class Mixed < Case
+  include Clearing
+end
+
+class OtherSelf < Case
+end
+
+class Redefines < Case
+end
+
+class SetterInAMultipleWrite < Case
+  attr_writer user: User?
+  def run: () -> untyped
+end
+
+class SplatTakesNothing < Case
+  def run: () -> untyped
+end
+
+class SuperCallsBack < Record
+  def forget: () -> untyped
+  def save: () -> untyped
+  def run: () -> untyped
+end
+
+class SameNameInALibrary < Case
+  def run: () -> untyped
+  def wipe: (untyped) -> untyped
+end
+
+class SafeCallOnItself < Case
+  def run: () -> untyped
+end
+
+class ToProc < Case
+  def run: () -> untyped
+end
+
+class Interpolates < Case
+  def to_s: () -> String
+  def run: () -> untyped
+end
+
+class OperatorOnItself < Case
+  def +: (untyped) -> untyped
+  def run: () -> untyped
+end
+
+class DefaultArgument < Case
+  def run: () -> untyped
+  def helper: (?untyped) -> untyped
+end
+
+class CaseEquality < Case
+  def ===: (untyped) -> untyped
+  def run: () -> untyped
+end
+
+class Compares < Case
+  def ==: (untyped) -> untyped
+  def run: () -> untyped
+end
+
+class ElementWrite < Case
+  def []=: (untyped, untyped) -> untyped
+  def run: () -> untyped
+end
+
+class ElementOrWrite < Case
+  def []: (untyped) -> untyped
+  def []=: (untyped, untyped) -> untyped
+  def run: () -> untyped
+end
+
+class WrittenInAString < Case
+  def run: () -> untyped
+end
+
+class WrittenInAPattern < Case
+  def run: () -> untyped
+end
+
+class BeginEndUntil < Case
+  def run: () -> untyped
+end
+
+class NumberedBlock < Case
+  def run: () -> untyped
+end
+
+class RescueModifier < Case
+  def run: () -> untyped
+end

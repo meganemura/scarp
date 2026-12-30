@@ -16,7 +16,7 @@ use crate::rbs::ast::TypeName;
 use crate::rbs::errors::RbsError;
 use crate::ruby::ast::{Map, Node, Value};
 use crate::ruby::node_helper::each_descendant_node;
-use crate::types::{Substitution, Ty};
+use crate::types::{Lit, Substitution, Ty};
 
 /// `TypeConstruction::SPECIAL_LVAR_NAMES`.
 pub const SPECIAL_LVAR_NAMES: [&str; 3] = ["_", "__any__", "__skip__"];
@@ -47,6 +47,12 @@ impl<V: Clone> Table<V> {
         match entries.iter_mut().find(|(n, _)| n == k) {
             Some(e) => e.1 = v,
             None => entries.push((k.to_string(), v)),
+        }
+    }
+
+    pub fn remove(&mut self, k: &str) {
+        if self.get(k).is_some() {
+            Rc::make_mut(&mut self.0).retain(|(n, _)| n != k);
         }
     }
 
@@ -88,6 +94,9 @@ pub struct TypeEnv<'a> {
     pub constant_env: Rc<ConstantEnv<'a>>,
     pub local_variable_types: Table<LocalEntry>,
     pub instance_variable_types: Table<Ty>,
+    /// The instance variables a test or a write narrowed, with `narrow_ivars::FLAG` alone. Never
+    /// a type that holds nil or false.
+    pub narrowed_ivars: Table<Ty>,
     pub global_types: Table<Ty>,
     pub constant_types: Vec<(TypeName, Ty)>,
     pub pure_method_calls: StructMap<'a, PureEntry<'a>>,
@@ -101,6 +110,7 @@ impl<'a> TypeEnv<'a> {
             constant_env,
             local_variable_types: Table::default(),
             instance_variable_types: Table::default(),
+            narrowed_ivars: Table::default(),
             global_types: Table::default(),
             constant_types: Vec::new(),
             pure_method_calls: StructMap::new(),
@@ -120,6 +130,7 @@ impl<'a> TypeEnv<'a> {
             constant_env: self.constant_env.clone(),
             local_variable_types,
             instance_variable_types,
+            narrowed_ivars: self.narrowed_ivars.clone(),
             global_types,
             constant_types,
             pure_method_calls,
@@ -231,6 +242,79 @@ impl<'a> TypeEnv<'a> {
         } else {
             None
         }
+    }
+
+    /// The type of an instance variable at this point: as narrowed, else as declared.
+    pub fn ivar(&self, name: &str) -> Option<Ty> {
+        self.narrowed_ivars
+            .get(name)
+            .cloned()
+            .or_else(|| self.var(name))
+    }
+
+    /// This env with these narrowed instance variables in place of its own.
+    pub fn with_ivars(&self, narrowed: Table<Ty>) -> TypeEnv<'a> {
+        TypeEnv {
+            narrowed_ivars: narrowed,
+            ..self.clone()
+        }
+    }
+
+    /// The instance variable has the type here. One that says no more than the declared type, and
+    /// one that holds nil or false, leaves the declared type.
+    pub fn narrow_ivar(&self, name: &str, ty: &Ty) -> TypeEnv<'a> {
+        let falsy = |t: &Ty| {
+            matches!(
+                t,
+                Ty::Nil | Ty::Any | Ty::Bot | Ty::Top | Ty::Void | Ty::Boolean
+            ) || matches!(t, Ty::Literal(Lit::Bool(false)))
+        };
+        let open = match ty {
+            Ty::Union(arms) => arms.iter().any(falsy),
+            t => falsy(t),
+        };
+        let mut narrowed = self.narrowed_ivars.clone();
+        match self.var(name) {
+            Some(declared) if !open && declared != *ty => narrowed.insert(name, ty.clone()),
+            _ => narrowed.remove(name),
+        }
+        self.with_ivars(narrowed)
+    }
+
+    /// The instance variables among `names` have their declared type again.
+    pub fn widen_ivars(&self, names: &[String]) -> TypeEnv<'a> {
+        if self.narrowed_ivars.is_empty() || names.is_empty() {
+            return self.clone();
+        }
+        if names.iter().any(|n| n == crate::narrow_ivars::writes::ANY) {
+            return self.with_ivars(Table::default());
+        }
+        let mut narrowed = self.narrowed_ivars.clone();
+        for name in names {
+            narrowed.remove(name);
+        }
+        self.with_ivars(narrowed)
+    }
+
+    /// The narrowed instance variables where branches meet: the ones each of them narrowed.
+    fn joined_ivars(&self, envs: &[TypeEnv<'a>]) -> Table<Ty> {
+        let mut out = Table::default();
+        let Some((first, rest)) = envs.split_first() else {
+            return out;
+        };
+        for (name, ty) in first.narrowed_ivars.iter() {
+            let others: Option<Vec<Ty>> = rest
+                .iter()
+                .map(|e| e.narrowed_ivars.get(name).cloned())
+                .collect();
+            if let Some(others) = others {
+                let ty = Ty::union(std::iter::once(ty.clone()).chain(others).collect());
+                if self.var(name).as_ref() != Some(&ty) {
+                    out.insert(name, ty);
+                }
+            }
+        }
+        out
     }
 
     /// `self[node]`: an `lvar` reads its variable, a `send` its pure call.
@@ -456,6 +540,7 @@ impl<'a> TypeEnv<'a> {
         }
         self.assign_local_variables(&assignments)
             .merge_pure_calls(&pure)
+            .with_ivars(self.joined_ivars(envs))
     }
 
     /// `add_pure_call(node, call, type)`.

@@ -76,7 +76,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 },
             )),
         }
-        self.add_typing(node, rhs_type)
+        self.wrote_ivar(node, &rhs_type).add_typing(node, rhs_type)
     }
 
     /// `gvasgn(node, rhs_type)`.

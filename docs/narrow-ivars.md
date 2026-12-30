@@ -1,0 +1,47 @@
+# Narrowing of instance variables
+
+Steep keeps an instance variable at the type of its signature at every read.
+With `@user: User?`, it refuses the read below, since another method may write the variable between the test and the read:
+
+```ruby
+def title
+  return unless @user
+  @user.name # Type `(::User | nil)` does not have method `name`
+end
+```
+
+`scarp check --narrow-ivars` reads the project's Ruby files to find out whether something in between may write `@user`.
+Nothing does here, so the read is accepted.
+The flag is an answer of Scarp's own. A check without it reports what Steep reports.
+
+## What narrows
+
+- A test, in each form that narrows a local: `if @user`, `return unless @user`, `raise if @user.nil?`, `@user && @user.name`, `@user&.name`, `case @user`, `@user.is_a?(Admin)`.
+- A write: behind `@user = User.new`, and behind `@user ||= User.new`, the variable has the parts of its declared type that hold the value.
+
+A narrowing takes nil and false out of the declared type, or leaves the class that the test asked for.
+Where a test says that the variable is nil, it keeps its declared type.
+
+## What ends it
+
+The variable has its declared type again behind code that may write it:
+
+- another write, on any way through a branch, a loop, a `rescue`, or an `ensure`
+- a call on self of a method that writes it, itself or through the methods it calls, with `super`, `send`, setters, and `instance_variable_set`
+- a call on self of a method that no class of `self` defines in the project's files, where the class has a callback or a kept block that writes it
+- a call on another object of a method that writes it, where a class of `self` hands `self` on
+- a call of a block that the method was given, or a `yield`
+
+A block starts with the declared type of each variable that the block itself writes.
+A block that its method may keep and run later starts with the declared type of each variable that any other method writes too.
+Scarp knows the methods of Ruby and Rails that run their block at once by a list of names.
+A variable that a block of a thread writes is never narrowed.
+
+Scarp looks for a method by its name. Two classes that have nothing to do with each other do not count for each other's variables, by the ancestors in the signatures.
+
+## What it takes for granted
+
+- The Ruby files that the Steepfile checks hold every write of the variables. Code in a file that no target checks, or in a gem, counts for nothing.
+- Another object calls the methods of this one only where a class of this one hands `self` on, or gives a block.
+- A method is not called again on the same object while a block that it gave to be kept still waits.
+- Threads that write a variable are made in the project's files with `Thread`, `Ractor`, or `Concurrent`, or by a method named `async` or `post`.

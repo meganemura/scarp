@@ -196,6 +196,17 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 return self.evaluate_assignment_pair(env, node);
             }
             "masgn" => return self.evaluate_assignment_pair(env, node),
+            "ivar" if crate::narrow_ivars::enabled() => {
+                let (t, f) = self.factory.partition_union(&ty);
+                let side = |part: Option<Ty>| match part {
+                    Some(p) => LogicResult::new(p.clone(), self.narrow_ivar(env, node, &p), false),
+                    None => LogicResult::new(ty.clone(), env.clone(), true),
+                };
+                return (side(t), side(f));
+            }
+            "ivasgn" if crate::narrow_ivars::enabled() && node.child_node(1).is_some() => {
+                return self.evaluate_assignment_pair(env, node);
+            }
             "begin" => {
                 let last = node
                     .children
@@ -300,7 +311,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         let mut truthy_result = None;
         let mut falsy_result = None;
         if let (Some(r), Some(rt @ Ty::Union(_))) = (receiver, &receiver_type)
-            && env.node(r).is_some()
+            && (env.node(r).is_some() || crate::narrow_ivars::enabled() && r.ty == "ivar")
             && typed
             && let Some((t, f)) = self.evaluate_union_method_call(node, &ty, env, r, rt)
         {
@@ -387,6 +398,7 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }
                 env
             }
+            "ivasgn" if crate::narrow_ivars::enabled() => self.narrow_ivar(env, node, rhs_type),
             _ => env.clone(),
         }
     }
@@ -424,6 +436,20 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     )
                 }
             }
+            "ivar" if crate::narrow_ivars::enabled() => (
+                self.narrow_ivar(env, node, truthy_type),
+                self.narrow_ivar(env, node, falsy_type),
+            ),
+            "ivasgn" if crate::narrow_ivars::enabled() => {
+                let (mut te, mut fe) = (env.clone(), env.clone());
+                if let Some(rhs) = node.child_node(1) {
+                    (te, fe) = self.refine_node_type(env, rhs, truthy_type, falsy_type);
+                }
+                (
+                    self.narrow_ivar(&te, node, truthy_type),
+                    self.narrow_ivar(&fe, node, falsy_type),
+                )
+            }
             "send" => {
                 if env.node(node).is_some() {
                     let discriminant = self.record_discriminant(env, node);
@@ -445,6 +471,16 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
             }
             _ => (env.clone(), env.clone()),
         }
+    }
+
+    /// The instance variable that `node` reads or writes has the type, unless something may have
+    /// written it since.
+    pub fn narrow_ivar(&self, env: &TypeEnv<'a>, node: &Node, ty: &Ty) -> TypeEnv<'a> {
+        let name = sym0(node).unwrap_or("");
+        if !crate::narrow_ivars::enabled() || !crate::narrow_ivars::flow::still(node, name) {
+            return env.clone();
+        }
+        env.narrow_ivar(name, ty)
     }
 
     fn bool_results(
