@@ -18,7 +18,7 @@ class P
 const SECOND: &str = "class P\n  TWICE = { lwo: 1 }.freeze unless const_defined?(:TWICE)\nend\nOPEN = 1\nP.const_get(:LOOKED)\n";
 
 /// Bodies that raise, with the method that the report names.
-const RAISES: [(&str, &str); 24] = [
+const RAISES: [(&str, &str); 30] = [
     ("RATES[:lwo] + 1", "+"),
     ("RATES[\"low\"] + 1", "+"),
     ("RATES.dig(:lwo).succ", "succ"),
@@ -39,14 +39,63 @@ const RAISES: [(&str, &str); 24] = [
     ("\"abc\"[3].upcase", "upcase"),
     ("{ a: nil }[:a].upcase", "upcase"),
     ("{ a: 1, a: nil }[:a].upcase", "upcase"),
+    ("RATES.values_at(:lwo).first + 1", "+"),
+    ("[{ a: 1 }, { a: 2 }].map { |row| row[:b] + 1 }", "+"),
+    ("[{ a: 1 }].each { |row| row[:b] + 1 }", "+"),
+    ("row = { a: \"x\", b: 1 }\n row[:b].upcase", "upcase"),
+    ("rows = [1, 2, 3]\n rows[rows.size] + 1", "+"),
+    ("[{ a: 1 }, { b: 1 }].sum { |row| row[:c] + 1 }", "+"),
     ("10 % 0", "%"),
     ("10.divmod(0)", "divmod"),
     ("[1, 2].size / 0", "/"),
     ("n = 4\n n.div(0)", "div"),
 ];
 
+/// Bodies that run, and that are reported without the flag alone.
+const CLEARED: [&str; 16] = [
+    "pair = [\"x\", 3]\n pair[1] + pair[0].size",
+    "pair = [\"x\", 3, 4]\n pair[1] + pair[2]",
+    "row = { name: \"a\", size: 1 }\n row[:size] + row[:name].size",
+    "[{ name: \"a\", size: 1 }, { name: \"b\", size: 2 }].sum { |row| row[:size] + row[:name].size }",
+    "[{ name: \"a\", size: 1 }].each { |row| row[:name].upcase }",
+    "[{ name: \"a\", size: 1 }].each_with_index { |row, i| row[:size] + i }",
+    "[\"x\", 3].last + 1",
+    "[\"x\", 3].values_at(1).first + 1",
+    "name = \"#{LEVELS[0]}!\"\n name[0].upcase + name[1..].downcase",
+    "name = \"#{LEVELS[0]}!\"\n name[-1].upcase",
+    "\"abc\"[LEVELS[0].to_i % 3].upcase",
+    "\"abc\"[3..].upcase",
+    "\"abc\"[1...-1].upcase",
+    "\"é\"[0].upcase",
+    "name = \"abc\"\n name[2].upcase",
+    "[\"ab\", \"cde\"].map { |word| word[1].upcase }",
+];
+
+/// Bodies that the flag leaves as they are reported without it: most raise, and the text of none
+/// shows one class.
+const KEPT: [&str; 14] = [
+    "\"#{LEVELS[2]}\"[0].upcase",
+    "\"#{LEVELS[2]}!\"[1].upcase",
+    "\"#{LEVELS[2]}!\"[2..].upcase",
+    "\"abc\"[LEVELS[0].to_i % 4].upcase",
+    "\"abc\"[4..].upcase",
+    "\"abc\"[-4..].upcase",
+    "name = +\"abc\"\n name.clear\n name[0].upcase",
+    "name = \"abc\".dup\n name.replace(\"\")\n name[0].upcase",
+    "pair = [\"x\", 3]\n pair[0] = 1\n pair[0] + pair[1]",
+    "pair = [\"x\", 3]\n pair.reverse!\n pair[1] + 1",
+    "row = [\"x\", 3]\n row = [3, \"x\"] if row\n row[1] + 1",
+    "[{ a: 1 }, { a: \"x\" }].map { |row| row[:a] + 1 }",
+    "[{ a: 1, b: \"x\" }].each { |row| row[:a] = \"x\"\n row[:a] + 1 }",
+    "[\"ab\", \"\"].map { |word| word[0].upcase }",
+];
+
 /// Bodies that say nothing new, since they run, or since the text does not show that they raise.
-const SILENT: [&str; 40] = [
+const SILENT: [&str; 44] = [
+    "[{ a: 1 }, { b: 1 }].sum { |row| row[:b] ? row[:b] + 1 : 0 }",
+    "[{ a: 1 }].each { |row| row[:b] = 1\n row[:b] + 1 }",
+    "[{ a: 1 }].each { |row| [2].each { |n| row.store(:b, n) }\n row[:b] + 1 }",
+    "rows = [{ a: 1 }]\n rows[0][:b] = 1\n rows.sum { |row| row[:b] + 1 }",
     "RATES[:low] + 1",
     "RATES[\"mid\"] + 1",
     "RATES[:lwo]&.succ",
@@ -129,7 +178,14 @@ fn reports_what_raises_and_nothing_else() {
     )
     .unwrap();
     std::fs::write(dir.join("second.rb"), SECOND).unwrap();
-    let bodies: Vec<&str> = RAISES.iter().map(|(c, _)| *c).chain(SILENT).collect();
+    let bodies: Vec<&str> = RAISES
+        .iter()
+        .map(|(c, _)| *c)
+        .chain(CLEARED)
+        .chain(SILENT)
+        .chain(KEPT)
+        .collect();
+    let runs = bodies.len() - KEPT.len();
     let mut text = HEAD.to_owned();
     let mut lines = Vec::new();
     for (number, code) in bodies.iter().enumerate() {
@@ -148,6 +204,9 @@ fn reports_what_raises_and_nothing_else() {
         let said = String::from_utf8_lossy(&run.stdout).into_owned();
         assert_eq!(bodies.len(), said.lines().count(), "{:?}", run);
         for (answer, (number, code)) in said.lines().zip(bodies.iter().enumerate()) {
+            if number >= runs {
+                continue;
+            }
             let expected = match RAISES.get(number) {
                 Some((_, "%" | "divmod" | "/" | "div")) => "zero".to_owned(),
                 Some((_, m)) => format!("nil {m}"),
@@ -181,6 +240,17 @@ fn reports_what_raises_and_nothing_else() {
                     .iter()
                     .any(|l| of(l) == Some(number) && l.contains(&format!("`{method}`")));
                 assert!(named, "{code}: {on:?}");
+            }
+            None if number < RAISES.len() + CLEARED.len() => {
+                let said = |lines: &[String]| lines.iter().any(|l| of(l) == Some(number));
+                assert!(said(&off), "{code}: nothing to clear");
+                assert!(!said(&on), "{code}: {on:?}");
+            }
+            None if number >= runs => {
+                let said =
+                    |lines: &[String]| lines.iter().filter(|l| of(l) == Some(number)).count();
+                assert!(said(&off) > 0, "{code}: nothing to keep");
+                assert_eq!(said(&off), said(&on), "{code}: {on:?}");
             }
             None => assert!(new.is_empty(), "{code}: {new:?}"),
         }

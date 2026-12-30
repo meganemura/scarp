@@ -5,6 +5,7 @@
 ### Added
 
 - `scarp check --narrow-values` reports a method called on the nil that a read gives for sure, where the text shows the value: a key that a frozen constant does not hold (`RATES[:lwo] + 1`), a key of the wrong class (`{ "a" => 1 }[:a] + 1`), a place outside a list, `dig`, `merge`, `index`, and an element of an empty literal (`[].max + 1`). It also reports a division of an Integer by the literal 0. Steep says nothing of these, so the flag is off by default, and without it nothing changes
+- `scarp check --narrow-values` also takes away a refusal that the text disproves: a place of a list or a key of a hash written there holds one class (`pair = ["x", 3]; pair[1] + 1`, `[{ name: "a", size: 1 }].sum { |row| row[:size] + 1 }`), and a place of a String that is long enough is no nil (`"#{name}!"[0].upcase`, `"abc"[number.to_i % 3].upcase`). It also finds a key that none of the rows in a list holds, and one given to `values_at`
 
 ## [0.4.9] - 2026-12-27
 
