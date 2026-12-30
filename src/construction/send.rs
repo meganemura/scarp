@@ -408,19 +408,39 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             };
         }
 
+        let receiver_type = match constr.without_nil(&receiver_type, &method_name) {
+            Some(rest) => {
+                let kind = Kind::NoMethod {
+                    ty: receiver_type,
+                    method: method_name.clone(),
+                };
+                crate::every_overload::pass_nil(RubyDiagnostic::new(node, kind).location);
+                rest
+            }
+            None => receiver_type,
+        };
         match constr.calculate_interface(&receiver_type, private) {
-            Some(interface) => constr.type_send_interface(
-                node,
-                &interface,
-                receiver,
-                &receiver_type,
-                &method_name,
-                &arguments,
-                block_params,
-                block_body,
-                tapp,
-                hint,
-            ),
+            Some(interface) => {
+                let pair = constr.type_send_interface(
+                    node,
+                    &interface,
+                    receiver,
+                    &receiver_type,
+                    &method_name,
+                    &arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                );
+                if crate::every_overload::in_reading() {
+                    let untyped =
+                        |a: &&Node| crate::json_results::untyped_argument(&pair.constr.typing, a);
+                    let known = arguments.iter().map(|a| !untyped(a)).collect();
+                    crate::every_overload::met(node, known);
+                }
+                pair
+            }
             None => {
                 let constr = constr.synthesize_children(node, &[receiver]);
                 constr.add_call(
@@ -521,23 +541,19 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     );
                 }
             }
-            let error = RubyDiagnostic::new(
-                node,
-                Kind::NoMethod {
-                    ty: interface.ty.clone(),
-                    method: method_name.to_string(),
-                },
-            );
-            if self.nil_lacks(receiver_type, method_name) {
-                crate::every_overload::nil_alone(error.location);
-            }
             return constr.add_call(
                 MethodCall::no_method(
                     node,
                     self.context.call_context.clone(),
                     method_name,
                     receiver_type.clone(),
-                    error,
+                    RubyDiagnostic::new(
+                        node,
+                        Kind::NoMethod {
+                            ty: interface.ty.clone(),
+                            method: method_name.to_string(),
+                        },
+                    ),
                 ),
                 None,
             );
@@ -801,6 +817,44 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         tapp: Option<(&'a TypeComment, &'a Node)>,
         hint: Option<&Ty>,
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
+        let typed = || {
+            self.type_method_call_once(
+                node,
+                method_name,
+                receiver_type,
+                method,
+                arguments,
+                block_params,
+                block_body,
+                tapp,
+                hint,
+            )
+        };
+        let found = typed();
+        if !crate::every_overload::in_reading()
+            || crate::every_overload::passes_nil()
+            || found.as_ref().is_some_and(|(call, _)| call.is_typed())
+        {
+            return found;
+        }
+        crate::every_overload::passing_nil(typed)
+            .filter(|(call, _)| call.is_typed())
+            .or(found)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn type_method_call_once(
+        &self,
+        node: &'a Node,
+        method_name: &str,
+        receiver_type: &Ty,
+        method: &Entry,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
         let passed = crate::every_overload::forced(node, method, &self.source().text);
         for (index, overload) in method
@@ -891,13 +945,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    /// Whether each value of a type but its nil answers a method. Only `every_overload` asks.
-    fn nil_lacks(&self, ty: &Ty, method_name: &str) -> bool {
-        crate::every_overload::in_reading()
-            && crate::every_overload::nil_among(ty)
-            && self
-                .calculate_interface(&self.unwrap(ty), false)
+    /// The receiver without its nil, where that alone does not answer a method and
+    /// `every_overload` asks what is behind the call.
+    fn without_nil(&self, ty: &Ty, method_name: &str) -> Option<Ty> {
+        if !crate::every_overload::in_reading() || !crate::every_overload::nil_among(ty) {
+            return None;
+        }
+        let answers = |ty: &Ty| {
+            self.calculate_interface(ty, false)
                 .is_some_and(|i| i.methods.get(method_name, self.hierarchy()).is_some())
+        };
+        let rest = self.unwrap(ty);
+        (!answers(ty) && answers(&rest)).then_some(rest)
     }
 
     /// Tells `every_overload` of a call whose overload an untyped argument chose.
@@ -1069,7 +1128,6 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             return None;
         }
         let mut found: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
-        let mut nil_alone = false;
         for way in 0..ways {
             let mut rest = way;
             let types: Vec<(&Node, Ty)> = parts
@@ -1096,19 +1154,15 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             })
             .filter(|(call, _)| call.is_typed());
             let Some((call, typed)) = taken else {
-                if in_reading() && types.iter().any(|(_, ty)| matches!(ty, Ty::Nil)) {
-                    nil_alone = true;
+                if crate::every_overload::passes_nil()
+                    && types.iter().any(|(_, ty)| matches!(ty, Ty::Nil))
+                {
+                    crate::every_overload::pass_nil(node.loc.expression);
                     continue;
                 }
                 return None;
             };
             found.push((call, typed));
-        }
-        if nil_alone {
-            if !found.is_empty() {
-                crate::every_overload::nil_alone(node.loc.expression);
-            }
-            return None;
         }
         let returns: Vec<Ty> = found.iter().map(|(c, _)| c.return_type.clone()).collect();
         // One value of one member comes back. Where only a refusal is asked about, a type that
@@ -1403,7 +1457,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         report_node: &'a Node,
         errors: &mut Vec<RubyDiagnostic>,
     ) -> Pair<'c, 'a> {
-        let before = crate::every_overload::in_reading().then(|| constraints.clone());
+        let before = crate::every_overload::passes_nil().then(|| constraints.clone());
         let pair = self.check_node(node, ty, constraints, |expected, actual, result| {
             let error = RubyDiagnostic::new(
                 report_node,
@@ -1419,7 +1473,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     .check_relation(&self.unwrap(actual), expected, &mut before.clone())
                     .success()
             {
-                crate::every_overload::nil_alone(error.location);
+                crate::every_overload::pass_nil(error.location);
+                return;
             }
             errors.push(error);
         });
@@ -2146,7 +2201,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                         proc.ty.params.as_ref().and_then(|p| p.positional.first());
                                     match (first, name.children.first()) {
                                         (Some(p), Some(Value::Sym(name))) => {
-                                            constr.nil_lacks(p.ty(), name)
+                                            constr.without_nil(p.ty(), name).is_some()
                                         }
                                         _ => false,
                                     }
@@ -2162,9 +2217,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 },
                             );
                             if nil {
-                                crate::every_overload::nil_alone(error.location);
+                                crate::every_overload::pass_nil(error.location);
+                            } else {
+                                errors.push(error);
                             }
-                            errors.push(error);
                         }
                         let vars = all_vars(&method_type);
                         let (mt, solved, _) = Self::apply_solution(

@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 121] = [
+const CHOICES: [(&str, bool); 135] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -239,6 +239,42 @@ const CHOICES: [(&str, bool); 121] = [
     ("box.at(Array(x).first).upcase", false),
     ("Array(x).each { |one| box.at(one).upcase }", false),
     ("Array(x).nope", true),
+    // What is wrong behind the refused call is wrong for a loop and a local too.
+    ("for one in box.all(x) do one.nope end", true),
+    ("for one in box.all(x) do one.upcase end", false),
+    (
+        "last = nil; box.all(x).each { |one| last = one }; last.nope",
+        true,
+    ),
+    (
+        "best = 0; box.all(x).each { |one| best = one.size }; best.nope",
+        true,
+    ),
+    ("v = box.all(x); v += box.names if c; v.map(&:nope)", true),
+    (
+        "v = box.all(x); v += box.names if c; v.map(&:upcase)",
+        false,
+    ),
+    // A nil in the way does not hide what is wrong behind it.
+    ("box.all(x).max_by(&:size).upcase.nope", true),
+    ("box.some(box.all(x).max_by(&:size)).nope", true),
+    ("box.some(box.all(x).max_by(&:size)).upcase", false),
+    // Where a value is one of several, the code around may know which.
+    ("box.all(x).each_with_index.map { |one| one.upcase }", false),
+    (
+        "box.all(x).flat_map { |one| [one, 1] }.grep(String).map(&:upcase)",
+        false,
+    ),
+    ("box.all(x).flat_map { |one| [one, 1] }.first(\"s\")", true),
+    // Each of five calls has to take another overload than its first.
+    (
+        "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(x.e) + \"-\"",
+        false,
+    ),
+    (
+        "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(1) + \"-\"",
+        true,
+    ),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
@@ -349,4 +385,31 @@ fn a_call_is_typed_by_the_members_of_a_union() {
             "{split}"
         );
     }
+}
+
+/// The refusal names the call that is wrong whatever the value is, and the calls of the document
+/// have the types that go with it.
+#[test]
+fn a_refusal_stands_at_the_call_that_no_overload_makes_right() {
+    let bodies = ["box.all(x).map { |one| one.size }.first.nope"];
+    let Some(document) = check(
+        "every-overload-place",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    let said: Vec<&str> = document
+        .lines()
+        .filter(|l| l.contains("{\"code\":\"Ruby::NoMethod"))
+        .collect();
+    assert_eq!(said.len(), 1, "{document}");
+    assert!(
+        said[0].contains("Type `::Integer` does not have method `nope`"),
+        "{document}"
+    );
+    assert!(
+        document.contains("\"receiver_type\":\"::String\""),
+        "{document}"
+    );
 }

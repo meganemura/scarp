@@ -70,8 +70,9 @@ type Choice = BTreeMap<Vec<u8>, usize>;
 struct Chosen {
     range: Range,
     key: Vec<u8>,
-    /// Which overload it took, counted from 0.
+    /// Which overload it took, counted from 0, and whether it is the last.
     taken: usize,
+    last: bool,
 }
 
 /// One typing of a part of a file under a choice.
@@ -86,10 +87,14 @@ struct Reading {
     chosen: Vec<Chosen>,
     /// The type that the overload taken asks of each untyped argument, by its range.
     wanted: HashMap<Range, Ty>,
-    /// Where a refusal says that a value may be nil, and is right for each other value.
-    nil_alone: HashSet<Range>,
+    met: Met,
+    /// Where a value may be nil, and the typing goes on with what else it may be.
+    nil_passed: HashSet<Range>,
     parted: Vec<Parted>,
 }
+
+/// Each call on a receiver of a known type, by its place, and which of its arguments have one.
+type Met = HashMap<Range, Vec<bool>>;
 
 /// A call typed by the members of a union argument, whose results differ.
 #[derive(Clone)]
@@ -101,7 +106,15 @@ struct Parted {
     settled: bool,
 }
 
+/// Stands for the code outside every def.
+const NO_DEF: Range = Range {
+    start: usize::MAX - 1,
+    end: usize::MAX,
+};
+
 thread_local! {
+    static PASSING_NIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SETTLED: RefCell<Option<Rc<Settled>>> = const { RefCell::new(None) };
     static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
     static ASSUMED: RefCell<HashMap<usize, Ty>> = RefCell::new(HashMap::new());
 }
@@ -170,6 +183,9 @@ pub(crate) fn forced(node: &Node, method: &Entry, source: &[u8]) -> usize {
     if !enabled() {
         return 0;
     }
+    if let Some(settled) = SETTLED.with(|s| s.borrow().clone()) {
+        return call_range(node).map_or(0, |range| settled.passed(range, method, source));
+    }
     reading(|r| {
         let range = call_range(node)?;
         r.choice
@@ -193,6 +209,10 @@ pub(crate) fn took(node: &Node, method: &Entry, source: &[u8], taken: usize) {
                 range,
                 key: key(range, method, source, &r.versions),
                 taken,
+                last: method
+                    .overloads
+                    .as_ref()
+                    .is_none_or(|os| taken + 1 >= os.len()),
             });
         }
     });
@@ -225,11 +245,41 @@ pub(crate) fn member(node: &Node, method: &Entry, source: &[u8], results: usize)
     .flatten()
 }
 
-/// The place of a refusal that says that a value may be nil, and is right for each other value.
-pub(crate) fn nil_alone(place: Option<Range>) {
-    if let Some(range) = place {
-        reading(|r| r.nil_alone.insert(range));
+/// A call on a receiver of a known type, and which of its arguments have one.
+pub(crate) fn met(node: &Node, known: Vec<bool>) {
+    if let Some(range) = call_range(node) {
+        reading(|r| r.met.insert(range, known));
     }
+}
+
+/// Notes a place where a value may be nil and is right for all else that it may be. Code rules a
+/// nil out in ways that no type tells, and what stands behind it may be wrong in any case.
+pub(crate) fn pass_nil(place: Option<Range>) {
+    if let Some(range) = place {
+        reading(|r| r.nil_passed.insert(range));
+    }
+}
+
+/// Runs `f` while an argument may be nil where all else that it may be is right.
+pub(crate) fn passing_nil<T>(f: impl FnOnce() -> T) -> T {
+    // The part of a file that panics is typed no further, and the next one starts without this.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            PASSING_NIL.with(|p| p.set(self.0));
+        }
+    }
+    let _before = Before(PASSING_NIL.with(|p| p.replace(true)));
+    f()
+}
+
+pub(crate) fn passes_nil() -> bool {
+    PASSING_NIL.with(std::cell::Cell::get)
+}
+
+/// Whether a type is a union with nil.
+pub(crate) fn nil_among(ty: &Ty) -> bool {
+    matches!(ty, Ty::Union(arms) if arms.iter().any(|a| matches!(a, Ty::Nil)))
 }
 
 /// The type that a node is taken to have while a call is typed by the members of its arguments.
@@ -289,8 +339,35 @@ fn against(kind: &Kind) -> bool {
                 | Kind::InsufficientKeywordArguments { .. }
                 | Kind::UnexpectedBlockGiven { .. }
                 | Kind::RequiredBlockMissing { .. }
-                | Kind::IncompatibleAssignment { .. }
         )
+}
+
+/// Whether a refusal is of a value of one class. Among several, or for the places of a tuple, the
+/// code around may know which one is there, as in `v = at(x); w = c ? v.size : v; w.abs`.
+fn sure(kind: &Kind) -> bool {
+    // A nil that is all that keeps a call from being right is passed by (`pass_nil`).
+    let one = |ty: &Ty| match ty {
+        Ty::Union(arms) => {
+            let mut rest = arms.iter().filter(|a| !matches!(a, Ty::Nil));
+            rest.next().is_some_and(|a| !matches!(a, Ty::Tuple(_))) && rest.next().is_none()
+        }
+        _ => !matches!(ty, Ty::Tuple(_) | Ty::Nil),
+    };
+    match kind {
+        Kind::NoMethod { ty, .. } => one(ty),
+        Kind::ArgumentTypeMismatch { actual, .. } => one(actual),
+        Kind::UnresolvedOverloading { receiver_type, .. } => one(receiver_type),
+        Kind::BlockTypeMismatch {
+            expected: Ty::Proc(proc),
+            ..
+        } => proc
+            .ty
+            .params
+            .as_ref()
+            .and_then(|p| p.positional.first())
+            .is_none_or(|p| one(p.ty())),
+        _ => true,
+    }
 }
 
 type Place = (Range, String);
@@ -690,33 +767,14 @@ fn asked_first(path: &[&Node], source: &[u8]) -> bool {
     })
 }
 
-fn holds_nil(ty: &Ty) -> bool {
-    matches!(ty, Ty::Nil) || nil_among(ty)
-}
-
-/// Whether a type is a union with nil.
-pub(crate) fn nil_among(ty: &Ty) -> bool {
-    matches!(ty, Ty::Union(arms) if arms.iter().any(|a| matches!(a, Ty::Nil)))
-}
-
-/// Whether the refusal is of a nil among the values, which another test of the code may rule out.
-fn on_nil(kind: &Kind) -> bool {
-    match kind {
-        Kind::NoMethod { ty, .. } => holds_nil(ty),
-        Kind::ArgumentTypeMismatch {
-            actual, expected, ..
-        } => holds_nil(actual) && !holds_nil(expected),
-        _ => false,
-    }
-}
-
 /// What one typing under a choice gives.
 struct Outcome {
     errors: Vec<RubyDiagnostic>,
     exhausted: bool,
     chosen: Vec<Chosen>,
     wanted: Vec<(Range, Ty)>,
-    nil_alone: HashSet<Range>,
+    met: Met,
+    nil_passed: HashSet<Range>,
     parted: Vec<Parted>,
 }
 
@@ -742,19 +800,55 @@ struct Refusal<'r, 'n> {
     near: Vec<Range>,
 }
 
+/// What a choice that makes the refused call right brings with it.
+#[derive(Default)]
+struct Beside {
+    /// The refused calls of the first typing that a value of the choice reaches too. They are
+    /// wrong whatever runs, or another choice answers them and no choice answers both.
+    known: Vec<Range>,
+    /// Refusals of other calls that run with the refused one. Where another typing answers one,
+    /// no choice answers both.
+    with: Vec<RubyDiagnostic>,
+    /// Refusals of other calls, which may run alone.
+    apart: Vec<RubyDiagnostic>,
+}
+
 /// What the errors of one typing say of a choice.
 enum Verdict {
-    Right,
     Wrong,
-    /// Right, but for these refusals of the first typing, which a value of the choice reaches
-    /// too. They are wrong whatever runs, or another choice answers them and no choice answers
-    /// both.
-    Beside(Vec<Range>),
+    Right(Beside),
+}
+
+/// Whether a typing has a call that another one refuses, knows as much of it, and has nothing
+/// against it. A value that some refusal in front left untyped says nothing of what follows.
+fn answers(root: &Node, outcome: &Outcome, error: &RubyDiagnostic, by: &Met) -> bool {
+    let call = refused_call(root, error);
+    // The call of `v -= 1` has the place of its argument.
+    let of = |met: &Met| {
+        let at = |place: Option<Range>| place.and_then(|p| met.get(&p).cloned());
+        at(call).or_else(|| at(error.location))
+    };
+    let Some(known) = of(&outcome.met) else {
+        return false;
+    };
+    let asked = of(by).unwrap_or_default();
+    asked
+        .iter()
+        .enumerate()
+        .all(|(i, a)| !a || known.get(i).copied().unwrap_or(false))
+        && !outcome
+            .errors
+            .iter()
+            .any(|e| against(&e.kind) && refused_call(root, e) == call)
 }
 
 impl<'n> Refusal<'_, 'n> {
     fn verdict(&self, outcome: &Outcome, choice: &Choice) -> Verdict {
-        let mut beside = Vec::new();
+        // The refused call itself may still meet a nil.
+        if outcome.nil_passed.contains(&self.own.0) {
+            return Verdict::Wrong;
+        }
+        let mut beside = Beside::default();
         for e in &outcome.errors {
             let Some(new) = place(e) else { continue };
             if new == self.own {
@@ -767,21 +861,12 @@ impl<'n> Refusal<'_, 'n> {
             let known = self.first.contains(&new)
                 || call != self.call && call.is_some_and(|c| self.calls.contains(&c));
             let to = path_to(self.root, new.0);
-            // Ruby lets a block write a value of another class to a local of the method:
-            // `[1].each { found = found.first if many }`.
-            if matches!(e.kind, Kind::IncompatibleAssignment { .. })
-                && to.last().is_some_and(|n| {
-                    n.ty == "lvasgn" && self.path.iter().any(|on| std::ptr::eq(*on, *n))
-                })
-            {
-                continue;
-            }
             if asked_first(&to, self.source) {
                 continue;
             }
             if known {
                 if self.runs_with(&to) && self.shares(&to, &e.kind, outcome, choice) {
-                    beside.extend(call);
+                    beside.known.extend(call);
                 }
                 continue;
             }
@@ -790,44 +875,26 @@ impl<'n> Refusal<'_, 'n> {
             }
             // What may be wrong in some runs alone says nothing of the others.
             if !self.runs_with(&to) {
+                beside.apart.push(e.clone());
                 continue;
             }
-            if meets(new.0, self.around) {
-                let nested = to.iter().skip(self.at).any(|n| {
-                    matches!(n.ty, "block" | "numblock" | "itblock")
-                        && n.child_node(2)
-                            .and_then(|b| b.loc.expression)
-                            .is_some_and(|b| within(new.0, b) && !within(self.own.0, b))
-                });
-                // The refused call is right. That a later one may meet a nil is another refusal, and
-                // this one would keep a tool that sees no nil there from saying so, as in
-                // `at(x).map(&:note).reject(&:nil?).map(&:upcase)`.
-                let later = call != self.call && outcome.nil_alone.contains(&new.0);
-                if later || nested && on_nil(&e.kind) {
-                    continue;
-                }
-                return Verdict::Wrong;
-            }
-            // It is wrong on the way that the value takes to the statement.
+            // It is wrong in the statement, on the way that the value takes to it, or with the
+            // value that the choice makes right here.
             let before = new.0.start < self.around.start;
-            if before && self.reach.iter().any(|r| within(new.0, *r)) || self.runs_first(&to, new.0)
+            if meets(new.0, self.around)
+                || before && self.reach.iter().any(|r| within(new.0, *r))
+                || self.runs_first(&to, new.0)
+                || self.shares(&to, &e.kind, outcome, choice)
             {
-                return Verdict::Wrong;
-            }
-            // The value that the choice makes right here is wrong there. A nil among its values
-            // may be ruled out in a way that no type tells.
-            if !on_nil(&e.kind)
-                && !outcome.nil_alone.contains(&new.0)
-                && self.shares(&to, &e.kind, outcome, choice)
-            {
-                return Verdict::Wrong;
+                if call == self.call {
+                    return Verdict::Wrong;
+                }
+                beside.with.push(e.clone());
+            } else {
+                beside.apart.push(e.clone());
             }
         }
-        if beside.is_empty() {
-            Verdict::Right
-        } else {
-            Verdict::Beside(beside)
-        }
+        Verdict::Right(beside)
     }
 
     /// Whether a place lies in a block whose values another refused call hands it. That call
@@ -1016,6 +1083,28 @@ fn leaves(node: &Node, inside: bool) -> bool {
     }
 }
 
+/// The choices under which a file is right as far as any choice makes it so: a def, and the
+/// overloads to take in it. Code outside every def comes with no def.
+#[derive(Default)]
+pub(crate) struct Settled {
+    choices: Vec<(Range, Choice)>,
+    versions: HashMap<Range, Vec<usize>>,
+    /// Every def that stands in no other.
+    defs: Vec<Range>,
+}
+
+/// A refusal to weigh, and the choice under which it was found.
+struct Asked {
+    error: RubyDiagnostic,
+    under: Choice,
+}
+
+/// A choice that has nothing against a refused call, and what it brings in its place.
+struct Candidate {
+    choice: Choice,
+    beside: Beside,
+}
+
 /// Leaves out of the errors of a file the refusals that another overload answers. `type_check`
 /// types the file again and gives its errors, and `fits` says whether one value can have both
 /// types.
@@ -1023,14 +1112,21 @@ fn leaves(node: &Node, inside: bool) -> bool {
 /// A choice answers a refusal only where it leaves the other uses of the same value right: in
 /// `each_at(x) { |v| v.upcase; v.abs }` each of the two calls has an overload, and the block has
 /// none.
+///
+/// Where the refused call is right under a choice and a later one is right under none, the later
+/// one is reported in its place: `at(x).map(&:name).frist` is wrong at `frist`. A reader then
+/// sees what a known argument would show, and so does a tool that knows more of that call. Such a
+/// refusal is left out where it is not `sure`.
 pub(crate) fn leave_out(
     errors: &mut Vec<RubyDiagnostic>,
     root: &Node,
     source: &[u8],
     type_check: &mut dyn FnMut() -> Vec<RubyDiagnostic>,
     fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
-) {
-    let mut outcomes: HashMap<(Range, Choice), Outcome> = HashMap::new();
+) -> Settled {
+    let mut settled = Settled::default();
+    outer_defs(root, &mut settled.defs);
+    let mut outcomes: HashMap<Range, Vec<(Choice, Outcome)>> = HashMap::new();
     let first: HashSet<Place> = errors.iter().filter_map(place).collect();
     let calls: HashSet<Range> = errors
         .iter()
@@ -1039,8 +1135,18 @@ pub(crate) fn leave_out(
         .collect();
     let mut dropped: HashSet<Place> = HashSet::new();
     let mut known: HashMap<*const Node, Variables> = HashMap::new();
-    for error in errors.iter().filter(|e| by_choice(&e.kind)) {
-        let Some(own) = place(error) else { continue };
+    let mut asked: VecDeque<Asked> = errors
+        .iter()
+        .filter(|e| by_choice(&e.kind))
+        .map(|e| Asked {
+            error: e.clone(),
+            under: Choice::new(),
+        })
+        .collect();
+    let mut seen_places: HashSet<Place> = first.clone();
+    let mut brought: Vec<RubyDiagnostic> = Vec::new();
+    while let Some(Asked { error, under }) = asked.pop_front() {
+        let Some(own) = place(&error) else { continue };
         if dropped.contains(&own) {
             continue;
         }
@@ -1052,7 +1158,7 @@ pub(crate) fn leave_out(
             .unwrap_or(root);
         // Code outside every def is typed with no def at all.
         let part = if std::ptr::eq(scope, root) && !matches!(root.ty, "def" | "defs") {
-            Range::new(usize::MAX - 1, usize::MAX)
+            NO_DEF
         } else {
             scope.loc.expression.expect("a def has a place")
         };
@@ -1074,45 +1180,36 @@ pub(crate) fn leave_out(
             source,
             first: &first,
             calls: &calls,
-            call: refused_call(root, error),
+            call: refused_call(root, &error),
             at,
             around,
         };
+        let tried = outcomes.entry(part).or_default();
 
-        let mut waiting: VecDeque<Choice> = VecDeque::from([Choice::new()]);
-        let mut seen: HashSet<Choice> = HashSet::from([Choice::new()]);
+        // The choice that gets furthest in the statement goes first, so that five calls in a row
+        // take five steps and not each combination of them.
+        let mut waiting: Vec<(usize, Choice)> = vec![(0, under.clone())];
+        let mut seen: HashSet<Choice> = HashSet::from([under]);
         let mut readings = 0;
-        // The calls that some choice answers, and those that stand beside a choice that is
-        // right but for them.
         let mut answered: HashSet<Range> = HashSet::new();
-        let mut beside: Vec<Vec<Range>> = Vec::new();
-        let mut right = false;
-        while let Some(choice) = waiting.pop_front() {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut found: Option<Candidate> = None;
+        while let Some(next) = (0..waiting.len()).rev().max_by_key(|i| waiting[*i].0) {
+            let (_, choice) = waiting.remove(next);
             readings += 1;
             if readings > MOST_READINGS {
-                beside.clear();
+                candidates.clear();
                 break;
             }
-            let outcome = outcomes.entry((part, choice.clone())).or_insert_with(|| {
-                READING.with(|r| {
-                    *r.borrow_mut() = Some(Reading {
-                        scope: Some(part),
-                        choice: choice.clone(),
-                        versions: Rc::clone(&variables.versions),
-                        ..Reading::default()
-                    })
+            let index = tried
+                .iter()
+                .position(|(c, _)| *c == choice)
+                .unwrap_or_else(|| {
+                    let outcome = read(part, &choice, variables, type_check);
+                    tried.push((choice.clone(), outcome));
+                    tried.len() - 1
                 });
-                let errors = type_check();
-                let r = READING.with(|r| r.borrow_mut().take()).unwrap_or_default();
-                Outcome {
-                    errors,
-                    exhausted: r.exhausted,
-                    chosen: r.chosen,
-                    wanted: r.wanted.into_iter().collect(),
-                    nil_alone: r.nil_alone,
-                    parted: r.parted,
-                }
-            });
+            let outcome = &tried[index].1;
             if outcome.exhausted {
                 continue;
             }
@@ -1123,6 +1220,12 @@ pub(crate) fn leave_out(
                 .filter_map(|e| refused_call(root, e))
                 .collect();
             answered.extend(calls.difference(&here));
+            let reached = here
+                .iter()
+                .filter(|c| meets(**c, refusal.around))
+                .map(|c| c.end)
+                .min()
+                .unwrap_or(usize::MAX);
             // The refused call has a result for each member of its argument, and one of them has
             // to fit what the code does with it.
             let own = outcome.parted.iter().find(|p| p.range == refusal.own.0);
@@ -1130,7 +1233,7 @@ pub(crate) fn leave_out(
                 let mut other = choice.clone();
                 *other.entry(own.key.clone()).or_insert(0) += 1;
                 if seen.insert(other.clone()) {
-                    waiting.push_back(other);
+                    waiting.push((reached, other));
                 }
             }
             let verdict = if own.is_some_and(|p| !p.settled) {
@@ -1138,20 +1241,28 @@ pub(crate) fn leave_out(
             } else {
                 refusal.verdict(outcome, &choice)
             };
-            if !matches!(verdict, Verdict::Wrong)
+            if let Verdict::Right(mut beside) = verdict
                 && agrees(outcome, variables, &refusal.reach, source, fits)
             {
-                match verdict {
-                    Verdict::Beside(places) => beside.push(places),
-                    _ => {
-                        right = true;
-                        break;
-                    }
+                beside
+                    .apart
+                    .retain(|e| !is_answered(root, tried, e, &outcome.met));
+                let whole =
+                    beside.known.is_empty() && beside.with.is_empty() && beside.apart.is_empty();
+                let one = Candidate {
+                    choice: choice.clone(),
+                    beside,
+                };
+                if whole {
+                    found = Some(one);
+                    break;
                 }
+                candidates.push(one);
             }
             let mut texts: Vec<&Chosen> = Vec::new();
             for one in &outcome.chosen {
-                if refusal.reach.iter().any(|r| within(one.range, *r))
+                if !one.last
+                    && refusal.reach.iter().any(|r| within(one.range, *r))
                     && !texts
                         .iter()
                         .any(|t| t.key == one.key && t.taken == one.taken)
@@ -1163,20 +1274,171 @@ pub(crate) fn leave_out(
                 let mut other = choice.clone();
                 other.insert(one.key.clone(), one.taken + 1);
                 if seen.insert(other.clone()) {
-                    waiting.push_back(other);
+                    waiting.push((reached, other));
                 }
             }
         }
-        if right
-            || beside
-                .iter()
-                .any(|places| places.iter().all(|p| !answered.contains(p)))
-        {
-            dropped.insert(refusal.own);
+        // The furthest of the choices that make the call right and bring a refusal that no other
+        // choice answers.
+        let best = found.or_else(|| {
+            candidates
+                .into_iter()
+                .filter_map(|mut c| {
+                    let met = &tried.iter().find(|(t, _)| *t == c.choice)?.1.met;
+                    if c.beside.known.iter().any(|p| answered.contains(p))
+                        || c.beside
+                            .with
+                            .iter()
+                            .any(|e| is_answered(root, tried, e, met))
+                    {
+                        return None;
+                    }
+                    c.beside.apart.retain(|e| !is_answered(root, tried, e, met));
+                    Some(c)
+                })
+                .max_by_key(|c| {
+                    let brings = c.beside.with.iter().chain(&c.beside.apart);
+                    let count = brings.clone().count();
+                    let start = brings.filter_map(|e| e.location).map(|l| l.start).min();
+                    (start.unwrap_or(usize::MAX), std::cmp::Reverse(count))
+                })
+        });
+        let Some(best) = best else {
+            if !first.contains(&refusal.own) {
+                brought.push(error);
+            }
+            continue;
+        };
+        dropped.insert(refusal.own);
+        for e in best.beside.with.into_iter().chain(best.beside.apart) {
+            if sure(&e.kind) && place(&e).is_some_and(|p| seen_places.insert(p)) {
+                if by_choice(&e.kind) {
+                    asked.push_back(Asked {
+                        error: e,
+                        under: best.choice.clone(),
+                    });
+                } else {
+                    brought.push(e);
+                }
+            }
+        }
+        settled.take(part, best.choice, &variables.versions);
+    }
+    errors.retain(|e| !place(e).is_some_and(|p| dropped.contains(&p)));
+    if !brought.is_empty() {
+        errors.extend(brought);
+        errors.sort_by_key(|e| e.location.map(|l| l.start));
+    }
+    settled
+}
+
+fn outer_defs(node: &Node, found: &mut Vec<Range>) {
+    if matches!(node.ty, "def" | "defs") {
+        found.extend(node.loc.expression);
+        return;
+    }
+    for n in node.children.iter().filter_map(Value::node) {
+        outer_defs(n, found);
+    }
+}
+
+/// Whether some typing has nothing against a call that another one refuses.
+fn is_answered(root: &Node, tried: &[(Choice, Outcome)], error: &RubyDiagnostic, by: &Met) -> bool {
+    tried
+        .iter()
+        .any(|(_, o)| !o.exhausted && answers(root, o, error, by))
+}
+
+/// Types a part of the file under a choice.
+fn read(
+    part: Range,
+    choice: &Choice,
+    variables: &Variables,
+    type_check: &mut dyn FnMut() -> Vec<RubyDiagnostic>,
+) -> Outcome {
+    READING.with(|r| {
+        *r.borrow_mut() = Some(Reading {
+            scope: Some(part),
+            choice: choice.clone(),
+            versions: Rc::clone(&variables.versions),
+            ..Reading::default()
+        })
+    });
+    let errors = type_check();
+    let r = READING.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    Outcome {
+        errors,
+        exhausted: r.exhausted,
+        chosen: r.chosen,
+        wanted: r.wanted.into_iter().collect(),
+        met: r.met,
+        nil_passed: r.nil_passed,
+        parted: r.parted,
+    }
+}
+
+impl Settled {
+    /// Adds a choice for a part. What an earlier one says of a call stays: two refusals may be
+    /// answered by two choices, as in the two branches of an `if`.
+    fn take(&mut self, part: Range, choice: Choice, versions: &HashMap<Range, Vec<usize>>) {
+        let known = match self.choices.iter().position(|(p, _)| *p == part) {
+            Some(i) => &mut self.choices[i].1,
+            None => {
+                self.choices.push((part, Choice::new()));
+                &mut self.choices.last_mut().expect("one was pushed").1
+            }
+        };
+        for (key, taken) in choice {
+            known.entry(key).or_insert(taken);
+        }
+        self.versions
+            .extend(versions.iter().map(|(r, v)| (*r, v.clone())));
+    }
+
+    /// Whether every call takes the overload that it takes without the flag.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.choices.iter().all(|(_, c)| c.is_empty())
+    }
+
+    /// Takes the words of the settled typing for each refusal that it has too, since the document
+    /// says of the calls what that typing says.
+    pub(crate) fn reword(errors: &mut [RubyDiagnostic], typed: &[RubyDiagnostic]) {
+        let said: HashMap<Place, &RubyDiagnostic> =
+            typed.iter().filter_map(|e| Some((place(e)?, e))).collect();
+        for error in errors {
+            if let Some(own) = place(error).and_then(|p| said.get(&p)) {
+                *error = (*own).clone();
+            }
         }
     }
-    if !dropped.is_empty() {
-        errors.retain(|e| !place(e).is_some_and(|p| dropped.contains(&p)));
+
+    /// Runs a typing in which each call takes the overload that is settled for it.
+    pub(crate) fn typing<T>(self: &Rc<Self>, f: impl FnOnce() -> T) -> T {
+        // A panic ends the typing of the file, and the next file starts with no choice.
+        struct Over;
+        impl Drop for Over {
+            fn drop(&mut self) {
+                SETTLED.with(|s| *s.borrow_mut() = None);
+            }
+        }
+        let _over = Over;
+        SETTLED.with(|s| *s.borrow_mut() = Some(Rc::clone(self)));
+        f()
+    }
+
+    fn passed(&self, range: Range, method: &Entry, source: &[u8]) -> usize {
+        let of = |(_, choice): &(Range, Choice)| {
+            choice
+                .get(&key(range, method, source, &self.versions))
+                .copied()
+        };
+        let part = self.defs.iter().find(|d| within(range, **d));
+        let part = part.copied().unwrap_or(NO_DEF);
+        self.choices
+            .iter()
+            .find(|(p, _)| *p == part)
+            .and_then(of)
+            .unwrap_or(0)
     }
 }
 
