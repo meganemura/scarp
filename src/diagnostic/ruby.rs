@@ -236,6 +236,10 @@ pub enum Kind {
     DeprecatedReference {
         message: Option<String>,
     },
+    /// Not Steep's: a division that `narrow_values` shows to raise.
+    ZeroDivision {
+        method: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -310,7 +314,7 @@ impl Kind {
                 "kwsplat" => node.expression(),
                 t => panic!("UnexpectedKeywordArgument on {t}"),
             },
-            NoMethod { .. } => {
+            NoMethod { .. } | ZeroDivision { .. } => {
                 let loc = match node.ty {
                     "send" => {
                         let op = if has_operator(node.loc.kind) {
@@ -429,6 +433,7 @@ impl Kind {
             UndeclaredMethodDefinition { .. } => "UndeclaredMethodDefinition",
             MethodDefinitionInUndeclaredModule { .. } => "MethodDefinitionInUndeclaredModule",
             DeprecatedReference { .. } => "DeprecatedReference",
+            ZeroDivision { .. } => "ZeroDivision",
         }
     }
 }
@@ -623,6 +628,9 @@ impl RubyDiagnostic {
                 format!("Cannot find the declaration of global variable: `{name}`")
             }
             FallbackAny => "Cannot detect the type of the expression".into(),
+            ZeroDivision { method } => {
+                format!("`{method}` divides an Integer by 0, which raises ZeroDivisionError")
+            }
             UnsatisfiableConstraint {
                 method_type,
                 var,

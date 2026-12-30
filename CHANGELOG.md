@@ -6,6 +6,15 @@
 
 - `scarp check --narrow-ivars` narrows an instance variable from a test or a write of it, as Steep narrows a local: `@user.name` is not refused behind `return unless @user`, `if @user`, or `@user ||= User.new`. The variable has its declared type again behind a call, a block, a `yield`, or a thread that may write it, which Scarp reads from the project's Ruby files. Steep has no such rule, so a check with the flag reports less than Steep. Without the flag nothing changes. [docs/narrow-ivars.md](docs/narrow-ivars.md) says what the flag takes for granted.
 
+## [0.4.10] - 2026-12-30
+
+### Added
+
+- `scarp check --every-overload` leaves out a refusal that stands only on the overload that an untyped argument chose, where another overload that takes the call makes the code around it right. `v = box.at(x); v.upcase` with `(Integer) -> Integer | (String) -> String` and an untyped `x` is no longer refused, and `v.upcase; v.abs` still is, since one value is not both
+- `scarp check --split-arguments` types a call that no overload takes for an argument of a union type by each member of the union, and gives it the union of what those overloads return. `box.at(c ? 1 : "s")` is `Integer | String` in place of an `UnresolvedOverloading`
+- [docs/extensions.md](docs/extensions.md) lists the flags that go beyond Steep. Without them the output is the same as before
+- `scarp check --narrow-values` reports a method called on the nil that a read gives for sure, where the text shows the value: a key that a frozen constant does not hold (`RATES[:lwo] + 1`), a key of the wrong class (`{ "a" => 1 }[:a] + 1`), a place outside a list, `dig`, `merge`, `index`, and an element of an empty literal (`[].max + 1`). It also reports a division of an Integer by the literal 0. Steep says nothing of these, so the flag is off by default, and without it nothing changes
+
 ## [0.4.9] - 2026-12-27
 
 ### Fixed

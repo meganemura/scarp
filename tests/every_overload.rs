@@ -1,0 +1,126 @@
+//! `--every-overload` leaves out a refusal that stands only on the overload that an untyped
+//! argument chose, and keeps each that no overload makes right. `--split-arguments` types a call by
+//! each member of an argument of a union type. Without the flags, the refusals are Steep's.
+use std::process::Command;
+
+/// A body, and whether its refusal stays with `--every-overload`.
+const CHOICES: [(&str, bool); 16] = [
+    ("box.at(x).upcase", false),
+    ("box.at(1).upcase", true),
+    ("box.at(x).nope", true),
+    ("v = box.at(x); v.upcase", false),
+    ("v = box.at(x); v.upcase; v.nope", true),
+    ("v = box.at(x); w = v; w.upcase", false),
+    ("box.all(x).each { |one| one.upcase }", false),
+    ("box.all(x).each { |one| one.nope }", true),
+    ("box.all(x).each { |one| one.nope, other = 1, 2 }", true),
+    ("v = box.at(x); v = 1; v.upcase", true),
+    // One value is no String and Integer at once.
+    ("box.at(x).upcase + box.at(x).abs.to_s", true),
+    ("box.pair(box.at(x), box.at(x))", true),
+    ("[\"a\"].inject(\"\") { |sum, one| box.at(x) }", false),
+    ("[1].inject(0) { |sum, one| box.at(x).to_s }", true),
+    ("box.all(x).each(*[1, 2]) { 1 }", true),
+    ("box.at(\"s\").succ.nope", true),
+];
+
+/// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
+/// where the refusal stays.
+const PARTS: [(&str, Option<&str>); 4] = [
+    ("box.at(c ? 1 : \"s\")", Some("(::Integer | ::String)")),
+    ("box.held(text: c ? \"s\" : nil)", Some("(::Integer | nil)")),
+    ("box.at(c ? 1 : nil)", None),
+    ("box.at(c ? 1 : :s)", None),
+];
+
+const TYPES: &str = "class Box
+  def at: (Integer) -> Integer | (String) -> String
+  def all: (Integer) -> Integer | (String) -> Array[String]
+  def held: (text: String) -> Integer | (text: nil) -> nil
+  def pair: (Integer, String) -> void
+end
+";
+
+/// The document of a check of `bodies`, each in a def on a line of its own, or none where the
+/// signatures of Ruby are not installed.
+fn check(name: &str, bodies: &[&str], flags: &[&str]) -> Option<String> {
+    let dir = std::env::temp_dir().join(format!("scarp-{name}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let write = |file: &str, text: String| std::fs::write(dir.join(file), text).unwrap();
+    write(
+        "Steepfile",
+        "target :app do\n  check \"p.rb\"\n  signature \"p.rbs\"\nend\n".into(),
+    );
+    let defs: String = bodies
+        .iter()
+        .enumerate()
+        .map(|(i, body)| format!("def m{i}(box, x, c) = ({body})\n"))
+        .collect();
+    let sigs: String = (0..bodies.len())
+        .map(|i| format!("  def m{i}: (Box, untyped, bool) -> untyped\n"))
+        .collect();
+    write("p.rb", format!("class P\n{defs}end\n"));
+    write("p.rbs", format!("{TYPES}class P\n{sigs}end\n"));
+    let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
+        .args(["check", "--format=json", "--results"])
+        .args(flags)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    if said.contains("is not installed") {
+        eprintln!("skipped: {said}");
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The bodies with a refusal of a value or of a method, by their place in the list.
+fn refused(document: &str) -> Vec<usize> {
+    let mut found: Vec<usize> = document
+        .lines()
+        .filter(|l| l.contains("{\"code\":\"Ruby::") && !l.contains("MethodDefinitionMissing"))
+        .filter_map(|l| {
+            let line = l.split("\"start\":{\"line\":").nth(1)?;
+            line.split(',').next()?.parse::<usize>().ok()
+        })
+        .map(|line| line - 2)
+        .collect();
+    found.dedup();
+    found
+}
+
+#[test]
+fn a_refusal_goes_where_another_overload_makes_the_call_right() {
+    let bodies = CHOICES.map(|(body, _)| body);
+    let Some(plain) = check("every-overload-off", &bodies, &[]) else {
+        return;
+    };
+    let all: Vec<usize> = (0..bodies.len()).collect();
+    assert_eq!(refused(&plain), all, "{plain}");
+    let weighed = check("every-overload-on", &bodies, &["--every-overload"]).unwrap();
+    let stays: Vec<usize> = all.into_iter().filter(|i| CHOICES[*i].1).collect();
+    assert_eq!(refused(&weighed), stays, "{weighed}");
+}
+
+#[test]
+fn a_call_is_typed_by_the_members_of_a_union() {
+    let bodies = PARTS.map(|(body, _)| body);
+    let Some(plain) = check("split-off", &bodies, &[]) else {
+        return;
+    };
+    assert_eq!(refused(&plain), [0, 1, 2, 3], "{plain}");
+    let split = check("split-on", &bodies, &["--split-arguments"]).unwrap();
+    assert_eq!(refused(&split), [2, 3], "{split}");
+    for (i, (_, ty)) in PARTS.iter().enumerate() {
+        let Some(ty) = ty else { continue };
+        assert!(
+            split
+                .lines()
+                .any(|l| l.contains(&format!("\"name\":\"m{i}\"")) && l.contains(ty))
+                || split.contains(ty),
+            "{split}"
+        );
+    }
+}

@@ -89,7 +89,7 @@ fn untyped_value(typing: &Typing, node: &Node) -> bool {
         .is_ok_and(|t| t.to_string() == "untyped")
 }
 
-fn untyped_argument(typing: &Typing, node: &Node) -> bool {
+pub(crate) fn untyped_argument(typing: &Typing, node: &Node) -> bool {
     if crate::fixes::enabled() && crate::fixes::argument_shapes::uncertain(node) {
         return true;
     }

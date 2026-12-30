@@ -70,6 +70,7 @@ Without explicit paths, `--save-expectations` clears entries for files in the ta
 With them, it clears the entry of each signature file you do not name, as Steep does.
 
 `--format=json` is for tools that would otherwise run Steep in their own process: see [docs/json-output.md](docs/json-output.md).
+The flags that change what Steep would say, all off by default, are in [docs/extensions.md](docs/extensions.md).
 
 Scarp reads core and stdlib signatures from the project's locked rbs gem (4.2.0, 4.3.0, or 4.4.0).
 Without a lock on rbs it uses 4.3.0. A missing or unsupported locked version stops the check.
