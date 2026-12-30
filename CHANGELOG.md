@@ -13,6 +13,7 @@
 - `scarp check --every-overload` takes two arguments for one value only where they read the same local or are the same literal. A call may give another value each time: `at(rows.shift).abs; at(rows.shift).upcase` is no longer refused
 - `scarp check --every-overload` weighs the overloads of `Array(x)` too, so an element of it is as untyped as `x`
 - Below a `respond_to?` or a `defined?`, `scarp check --every-overload` leaves out a refusal only of the name that the test asks for. `rows_at(x).map { |row| row.nmae } if x.respond_to?(:each)` is refused
+- `scarp check --every-overload` follows code that tells one value from a list by its class: `x.is_a?(Integer) ? find(x).name : find(x).map(&:name)` is no longer refused, and a mistake behind `return rows.map(&:name) if rows.is_a?(Array)` is found
 - `scarp check --every-overload` finds the overloads of five and more calls joined in one expression
 
 ## [0.4.12] - 2026-12-30

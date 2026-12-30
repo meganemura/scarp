@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 141] = [
+const CHOICES: [(&str, bool); 150] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -279,6 +279,41 @@ const CHOICES: [(&str, bool); 141] = [
         "box.all(x).map { |one| one.nope if one.respond_to?(:nope) }",
         false,
     ),
+    // The code tells one value from the other by the class of the argument.
+    (
+        "x.is_a?(Integer) ? box.all(x).abs : box.all(x).map { |one| one.upcase }",
+        false,
+    ),
+    (
+        "return box.all(x).abs if x.is_a?(Integer); box.all(x).map(&:upcase)",
+        false,
+    ),
+    (
+        "x.is_a?(Integer) ? box.all(x).abs : box.all(x).map { |one| one.nope }",
+        true,
+    ),
+    (
+        "x.is_a?(Integer) ? box.all(x).nope : box.all(x).map { |one| one.upcase }",
+        true,
+    ),
+    // Or by the class of the result: no list gets behind the test.
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); v.nope",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.at(v).upcase",
+        true,
+    ),
+    (
+        "v = box.all(x); case v when Array then v.first else v.nope end",
+        true,
+    ),
+    ("v = box.all(x); v = 1 if v.is_a?(Array); v.nope", true),
+    (
+        "v = box.all(x); case v when Array then 1 else v.digits.map { |one| one.nope } end",
+        true,
+    ),
     // Each of five calls has to take another overload than its first.
     (
         "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(x.e) + \"-\"",
@@ -404,7 +439,11 @@ fn a_call_is_typed_by_the_members_of_a_union() {
 /// path and an Integer on the other, where `nope` is refused.
 #[test]
 fn a_call_has_the_types_that_go_with_its_refusal() {
-    let bodies = ["y = x; return box.at(y).upcase if c; v = box.at(y); v.nope"];
+    let bodies = [
+        "y = x; return box.at(y).upcase if c; v = box.at(y); v.nope",
+        // One value on both paths.
+        "v = box.at(x); return v.upcase if c; v.abs; v.succ.nope",
+    ];
     let Some(document) = check(
         "every-overload-paths",
         &bodies,
@@ -412,7 +451,7 @@ fn a_call_has_the_types_that_go_with_its_refusal() {
     ) else {
         return;
     };
-    assert_eq!(refused(&document), [0], "{document}");
+    assert_eq!(refused(&document), [0, 1], "{document}");
     assert!(
         document.contains("Type `::Integer` does not have method `nope`"),
         "{document}"

@@ -496,12 +496,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }) = &arg_type
                 {
                     let (t, f) = self.type_case_select(&receiver_type, name);
+                    let (none, rest) = self.where_none(name);
                     let (te, fe) = self.refine_node_type(
                         env,
                         receiver,
-                        &t.clone()
-                            .unwrap_or_else(|| self.factory.instance_type(name, None)),
-                        &f.clone().unwrap_or(Ty::Any),
+                        &t.clone().unwrap_or(none),
+                        &f.clone().unwrap_or(rest),
                     );
                     Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
                 } else {
@@ -528,12 +528,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     return None;
                 };
                 let (t, f) = self.type_case_select(&arg_type, name);
+                let (none, rest) = self.where_none(name);
                 let (te, fe) = self.refine_node_type(
                     env,
                     arg,
-                    &t.clone()
-                        .unwrap_or_else(|| self.factory.instance_type(name, None)),
-                    &f.clone().unwrap_or(Ty::Any),
+                    &t.clone().unwrap_or(none),
+                    &f.clone().unwrap_or(rest),
                 );
                 Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
             }
@@ -575,6 +575,17 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     t.update_type(Ty::Literal(Lit::Bool(false))),
                 ))
             }
+        }
+    }
+
+    /// The types of a value on the ways of a test for a class that no value gets to. Steep goes on
+    /// with an instance of the class and with an untyped value. `every_overload` asks what a value
+    /// does there, and none does anything.
+    fn where_none(&self, name: &crate::rbs::ast::TypeName) -> (Ty, Ty) {
+        if crate::every_overload::in_reading() {
+            (Ty::Bot, Ty::Bot)
+        } else {
+            (self.factory.instance_type(name, None), Ty::Any)
         }
     }
 

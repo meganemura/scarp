@@ -372,7 +372,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             .unwrap_or_else(|| panic!("the receiver type is a recursive alias: {recv_type}"));
         let private = receiver.is_none_or(|r| r.ty == "self");
 
-        if let Ty::Any = receiver_type {
+        let nowhere = matches!(receiver_type, Ty::Bot) && crate::every_overload::in_reading();
+        if nowhere || matches!(receiver_type, Ty::Any) {
+            crate::every_overload::ran(node, !nowhere);
             let constr = match node.ty {
                 "block" | "numblock" | "itblock" => {
                     let block_annotations = self.annotations_of(Some(node), self.nesting());
@@ -381,13 +383,15 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         .synthesize_children(node.child_node(0).expect("block call"), &[receiver]);
                     let params = BlockParams::from_node(block_params, &block_annotations);
                     let mut errors = Vec::new();
-                    constr.type_block_without_hint(
-                        node,
-                        &block_annotations,
-                        Some(&params),
-                        block_body,
-                        Some(&mut errors),
-                    );
+                    crate::every_overload::block_of(!nowhere, || {
+                        constr.type_block_without_hint(
+                            node,
+                            &block_annotations,
+                            Some(&params),
+                            block_body,
+                            Some(&mut errors),
+                        );
+                    });
                     for e in errors {
                         constr.add_error(e);
                     }
@@ -395,7 +399,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
                 _ => constr.synthesize_children(node, &[receiver]),
             };
-            let answer = crate::untyped_answers::of(&method_name, node);
+            let answer = if nowhere {
+                Some(Ty::Bot)
+            } else {
+                crate::untyped_answers::of(&method_name, node)
+            };
             let mut call =
                 MethodCall::untyped(node, self.context.call_context.clone(), &method_name);
             if let Some(ty) = &answer {
@@ -438,6 +446,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         |a: &&Node| crate::json_results::untyped_argument(&pair.constr.typing, a);
                     let known = arguments.iter().map(|a| !untyped(a)).collect();
                     crate::every_overload::met(node, known);
+                    // No value of the choice gets to a call that is given a `bot`.
+                    let bot = |a: &&Node| matches!(pair.constr.typing.type_of(a), Ok(Ty::Bot));
+                    crate::every_overload::ran(node, !arguments.iter().any(bot));
                 }
                 pair
             }
@@ -859,24 +870,37 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
         let passed = crate::every_overload::forced(node, method, &self.source().text);
-        for (index, overload) in method
-            .overloads
-            .iter()
-            .flat_map(|os| os.iter())
-            .enumerate()
-            .skip(passed)
-        {
-            let (call, constr) = self.try_overload(
-                node,
-                method_name,
-                receiver_type,
-                overload,
-                arguments,
-                block_params,
-                block_body,
-                tapp,
-                hint,
-            );
+        let mut passed_over = false;
+        for (index, overload) in method.overloads.iter().flat_map(|os| os.iter()).enumerate() {
+            let typed = || {
+                self.try_overload(
+                    node,
+                    method_name,
+                    receiver_type,
+                    overload,
+                    arguments,
+                    block_params,
+                    block_body,
+                    tapp,
+                    hint,
+                )
+            };
+            // A choice says nothing of a call with the same text whose arguments have a type there,
+            // as `at(x)` behind `x.is_a?(String)`.
+            let (call, constr) = if index < passed {
+                let given = crate::every_overload::aside(|| {
+                    let (call, constr) = typed();
+                    let open = call.is_typed() && constr.open(arguments);
+                    passed_over |= open;
+                    ((call, constr), !open)
+                });
+                match given {
+                    Some(given) => given,
+                    None => continue,
+                }
+            } else {
+                typed()
+            };
             if call.is_typed() {
                 if crate::every_overload::in_reading() {
                     constr.note_choice(node, method, arguments, index);
@@ -887,7 +911,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             }
             fails.push((call, constr));
         }
-        if passed > 0 {
+        if passed_over {
             crate::every_overload::exhausted();
         }
         if crate::every_overload::splits()
@@ -979,13 +1003,17 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
+    /// Whether an argument is untyped.
+    fn open(&self, arguments: &[&'a Node]) -> bool {
+        arguments
+            .iter()
+            .any(|a| crate::json_results::untyped_argument(&self.typing, a))
+    }
+
     /// Tells `every_overload` of a call whose overload an untyped argument chose.
     fn note_choice(&self, node: &'a Node, method: &Entry, arguments: &[&'a Node], index: usize) {
         let several = method.overloads.as_ref().is_some_and(|os| os.len() > 1);
-        let open = arguments
-            .iter()
-            .any(|a| crate::json_results::untyped_argument(&self.typing, a));
-        if several && open {
+        if several && self.open(arguments) {
             crate::every_overload::took(node, method, &self.source().text, index);
         }
     }

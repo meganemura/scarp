@@ -76,7 +76,7 @@ struct Chosen {
 }
 
 /// One typing of a part of a file under a choice.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Reading {
     /// The part that is typed. A def outside it is passed over.
     scope: Option<Range>,
@@ -88,6 +88,10 @@ struct Reading {
     /// The type that the overload taken asks of each untyped argument, by its range.
     wanted: HashMap<Range, Ty>,
     met: Met,
+    /// Each call, and whether some value gets to it.
+    ran: HashMap<Range, bool>,
+    /// How many blocks around stand at calls that no value gets to.
+    idle: usize,
     /// Where a value may be nil, and the typing goes on with what else it may be.
     nil_passed: HashSet<Range>,
     /// Where nothing that a value may be answers a method.
@@ -252,6 +256,33 @@ pub(crate) fn met(node: &Node, known: Vec<bool>) {
     if let Some(range) = call_range(node) {
         reading(|r| r.met.insert(range, known));
     }
+}
+
+/// Notes a call, and whether some value gets to it.
+pub(crate) fn ran(node: &Node, some: bool) {
+    if let Some(range) = call_range(node) {
+        reading(|r| *r.ran.entry(range).or_default() |= some && r.idle == 0);
+    }
+}
+
+/// Types the block of a call, and notes whether some value gets to the call.
+pub(crate) fn block_of(some: bool, f: impl FnOnce()) {
+    let idle = usize::from(!some);
+    reading(|r| r.idle += idle);
+    f();
+    reading(|r| r.idle -= idle);
+}
+
+/// Types a call by an overload that the choice passes over, and forgets what that noted unless the
+/// call is to be typed so after all.
+pub(crate) fn aside<T>(f: impl FnOnce() -> (T, bool)) -> Option<T> {
+    let before = READING.with(|r| r.borrow().clone());
+    let (value, stays) = f();
+    if stays {
+        return Some(value);
+    }
+    READING.with(|r| *r.borrow_mut() = before);
+    None
 }
 
 /// Notes a place where a value may be nil and is right for all else that it may be. Code rules a
@@ -796,6 +827,7 @@ struct Outcome {
     chosen: Vec<Chosen>,
     wanted: Vec<(Range, Ty)>,
     met: Met,
+    ran: HashMap<Range, bool>,
     nil_passed: HashSet<Range>,
     lacking: HashSet<Range>,
     parted: Vec<Parted>,
@@ -869,6 +901,13 @@ impl<'n> Refusal<'_, 'n> {
     fn verdict(&self, outcome: &Outcome, choice: &Choice) -> Verdict {
         // The refused call itself may still meet a nil.
         if outcome.nil_passed.contains(&self.own.0) {
+            return Verdict::Wrong;
+        }
+        // Behind `return v.first if v.is_a?(Array)` no list is left, so one has nothing to say there.
+        if self
+            .call
+            .is_some_and(|c| outcome.ran.get(&c) == Some(&false))
+        {
             return Verdict::Wrong;
         }
         let mut beside = Beside::default();
@@ -1351,6 +1390,21 @@ pub(crate) fn leave_out(
             }
         }
     }
+    // A def may use one value as a list on one path and as one row on the other. A choice that
+    // refuses the other path, where nothing is reported, gives no types.
+    settled.choices.retain(|(_, choice)| {
+        !outcomes
+            .values()
+            .flatten()
+            .filter(|(c, _)| c == choice)
+            .any(|(_, o)| {
+                o.errors.iter().any(|e| {
+                    by_choice(&e.kind)
+                        && place(e).is_some_and(|p| !seen_places.contains(&p))
+                        && sure(e, o, fits)
+                })
+            })
+    });
     errors.retain(|e| !place(e).is_some_and(|p| dropped.contains(&p)));
     if !brought.is_empty() {
         errors.extend(brought);
@@ -1389,6 +1443,7 @@ fn read(
         chosen: r.chosen,
         wanted: r.wanted.into_iter().collect(),
         met: r.met,
+        ran: r.ran,
         nil_passed: r.nil_passed,
         lacking: r.lacking,
         parted: r.parted,
