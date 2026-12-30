@@ -11,7 +11,10 @@ use crate::ruby::source::Source;
 use crate::services::type_check::{RubyChecker, TypeCheck};
 
 use super::{Subtyping, type_check_with_cache, type_check_with_cursors};
+use crate::types::Ty;
+use crate::types::subtyping::Constraints;
 use crate::types::subtyping::cache::Cache;
+use crate::types::subtyping::relation::Relation;
 
 pub struct Checker;
 
@@ -33,6 +36,26 @@ impl RubyChecker for Checker {
                 let typing = type_check_with_cache(source, &sub, constant_resolver, None, cache);
                 let mut errors = typing.errors().clone();
                 let root = source.node.as_deref();
+                if crate::every_overload::enabled()
+                    && let Some(root) = root
+                {
+                    // As with the cursors below: a cache and a counter of its own.
+                    let after = crate::types::Ty::swap_fresh_counter(counter);
+                    let mut own = Cache::default();
+                    let mut check = crate::types::subtyping::check::Check::new(hierarchy);
+                    crate::every_overload::leave_out(
+                        &mut errors,
+                        root,
+                        &source.text,
+                        &mut || {
+                            type_check_with_cache(source, &sub, constant_resolver, None, &mut own)
+                                .errors()
+                                .clone()
+                        },
+                        &mut |a, b| one_value_fits(&mut check, a, b),
+                    );
+                    crate::types::Ty::swap_fresh_counter(after);
+                }
                 let mut facts = crate::json_facts::recording().then(|| {
                     crate::json_facts::typing_facts(root, &typing, crate::json_facts::call_sites())
                 });
@@ -83,4 +106,27 @@ impl RubyChecker for Checker {
             .ok()
         })
     }
+}
+
+/// Whether some member of one type is of some member of the other, so one value can have both.
+fn one_value_fits(check: &mut crate::types::subtyping::check::Check<'_>, a: &Ty, b: &Ty) -> bool {
+    let members = |ty: &Ty| match ty {
+        Ty::Union(arms) => arms.to_vec(),
+        _ => vec![ty.clone()],
+    };
+    let mut below = |sub: &Ty, sup: &Ty| {
+        check
+            .check(
+                Relation::new(sub.clone(), sup.clone()),
+                &mut Constraints::empty(),
+                Ty::SelfType,
+                None,
+                None,
+            )
+            .success()
+    };
+    let others = members(b);
+    members(a)
+        .iter()
+        .any(|x| others.iter().any(|y| below(x, y) || below(y, x)))
 }

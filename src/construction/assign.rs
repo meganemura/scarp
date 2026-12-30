@@ -7,6 +7,7 @@
 
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{ConstantKind, Kind, RubyDiagnostic};
+use crate::every_overload::ELEMENT;
 use crate::rbs::ast::TypeName;
 use crate::ruby::ast::{Node, Value};
 use crate::ruby::node_helper::{each_descendant_node, module_name_from_node};
@@ -136,6 +137,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 "ivasgn" => constr = constr.ivasgn(asgn_node, ty.clone()).constr,
                 "gvasgn" => constr = constr.gvasgn(asgn_node, ty.clone()).constr,
                 "mlhs" => constr = constr.type_masgn_type(asgn_node, Some(&ty), optional)?,
+                "send" if crate::every_overload::in_reading() => {
+                    // Steep does not ask whether the writer is there. A reading that makes a
+                    // refusal go has to: `one.nmae, other = 1, 2` is right for no value.
+                    let value: &'a Node =
+                        self.alloc(Node::new(ELEMENT, vec![], asgn_node.loc.clone()));
+                    let mut children = asgn_node.children.clone();
+                    children.push(Value::Node(value.clone().into()));
+                    let call: &'a Node =
+                        self.alloc(Node::new("send", children, asgn_node.loc.clone()));
+                    constr = constr.synthesize(call, None, false).constr;
+                    constr = constr.add_typing(asgn_node, Ty::Any).constr;
+                }
                 _ => {
                     constr = constr
                         .synthesize_children(asgn_node, &[])

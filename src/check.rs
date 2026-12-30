@@ -44,6 +44,10 @@ pub struct Options {
     pub fixes: bool,
     /// `exact_joins::FLAG`: joins that keep untyped. Off by default.
     pub exact_joins: bool,
+    /// `every_overload::FLAG`: leaves out a refusal that another overload answers. Off by default.
+    pub every_overload: bool,
+    /// `every_overload::SPLIT_FLAG`: a call typed by each member of a union argument. Off by default.
+    pub split_arguments: bool,
     /// `narrow_values::FLAG`: reads of values the text shows. Off by default.
     pub narrow_values: bool,
     /// `untyped_answers::FLAG`: what a call by a name on an untyped value gives. None by default.
@@ -700,6 +704,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::json_results::enable(options.json && options.results);
     crate::fixes::enable(options.fixes);
     crate::exact_joins::enable(options.exact_joins);
+    crate::every_overload::enable(options.every_overload, options.split_arguments);
     crate::narrow_values::enable(options.narrow_values);
     if options.narrow_values {
         crate::narrow_values::count_writes(
