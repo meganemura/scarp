@@ -474,6 +474,64 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
+    /// The call on the classes of the receiver beside nil, where nil alone lacks the method. The
+    /// refusal is reported and recorded as it is without `past_nil`.
+    #[allow(clippy::too_many_arguments)]
+    fn past_nil(
+        &self,
+        node: &'a Node,
+        interface: &crate::types::shape::Shape,
+        receiver: Option<&'a Node>,
+        receiver_type: &Ty,
+        method_name: &str,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> Option<Pair<'c, 'a>> {
+        let Ty::Union(members) = receiver_type else {
+            return None;
+        };
+        if !crate::past_nil::enabled() || !members.contains(&Ty::Nil) {
+            return None;
+        }
+        let rest = self.factory().unwrap_optional(receiver_type)?;
+        let private = receiver.is_none_or(|r| r.ty == "self");
+        let known = self.calculate_interface(&rest, private)?;
+        known.methods.get(method_name, self.hierarchy())?;
+        let pair = self.type_send_interface(
+            node,
+            &known,
+            receiver,
+            &rest,
+            method_name,
+            arguments,
+            block_params,
+            block_body,
+            tapp,
+            hint,
+        );
+        let error = RubyDiagnostic::new(
+            node,
+            Kind::NoMethod {
+                ty: interface.ty.clone(),
+                method: method_name.to_string(),
+            },
+        );
+        self.add_error(error.clone());
+        let mut call = MethodCall::no_method(
+            node,
+            self.context.call_context.clone(),
+            method_name,
+            receiver_type.clone(),
+            error,
+        );
+        call.return_type = pair.ty();
+        self.typing.add_call(node, call);
+        Some(pair)
+    }
+
     /// `type_send_interface(node, interface:, receiver:, receiver_type:,
     /// method_name:, arguments:, block_params:, block_body:, tapp:, hint:)`.
     #[allow(clippy::too_many_arguments)]
@@ -513,6 +571,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             });
         let Some(method) = chosen.or_else(|| interface.methods.get(method_name, self.hierarchy()))
         else {
+            if let Some(pair) = self.past_nil(
+                node,
+                interface,
+                receiver,
+                receiver_type,
+                method_name,
+                arguments,
+                block_params,
+                block_body,
+                tapp,
+                hint,
+            ) {
+                return pair;
+            }
             let mut skips = vec![receiver];
             if node.ty == "block" {
                 skips.push(node.child_node(0));

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scarp check --past-nil` gives a call that is refused for a nil the type of the other classes, so what follows it is checked: `user.name.upcsae` with `User?` names the nil and the misspelled method. Without the flag nothing changes
+
 ### Changed
 
 - `scarp check --every-overload` types a def with the overloads that make it right the furthest, and reports what is wrong there. `rows_at(x).map { |row| row.nmae }` is refused at `nmae`, and no longer at `map`. The calls in the JSON document that reach such a refusal have the types of that typing. A refusal behind the call is left out where a value may be nil, or one of several classes and the call is right for some of them, since the code around may know which it is
