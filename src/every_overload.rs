@@ -817,10 +817,7 @@ impl<'n> Refusal<'_, 'n> {
         let in_block = to[..common]
             .iter()
             .any(|n| matches!(n.ty, "block" | "numblock" | "itblock"));
-        in_block
-            || !to[fork..]
-                .windows(2)
-                .any(|pair| only_sometimes(pair[0], pair[1]))
+        in_block || !sometimes(&to[fork..])
     }
 
     /// Whether the first of the two places stands in a branch that leaves:
@@ -834,11 +831,7 @@ impl<'n> Refusal<'_, 'n> {
         if place.is_some_and(|p| p.start < self.own.0.start) {
             std::mem::swap(&mut first, &mut second);
         }
-        leaves_early(first)
-            || first
-                .windows(2)
-                .any(|pair| only_sometimes(pair[0], pair[1]))
-                && left_between(first, second)
+        leaves_early(first) || sometimes(first) && left_between(first, second)
     }
 
     /// How many nodes the ways to both places share.
@@ -859,15 +852,14 @@ impl<'n> Refusal<'_, 'n> {
         let parent = to[common - 1];
         let condition = |n: &Node| parent.child_node(0).is_some_and(|c| std::ptr::eq(c, n));
         match parent.ty {
-            // The right side of `text && v.upcase || v.abs` runs where the left gave nothing. Both
-            // sides of `v.empty? || v.abs` run.
+            // The right side of `text && v.upcase || v.abs` runs where the left gave nothing.
             "or" => {
                 let left = if condition(a) { &self.path } else { to };
-                left[common..]
-                    .windows(2)
-                    .any(|pair| only_sometimes(pair[0], pair[1]))
+                sometimes(&left[common..])
             }
-            "if" | "case" | "case_match" | "rescue" => !condition(a) && !condition(b),
+            "if" | "case" | "case_match" => !condition(a) && !condition(b),
+            // `v.upcase rescue v.abs`: the second answers for the first.
+            "rescue" => true,
             _ => false,
         }
     }
@@ -898,13 +890,20 @@ fn only_sometimes(node: &Node, part: &Node) -> bool {
 /// Whether a way, from the node that two places share, leads through code that ends what the
 /// node stands in, so that what follows does not run after it.
 fn leaves_early(way: &[&Node]) -> bool {
-    // `next` and `break` end the block or the loop that they stand in, and no more.
-    let mut inside = false;
+    // What an `ensure` holds runs after a `return` in the body too.
+    if way.first().is_some_and(|n| n.ty == "ensure") {
+        return false;
+    }
+    let mut end = End {
+        inside: false,
+        guarded: sometimes(way),
+    };
     for n in way.iter().skip(1) {
-        if leaves(n, inside) {
+        if end.at(n) {
             return true;
         }
-        inside |= matches!(
+        // `next` and `break` end the block or the loop that they stand in, and no more.
+        end.inside |= matches!(
             n.ty,
             "block"
                 | "numblock"
@@ -917,6 +916,11 @@ fn leaves_early(way: &[&Node]) -> bool {
         );
     }
     false
+}
+
+/// Whether only some runs come to the end of a way.
+fn sometimes(way: &[&Node]) -> bool {
+    way.windows(2).any(|pair| only_sometimes(pair[0], pair[1]))
 }
 
 /// Whether a statement between two places of one body may leave it. What runs under a condition
@@ -934,38 +938,56 @@ fn left_between(first: &[&Node], second: &[&Node]) -> bool {
         .take_while(|n| !std::ptr::eq(*n, *b))
         .any(|n| {
             let mut found = false;
-            walk(n, &mut |n| found |= leaves(n, false));
+            let end = End {
+                inside: false,
+                guarded: false,
+            };
+            walk(n, &mut |n| found |= end.at(n));
             found
         })
 }
 
-/// Whether nothing runs after a node.
-fn leaves(node: &Node, inside: bool) -> bool {
-    match node.ty {
-        "return" => true,
-        "next" | "break" | "redo" | "retry" => !inside,
-        "send" => {
-            node.child_node(0).is_none_or(|on| {
-                on.ty == "const"
-                    && matches!(on.children.get(1), Some(Value::Sym(name)) if name == "Kernel")
-            }) && matches!(
-                node.children.get(1),
-                Some(Value::Sym(name))
-                    if matches!(name.as_str(), "raise" | "fail" | "throw" | "exit" | "abort")
-            )
+/// What ends the code that two places stand in.
+struct End {
+    /// Within a block or a loop of its own.
+    inside: bool,
+    /// Under a condition. `redirect_to(order) and return if order` is written to leave, while
+    /// `order.save and return` alone goes on where `save` gives false.
+    guarded: bool,
+}
+
+impl End {
+    /// Whether nothing runs after a node.
+    fn at(&self, node: &Node) -> bool {
+        match node.ty {
+            "return" => true,
+            "next" | "break" | "redo" | "retry" => !self.inside,
+            "send" => {
+                let on_self = node.child_node(0).is_none_or(|on| {
+                    on.ty == "const"
+                        && matches!(on.children.get(1), Some(Value::Sym(name)) if name == "Kernel")
+                });
+                on_self
+                    && matches!(
+                        node.children.get(1),
+                        Some(Value::Sym(name))
+                            if matches!(name.as_str(), "raise" | "fail" | "throw" | "exit" | "abort")
+                    )
+            }
+            "begin" | "kwbegin" | "when" | "in_pattern" | "resbody" => node
+                .children
+                .iter()
+                .rev()
+                .find_map(Value::node)
+                .is_some_and(|n| self.at(n)),
+            "rescue" | "ensure" => node.child_node(0).is_some_and(|n| self.at(n)),
+            "and" => self.guarded && node.child_node(1).is_some_and(|n| self.at(n)),
+            "if" => {
+                let branch = |n| node.child_node(n).is_some_and(|n| self.at(n));
+                branch(1) && branch(2)
+            }
+            _ => false,
         }
-        "begin" | "kwbegin" | "when" | "in_pattern" | "resbody" => node
-            .children
-            .iter()
-            .rev()
-            .find_map(Value::node)
-            .is_some_and(|n| leaves(n, inside)),
-        "rescue" | "ensure" => node.child_node(0).is_some_and(|n| leaves(n, inside)),
-        "if" => {
-            let branch = |n| node.child_node(n).is_some_and(|n| leaves(n, inside));
-            branch(1) && branch(2)
-        }
-        _ => false,
     }
 }
 

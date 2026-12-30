@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 70] = [
+const CHOICES: [(&str, bool); 80] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -117,6 +117,38 @@ const CHOICES: [(&str, bool); 70] = [
     ("v = box.at(x); [1].each { next v.upcase }; v.abs", true),
     ("box.each(x) { |v| v.upcase.empty? || v.abs }", true),
     ("v = box.at(x); v.upcase and return; v.abs", true),
+    // `and return` leaves where it stands under a condition.
+    (
+        "v = box.at(x); puts(v.upcase) and return if c; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); puts(v.abs) and return if c; v.upcase",
+        false,
+    ),
+    (
+        "v = box.at(x); if c then w = v.upcase; w and return end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); if c then w = v.abs; w and return end; v.upcase",
+        false,
+    ),
+    ("v = box.at(x); c and v.upcase and return; v.abs", false),
+    (
+        "v = box.at(x); [1].each { v.upcase and next if c; v.abs }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs and next if c; v.upcase }",
+        false,
+    ),
+    ("v = box.at(x); v.upcase rescue v.abs", false),
+    ("v = box.at(x); v.abs rescue v.upcase", false),
+    (
+        "v = box.at(x); begin; return v.upcase; ensure; v.abs; end",
+        true,
+    ),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
