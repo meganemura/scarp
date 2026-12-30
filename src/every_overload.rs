@@ -86,7 +86,7 @@ struct Reading {
     chosen: Vec<Chosen>,
     /// The type that the overload taken asks of each untyped argument, by its range.
     wanted: HashMap<Range, Ty>,
-    /// The calls that some overload takes for each value but a nil.
+    /// Where a refusal says that a value may be nil, and is right for each other value.
     nil_alone: HashSet<Range>,
     parted: Vec<Parted>,
 }
@@ -225,9 +225,9 @@ pub(crate) fn member(node: &Node, method: &Entry, source: &[u8], results: usize)
     .flatten()
 }
 
-/// A call that some overload takes for each value but a nil.
-pub(crate) fn nil_alone(node: &Node) {
-    if let Some(range) = node.loc.expression {
+/// The place of a refusal that says that a value may be nil, and is right for each other value.
+pub(crate) fn nil_alone(place: Option<Range>) {
+    if let Some(range) = place {
         reading(|r| r.nil_alone.insert(range));
     }
 }
@@ -437,6 +437,8 @@ struct Variables<'n> {
     /// What tells apart two calls with one text: which variables they read, and how often each
     /// was written before.
     versions: Rc<HashMap<Range, Vec<usize>>>,
+    /// The values that may be another one each time the code reads them.
+    changing: HashSet<Range>,
     count: usize,
 }
 
@@ -450,10 +452,14 @@ impl<'n> Variables<'n> {
         let mut versions = HashMap::new();
         for child in scope.children.iter().filter_map(Value::node) {
             walk(child, &mut |n| {
-                if matches!(n.ty, "send" | "csend" | "super" | "lvar" | "ivar")
-                    && let Some(range) = n.loc.expression
-                {
+                let Some(range) = n.loc.expression else {
+                    return;
+                };
+                if matches!(n.ty, "send" | "csend" | "super" | "lvar" | "ivar") {
                     versions.insert(range, all.version(n, range));
+                }
+                if !steady(n) {
+                    all.changing.insert(range);
                 }
             });
         }
@@ -553,6 +559,17 @@ impl<'n> Variables<'n> {
                 read.extend([*id, before]);
             }
         });
+        let arguments = usize::from(node.ty != "super") * 2;
+        if matches!(node.ty, "send" | "csend" | "super")
+            && !node
+                .children
+                .iter()
+                .skip(arguments)
+                .filter_map(Value::node)
+                .all(steady)
+        {
+            read.extend([range.start, range.end, 0]);
+        }
         read
     }
 
@@ -614,9 +631,47 @@ impl<'n> Variables<'n> {
                 _ => break,
             }
         }
-        let version = self.versions.get(&at).cloned().unwrap_or_default();
+        let mut version = self.versions.get(&at).cloned().unwrap_or_default();
+        if self.changing.contains(&at) {
+            version.extend([at.start, at.end, 0]);
+        }
         (source[at.start..at.end].to_vec(), version)
     }
+}
+
+/// Whether a node gives the same value wherever its text stands, as long as no local in it is
+/// written. A call may give another one each time: `at(rows.shift).abs; at(rows.shift).upcase`.
+fn steady(node: &Node) -> bool {
+    matches!(
+        node.ty,
+        "lvar"
+            | "const"
+            | "cbase"
+            | "self"
+            | "nil"
+            | "true"
+            | "false"
+            | "int"
+            | "float"
+            | "rational"
+            | "complex"
+            | "str"
+            | "dstr"
+            | "sym"
+            | "dsym"
+            | "regexp"
+            | "regopt"
+            | "irange"
+            | "erange"
+            | "array"
+            | "hash"
+            | "kwargs"
+            | "pair"
+            | "splat"
+            | "kwsplat"
+            | "block_pass"
+            | "begin"
+    ) && node.children.iter().filter_map(Value::node).all(steady)
 }
 
 /// Whether a test of the name around a call says that the value may answer it.
@@ -635,18 +690,22 @@ fn asked_first(path: &[&Node], source: &[u8]) -> bool {
     })
 }
 
+fn holds_nil(ty: &Ty) -> bool {
+    matches!(ty, Ty::Nil) || nil_among(ty)
+}
+
+/// Whether a type is a union with nil.
+pub(crate) fn nil_among(ty: &Ty) -> bool {
+    matches!(ty, Ty::Union(arms) if arms.iter().any(|a| matches!(a, Ty::Nil)))
+}
+
 /// Whether the refusal is of a nil among the values, which another test of the code may rule out.
 fn on_nil(kind: &Kind) -> bool {
-    let nil = |ty: &Ty| match ty {
-        Ty::Nil => true,
-        Ty::Union(arms) => arms.iter().any(|a| matches!(a, Ty::Nil)),
-        _ => false,
-    };
     match kind {
-        Kind::NoMethod { ty, .. } => nil(ty),
+        Kind::NoMethod { ty, .. } => holds_nil(ty),
         Kind::ArgumentTypeMismatch {
             actual, expected, ..
-        } => nil(actual) && !nil(expected),
+        } => holds_nil(actual) && !holds_nil(expected),
         _ => false,
     }
 }
@@ -699,6 +758,9 @@ impl<'n> Refusal<'_, 'n> {
         for e in &outcome.errors {
             let Some(new) = place(e) else { continue };
             if new == self.own {
+                if outcome.nil_alone.contains(&new.0) {
+                    continue;
+                }
                 return Verdict::Wrong;
             }
             if !against(&e.kind) {
@@ -740,7 +802,9 @@ impl<'n> Refusal<'_, 'n> {
                             .and_then(|b| b.loc.expression)
                             .is_some_and(|b| within(new.0, b) && !within(self.own.0, b))
                 });
-                if nested && on_nil(&e.kind) {
+                // A tool that knows more than the types may see that a nil does not come, as in
+                // `rows.reject(&:nil?)`, and the refusal would keep it from asking.
+                if outcome.nil_alone.contains(&new.0) || nested && on_nil(&e.kind) {
                     continue;
                 }
                 return Verdict::Wrong;

@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 98] = [
+const CHOICES: [(&str, bool); 120] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -197,6 +197,47 @@ const CHOICES: [(&str, bool); 98] = [
         "v = box.at(x); w = (v.upcase rescue nil); w || v.abs",
         false,
     ),
+    // A tool that knows more than the types may rule a nil out, so it says nothing here.
+    ("box.all(x).first.upcase", false),
+    ("box.all(x).first.nope", true),
+    ("box.all(x)[0, 2].map(&:upcase)", false),
+    (
+        "box.all(x).map { |one| c ? one : nil }.compact.map(&:upcase)",
+        false,
+    ),
+    (
+        "box.all(x).map { |one| c ? one : nil }.reject(&:nil?).map(&:upcase)",
+        false,
+    ),
+    (
+        "v = box.all(x); return if v.empty?; v.max_by(&:size).upcase",
+        false,
+    ),
+    ("box.maybe(x).upcase", false),
+    ("box.some(box.maybe(x))", false),
+    ("box.maybe(x).nope", true),
+    ("v = box.all(x); v.max_by(&:size).nope", true),
+    ("box.all(x).map { |one| c ? one : nil }.map(&:nope)", true),
+    ("box.pair(1, box.maybe(x))", false),
+    ("box.held(text: box.all(x).max_by(&:size)).abs", false),
+    // Here a nil is all that comes.
+    ("box.none(x).upcase", true),
+    // A call may give another value each time.
+    ("v = box.at(x.shift).abs; w = box.at(x.shift).upcase", false),
+    ("v = box.at([x.pop]).abs; w = box.at(x.pop).upcase", true),
+    (
+        "v = box.at(@x).abs; box.names; w = box.at(@x).upcase",
+        false,
+    ),
+    ("v = box.at(x).abs; w = box.at(x).upcase", true),
+    (
+        "v = box.at(x).abs; x = x.shift; w = box.at(x).upcase",
+        false,
+    ),
+    // The elements of a list that wraps an untyped value are untyped.
+    ("box.at(Array(x).first).upcase", false),
+    ("Array(x).each { |one| box.at(one).upcase }", false),
+    ("Array(x).nope", true),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
@@ -219,6 +260,8 @@ const TYPES: &str = "class Box
   def names: () -> Array[String]
   def each: (Integer) { (Integer) -> untyped } -> Integer | (String) { (String) -> untyped } -> String
   def give: (Integer) { (Integer) -> Integer } -> Integer | (String) { (String) -> String } -> String
+  def maybe: (Integer) -> Integer | (String) -> String?
+  def none: (Integer) -> Integer | (String) -> nil
   def clean: (String) -> String | (nil) -> nil
 end
 ";

@@ -521,19 +521,23 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     );
                 }
             }
+            let error = RubyDiagnostic::new(
+                node,
+                Kind::NoMethod {
+                    ty: interface.ty.clone(),
+                    method: method_name.to_string(),
+                },
+            );
+            if self.nil_lacks(receiver_type, method_name) {
+                crate::every_overload::nil_alone(error.location);
+            }
             return constr.add_call(
                 MethodCall::no_method(
                     node,
                     self.context.call_context.clone(),
                     method_name,
                     receiver_type.clone(),
-                    RubyDiagnostic::new(
-                        node,
-                        Kind::NoMethod {
-                            ty: interface.ty.clone(),
-                            method: method_name.to_string(),
-                        },
-                    ),
+                    error,
                 ),
                 None,
             );
@@ -887,16 +891,22 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
-    /// Tells `every_overload` of a call whose overload an untyped argument chose. `Array(x)` is
-    /// left out: its first overload is the empty list of a nil, and what the others give says
-    /// nothing of the values that code puts into the list.
+    /// Whether each value of a type but its nil answers a method. Only `every_overload` asks.
+    fn nil_lacks(&self, ty: &Ty, method_name: &str) -> bool {
+        crate::every_overload::in_reading()
+            && crate::every_overload::nil_among(ty)
+            && self
+                .calculate_interface(&self.unwrap(ty), false)
+                .is_some_and(|i| i.methods.get(method_name, self.hierarchy()).is_some())
+    }
+
+    /// Tells `every_overload` of a call whose overload an untyped argument chose.
     fn note_choice(&self, node: &'a Node, method: &Entry, arguments: &[&'a Node], index: usize) {
         let several = method.overloads.as_ref().is_some_and(|os| os.len() > 1);
         let open = arguments
             .iter()
             .any(|a| crate::json_results::untyped_argument(&self.typing, a));
-        let wraps = method.method_name == "Array" && method.private_method;
-        if several && open && !wraps {
+        if several && open {
             crate::every_overload::took(node, method, &self.source().text, index);
         }
     }
@@ -1096,7 +1106,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
         if nil_alone {
             if !found.is_empty() {
-                crate::every_overload::nil_alone(node);
+                crate::every_overload::nil_alone(node.loc.expression);
             }
             return None;
         }
@@ -1393,15 +1403,25 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         report_node: &'a Node,
         errors: &mut Vec<RubyDiagnostic>,
     ) -> Pair<'c, 'a> {
+        let before = crate::every_overload::in_reading().then(|| constraints.clone());
         let pair = self.check_node(node, ty, constraints, |expected, actual, result| {
-            errors.push(RubyDiagnostic::new(
+            let error = RubyDiagnostic::new(
                 report_node,
                 Kind::ArgumentTypeMismatch {
                     expected: expected.clone(),
                     actual: actual.clone(),
                     result,
                 },
-            ));
+            );
+            if let Some(before) = &before
+                && crate::every_overload::nil_among(actual)
+                && self
+                    .check_relation(&self.unwrap(actual), expected, &mut before.clone())
+                    .success()
+            {
+                crate::every_overload::nil_alone(error.location);
+            }
+            errors.push(error);
         });
         if matches!(pair.ty.ty(), Ty::Any) && ty.free_variables().is_empty() {
             crate::every_overload::wanted(node, ty);
@@ -2119,14 +2139,32 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         let expected = arg.node_type();
                         let result = constr.check_relation(&node_type, &expected, constraints);
                         if result.failure() {
-                            errors.push(RubyDiagnostic::new(
+                            // `rows.map(&:upcase)` for rows that may hold a nil.
+                            let nil = match (&expected, arg_node.child_node(0)) {
+                                (Ty::Proc(proc), Some(name)) if name.ty == "sym" => {
+                                    let first =
+                                        proc.ty.params.as_ref().and_then(|p| p.positional.first());
+                                    match (first, name.children.first()) {
+                                        (Some(p), Some(Value::Sym(name))) => {
+                                            constr.nil_lacks(p.ty(), name)
+                                        }
+                                        _ => false,
+                                    }
+                                }
+                                _ => false,
+                            };
+                            let error = RubyDiagnostic::new(
                                 arg_node,
                                 Kind::BlockTypeMismatch {
                                     expected,
                                     actual: node_type,
                                     result,
                                 },
-                            ));
+                            );
+                            if nil {
+                                crate::every_overload::nil_alone(error.location);
+                            }
+                            errors.push(error);
                         }
                         let vars = all_vars(&method_type);
                         let (mt, solved, _) = Self::apply_solution(
