@@ -2930,6 +2930,794 @@ class C < Case
   def run: () -> untyped
   def go: (Array[Array[User]]) -> untyped
 end
+=== each_open
+class C
+  def initialize
+    @user = nil
+    @socks = [Sock.new]
+    @socks.each { |s| s.on(:open) { @user = nil } }
+  end
+  def run
+    @user = User.new
+    @socks.each(&:open)
+    @user.name # nil
+    @user = User.new
+    @socks.each { |s| s.open }
+    @user.name # nil
+  end
+end
+---
+class Sock
+  def on: (Symbol) { () -> untyped } -> void
+  def open: () -> void
+end
+class C
+  @user: User?
+  @socks: Array[Sock]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Sock
+  def on(n, &b) = @b = b
+  def open = @b.call
+end
+=== cb_block_param
+class C < AppRecord
+  after_save { |order| order.forget }
+  def run
+    @owner = User.new
+    save!
+    @owner.name # nil
+  end
+  def forget = @owner = nil
+end
+---
+class AppRecord < Case
+  def self.after_save: () { (untyped) -> untyped } -> void
+  def save!: () -> true
+end
+class C < AppRecord
+  @owner: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.after_save(c=nil,&b) = @@c = (c||b)
+  def save! = (instance_exec(self, &@@c); true)
+end
+=== cb_block_param2
+class C < AppRecord
+  after_save ->(order) { order.forget }
+  def run
+    @owner = User.new
+    save!
+    @owner.name # nil
+  end
+  def forget = @owner = nil
+end
+---
+class AppRecord < Case
+  def self.after_save: (^(untyped) -> untyped) -> void
+  def save!: () -> true
+end
+class C < AppRecord
+  @owner: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.after_save(c=nil,&b) = @@c = (c||b)
+  def save! = (instance_exec(self, &@@c); true)
+end
+=== then_block_read
+class C
+  def run
+    @user = User.new
+    @api = Api.new
+    load_it
+    @user = nil
+    @api.flush
+  end
+  def load_it
+    return unless @user
+    @api.get.then { |r| @user.name } # nil
+  end
+end
+---
+class Api
+  def get: () -> Prom
+  def flush: () -> void
+end
+class Prom
+  def then: () { (untyped) -> untyped } -> Prom
+end
+class C
+  @user: User?
+  @api: Api
+  def run: () -> untyped
+  def load_it: () -> untyped
+end
+---lib
+class Prom
+  def then(&b) = (@b = b; self)
+  def go = @b.call(1)
+end
+class Api
+  def get = @p = Prom.new
+  def flush = @p.go
+end
+=== kwargs_self
+class C
+  def run
+    @user = User.new
+    Exporter.new(order: self).export
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Exporter
+  def initialize: (order: untyped) -> void
+  def export: () -> void
+end
+class C
+  @user: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Exporter
+  def initialize(order:) = @o = order
+  def export = @o.forget
+end
+=== other_dyn
+class C
+  %w[user other].each do |n|
+    define_method("clear_#{n}") { instance_variable_set("@#{n}", nil) }
+  end
+  def run
+    @user = User.new
+    clear_user
+    @user.name # nil
+    @user = User.new
+    Wiper.new(self).wipe
+    @user.name # nil
+    w = Wiper.new(self)
+    @user = User.new
+    w.wipe
+    @user.name # nil
+  end
+end
+class Wiper
+  def initialize(o) = @o = o
+  def wipe = @o.clear_user
+end
+---
+class Wiper
+  @o: C
+  def initialize: (C) -> void
+  def wipe: () -> untyped
+end
+class C
+  @user: User?
+  @other: User?
+  def run: () -> untyped
+  def clear_user: () -> untyped
+end
+=== kw_new
+class C
+  def run
+    @user = User.new
+    Exporter.new(order: self).export
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Exporter
+  def self.export: (?untyped, ?order: untyped) -> void
+  def initialize: (?untyped, ?order: untyped) -> void
+  def export: () -> void
+end
+class C
+  @user: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Exporter
+  def self.export(o=nil, order: o) = order.forget
+  def initialize(o=nil, order: o) = @o = order
+  def export = @o.forget
+end
+=== kw_call
+class C
+  def run
+    @user = User.new
+    Exporter.export(order: self)
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Exporter
+  def self.export: (?untyped, ?order: untyped) -> void
+  def initialize: (?untyped, ?order: untyped) -> void
+  def export: () -> void
+end
+class C
+  @user: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Exporter
+  def self.export(o=nil, order: o) = order.forget
+  def initialize(o=nil, order: o) = @o = order
+  def export = @o.forget
+end
+=== kw_local
+class C
+  def run
+    @user = User.new
+    e = Exporter.new(order: self)
+    e.export
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Exporter
+  def self.export: (?untyped, ?order: untyped) -> void
+  def initialize: (?untyped, ?order: untyped) -> void
+  def export: () -> void
+end
+class C
+  @user: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Exporter
+  def self.export(o=nil, order: o) = order.forget
+  def initialize(o=nil, order: o) = @o = order
+  def export = @o.forget
+end
+=== trap2
+class C
+  def run
+    @user = User.new
+    trap("USR1") { @user = nil }
+    spawn("sleep 0.3; kill -USR1 #{Process.pid}")
+    return unless @user
+    sleep 1
+    @user.name # nil
+  end
+end
+---
+class C
+  @user: User?
+  def run: () -> untyped
+end
+=== future_then
+class C
+  def run
+    @user = User.new
+    fetch_later
+    logout
+    @api.flush
+  end
+  def fetch_later
+    @api = Api.new
+    return unless @user
+    Concurrent::Promises.future { 1 }.then { |r| @user.name } # nil
+  end
+  def logout = @user = nil
+end
+---
+class Api
+  def flush: () -> void
+end
+module Concurrent
+  class Promises
+    def self.future: () { () -> untyped } -> Promises
+    def then: () { (untyped) -> untyped } -> Promises
+  end
+end
+class C
+  @user: User?
+  @api: Api
+  def run: () -> untyped
+  def fetch_later: () -> untyped
+  def logout: () -> untyped
+end
+---lib
+module Concurrent
+  class Promises
+    def self.future = new
+    def self.b = @@b
+    def then(&b) = @@b = b
+  end
+end
+class Api
+  def flush = Concurrent::Promises.b.call(1)
+end
+=== each_step
+class C
+  def initialize
+    @user = nil
+    @stages = [Stage.new]
+    @stages.each { |s| s.on_fail { @user = nil } }
+  end
+  def run
+    @user = User.new
+    @stages.each(&:run)
+    @user.name # nil
+    @user = User.new
+    @stages.map(&:cache)
+    @user.name # nil
+  end
+end
+---
+class Stage
+  def on_fail: () { () -> untyped } -> void
+  def run: () -> void
+  def cache: () -> void
+end
+class C
+  @user: User?
+  @stages: Array[Stage]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Stage
+  def on_fail(&b) = @b = b
+  def run = @b.call
+  def cache = @b.call
+end
+=== client_json
+class C
+  def run
+    @client = Client.new
+    @user = User.new
+    subscribe
+    @user = nil
+    @client.tick
+  end
+  def subscribe
+    return unless @user
+    @client.json { |m| @user.name } # nil
+  end
+end
+---
+class Client
+  def json: () { (untyped) -> untyped } -> void
+  def tick: () -> void
+end
+class C
+  @user: User?
+  @client: Client
+  def run: () -> untyped
+  def subscribe: () -> untyped
+end
+---lib
+class Client
+  def json(&b) = @b = b
+  def tick = @b.call(1)
+end
+=== validates_each
+class C < AppRecord
+  validates_each(:x) { |record, attr, v| record.forget }
+  def run
+    @owner = User.new
+    return unless valid?
+    @owner.name # nil
+  end
+  def forget = @owner = nil
+end
+---
+class AppRecord < Case
+  def self.validates_each: (Symbol) { (untyped, untyped, untyped) -> untyped } -> void
+  def valid?: () -> bool
+end
+class C < AppRecord
+  @owner: User?
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.validates_each(_, &b) = @@c = b
+  def valid? = (@@c.call(self, 1, 2); true)
+end
+=== cb_block_setter
+class C < AppRecord
+  attr_accessor :coupon
+  after_save { |order| order.coupon = nil }
+  def run
+    @coupon = User.new
+    save!
+    @coupon.name # nil
+  end
+end
+---
+class AppRecord < Case
+  def self.after_save: () { (untyped) -> untyped } -> void
+  def save!: () -> true
+end
+class C < AppRecord
+  attr_accessor coupon: User?
+  def run: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.after_save(c=nil,&b) = @@c = (c||b)
+  def save! = (instance_exec(self, &@@c); true)
+end
+=== state_machine
+class C < AppRecord
+  state_machine :status do
+    after_transition any => :shipped do |order, transition|
+      order.reset_label
+    end
+  end
+  def run = ship_it
+  def ship_it
+    @label ||= User.new
+    return false unless ship
+    @label.name # nil
+  end
+  def reset_label = @label = nil
+end
+---
+class SM
+end
+class AppRecord < Case
+  def self.state_machine: (Symbol) { () [self: singleton(AppRecord)] -> untyped } -> void
+  def self.after_transition: (untyped) { (untyped, untyped) -> untyped } -> void
+  def self.any: () -> Symbol
+  def ship: () -> bool
+end
+class C < AppRecord
+  @label: User?
+  def run: () -> untyped
+  def ship_it: () -> untyped
+  def reset_label: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.state_machine(_, &b) = class_eval(&b)
+  def self.any = :any
+  def self.after_transition(_, &b) = @@b = b
+  def ship = (@@b.call(self, 1); true)
+end
+=== handler_kw
+class C
+  def initialize
+    @node = nil
+    @reader = SaxReader.new(handler: self)
+  end
+  def run
+    @node = User.new
+    @reader.feed("</a>")
+    @node.name # nil
+  end
+  def on_open(_) = @node = User.new
+  def on_close(_) = @node = nil
+end
+---
+class SaxReader
+  def initialize: (handler: untyped) -> void
+  def feed: (String) -> void
+end
+class C
+  @node: User?
+  @reader: SaxReader
+  def initialize: () -> void
+  def run: () -> untyped
+  def on_open: (untyped) -> untyped
+  def on_close: (untyped) -> untyped
+end
+---lib
+class SaxReader
+  def initialize(handler:) = @h = handler
+  def feed(_) = @h.on_close(1)
+end
+=== render_locals
+class C < AppRecord
+  def run
+    @total = User.new
+    html = View.render(partial: "x", locals: { order: self })
+    @total.name # nil
+  end
+  def recalc = @total = nil
+end
+---
+class View
+  def self.render: (partial: String, locals: untyped) -> String
+end
+class AppRecord < Case
+end
+class C < AppRecord
+  @total: User?
+  def run: () -> untyped
+  def recalc: () -> untyped
+end
+---lib
+class AppRecord < Case; end
+class View
+  def self.render(partial:, locals:) = (locals[:order].recalc; "")
+end
+=== setters_attr
+class C < AppRecord
+  attr_accessor :coupon
+  def run
+    a = { coupon: nil }
+    @coupon = User.new
+    update_attributes(a)
+    @coupon.name # nil
+    @coupon = User.new
+    update_attribute!(:coupon, nil)
+    @coupon.name # nil
+    @coupon = User.new
+    self.attributes = a
+    @coupon.name # nil
+    @coupon = User.new
+    update(**a, x: 1)
+    @coupon.name # nil
+    @coupon = User.new
+    update(a.merge(x: 1))
+    @coupon.name # nil
+    @coupon = User.new
+    assign_attributes("coupon" => nil)
+    @coupon.name # nil
+  end
+end
+---
+class AppRecord < Case
+  def update_attributes: (untyped) -> void
+  def update_attribute!: (Symbol, untyped) -> void
+  def attributes=: (untyped) -> void
+  def update: (?untyped, **untyped) -> void
+  def assign_attributes: (untyped) -> void
+end
+class C < AppRecord
+  attr_accessor coupon: User?
+  def run: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def assign_attributes(a) = a.each { |k, v| public_send("#{k}=", v) if k.to_s != "x" }
+  alias update_attributes assign_attributes
+  alias attributes= assign_attributes
+  def update(a=nil, **b) = assign_attributes(a || b)
+  def update_attribute!(k, v) = assign_attributes(k => v)
+end
+=== concern_included_block
+module Memo
+  def self.included(base)
+    base.after_save { |r| r.reset_memo }
+  end
+  def reset_memo = @memo = nil
+  def memo = @memo ||= User.new
+end
+class C < AppRecord
+  include Memo
+  def run
+    @memo ||= User.new
+    save!
+    @memo.name # nil
+  end
+end
+---
+module Memo
+  @memo: User?
+  def self.included: (untyped) -> void
+  def reset_memo: () -> untyped
+  def memo: () -> User
+end
+class AppRecord < Case
+  def self.after_save: () { (untyped) -> untyped } -> void
+  def save!: () -> true
+end
+class C < AppRecord
+  include Memo
+  @memo: User?
+  def run: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.after_save(&b) = @@c = b
+  def save! = (@@c.call(self); true)
+end
+=== cb_with_other_user
+class C < AppRecord
+  belongs_to :user
+  after_save { |o| Audit.log(o) }
+  def run
+    @memo ||= User.new
+    save!
+    @memo.name # nil
+  end
+  def touch! = @memo = nil
+end
+class Audit
+  def self.log(o) = o.touch!
+end
+---
+class Audit
+  def self.log: (C) -> untyped
+end
+class AppRecord < Case
+  def self.after_save: () { (untyped) -> untyped } -> void
+  def self.belongs_to: (Symbol) -> void
+  def save!: () -> true
+end
+class C < AppRecord
+  @memo: User?
+  def run: () -> untyped
+  def touch!: () -> untyped
+end
+---lib
+class AppRecord < Case
+  def self.belongs_to(_) = 1
+  def self.after_save(&b) = @@c = b
+  def save! = (@@c.call(self); true)
+end
+=== signal_server
+class C
+  def run
+    @worker = User.new
+    Signal.trap("USR1") { stop }
+    spawn("sleep 0.3; kill -USR1 #{Process.pid}")
+    supervise
+  end
+  def supervise
+    while @worker
+      sleep 1
+      @worker.name # nil
+    end
+  end
+  def stop = @worker = nil
+end
+---
+class C
+  @worker: User?
+  def run: () -> untyped
+  def supervise: () -> untyped
+  def stop: () -> untyped
+end
+=== prom_plain
+class C
+  def run
+    @user = User.new
+    @ws = Ws.new
+    greet
+    leave
+    @ws.tick
+  end
+  def greet
+    @ws.send_async("hi").then do |reply|
+      @user.name
+    end
+    return unless @user
+    @ws.ping.then do |reply|
+      log(@user.name) # nil
+    end
+  end
+  def leave = @user = nil
+  def log(x) = x
+end
+---
+class Pr
+  def then: () { (untyped) -> untyped } -> Pr
+end
+class Ws
+  def send_async: (String) -> Pr
+  def ping: () -> Pr
+  def tick: () -> void
+end
+class C
+  @user: User?
+  @ws: Ws
+  def run: () -> untyped
+  def greet: () -> untyped
+  def leave: () -> untyped
+  def log: (untyped) -> untyped
+end
+---lib
+class Pr
+  def self.all = @a ||= []
+  def then(&b) = (Pr.all << b; self)
+end
+class Ws
+  def send_async(_) = Pr.new
+  def ping = Pr.new
+  def tick = Pr.all.last.call(1)
+end
+=== mediator
+class Room
+  def initialize = @members = []
+  def join(player) = @members << player
+  def broadcast(m) = @members.each { |x| x.receive(m) }
+end
+class C < Case
+  def run
+    room = Room.new
+    p1 = Player1.new(room)
+    room.join(p1)
+    p1.play
+  end
+end
+class Player1
+  def initialize(room)
+    @room = room
+    @card = User.new
+  end
+  def receive(m) = @card = nil
+  def play
+    return unless @card
+    @room.broadcast("x")
+    @card.name # nil
+  end
+end
+---
+class Room
+  @members: Array[Player1]
+  def initialize: () -> void
+  def join: (Player1) -> untyped
+  def broadcast: (String) -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+class Player1
+  @room: Room
+  @card: User?
+  def initialize: (Room) -> void
+  def receive: (String) -> untyped
+  def play: () -> untyped
+end
+=== global_service
+class Session
+  def initialize = @user = User.new
+  def logout = @user = nil
+  def touch
+    return unless @user
+    Audit.record("touch")
+    @user.name # nil
+  end
+end
+module App
+  def self.session = @session ||= Session.new
+end
+module Audit
+  def self.record(x) = App.session.logout
+end
+class C
+  def run = App.session.touch
+end
+---
+class Session
+  @user: User?
+  def initialize: () -> void
+  def logout: () -> untyped
+  def touch: () -> untyped
+end
+module App
+  self.@session: Session?
+  def self.session: () -> Session
+end
+module Audit
+  def self.record: (String) -> untyped
+end
+class C
+  def run: () -> untyped
+end
 === there_condition_of_a_case_is_a_literal
 class C < Case
   def run
@@ -3025,25 +3813,6 @@ class C < Case
   end
 end
 ---
-class C < Case
-  def run: () -> untyped
-end
-=== there_an_object_kept_nowhere
-class C < Case
-  def helper = Helper.new.clear
-  def run
-    return unless @user
-    helper
-    @user.name # there
-  end
-end
-class Helper
-  def clear = 1
-end
----
-class Helper
-  def clear: () -> untyped
-end
 class C < Case
   def run: () -> untyped
 end

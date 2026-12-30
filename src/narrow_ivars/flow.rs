@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 
-use super::writes::{ANY, Code, Program, Reach, runs_at_once};
+use super::writes::{ANY, Code, Program, Reach, runs_block_at_once};
 use crate::hashed::{HashMap, HashSet};
 use crate::rbs::ast::{Decl, Member, TypeName, TypeNameData};
 use crate::rbs::builder::DefinitionBuilder;
@@ -484,7 +484,7 @@ pub(crate) fn enter_block(
     let method = call.children.get(1).and_then(Value::sym).unwrap_or("super");
     let project = program().is_some_and(|p| p.defines(method));
     let lazy = STATE.with(|s| s.borrow().program.is_some()) && lazy(definitions, self_type);
-    if call.ty == "lambda" || project || lazy || !runs_at_once(method) || threads(call) {
+    if call.ty == "lambda" || project || lazy || !runs_block_at_once(call) || threads(call) {
         names.extend(elsewhere(definitions, self_type, call));
     }
     STATE.with(|s| s.borrow_mut().blocks.insert(id(body), names));

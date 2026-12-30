@@ -4,8 +4,9 @@
 //! may run each method of the project with that name. What is left out then is a write on an object
 //! of a class that has nothing to do with the class of `self` (`flow`).
 //!
-//! `near` follows calls on self. `far` follows calls on any object, and counts only where another
-//! object can hold this one, since some method hands `self` on (`leaks`).
+//! `near` follows calls on self. `far` follows calls on any object, which may hold this one. A block, a
+//! thread, or a hook of a class that has nothing to do with `self` counts only where some method hands
+//! `self` on (`leaks`).
 //!
 //! The boundary: syntax alone. No type, no signature.
 
@@ -78,8 +79,7 @@ const RUNS_AT_ONCE: &str = " all? any? blank? catch collect collect_concat count
     transform_values! transform_keys! mktmpdir chdir gsub gsub! sub scan open instrument \
     benchmark with_index_by \
     respond_to content_tag form_with form_for form_tag link_to button_to capture fields_for \
-    label content_for cache turbo_frame_tag turbo_stream_from provide \
-    html json turbo_stream xml js csv ";
+    label content_for cache turbo_frame_tag turbo_stream_from provide ";
 
 /// Methods of Ruby's own that run no other method of the object they are called on. Any other
 /// method that the project does not define may run a callback of the object.
@@ -121,7 +121,14 @@ fn only_asks(name: &str) -> bool {
 fn sets_attributes(name: &str) -> bool {
     matches!(
         name,
-        "assign_attributes" | "update" | "update!" | "attributes=" | "update_attribute" | "with"
+        "assign_attributes"
+            | "update"
+            | "update!"
+            | "update_attributes"
+            | "update_attribute"
+            | "update_attribute!"
+            | "attributes="
+            | "with"
     )
 }
 
@@ -197,6 +204,7 @@ pub fn hands_self(node: &Node) -> bool {
                             | "kwsplat"
                             | "array"
                             | "hash"
+                            | "kwargs"
                             | "pair"
                             | "block_pass"
                             | "or"
@@ -254,8 +262,21 @@ fn runs_no_method(macro_name: &str) -> bool {
         )
 }
 
-pub fn runs_at_once(name: &str) -> bool {
+fn runs_at_once(name: &str) -> bool {
     RUNS_AT_ONCE_SET.contains(name)
+}
+
+/// Whether the call runs its block before it returns, by its name and what it is called on.
+pub fn runs_block_at_once(call: &Node) -> bool {
+    let name = sym(call, 1).unwrap_or("");
+    let on_local = call.child_node(0).is_some_and(|r| r.ty == "lvar");
+    match name {
+        // `respond_to { |format| format.html { } }`.
+        "html" | "json" | "turbo_stream" | "xml" | "js" | "csv" => on_local,
+        // `promise.then { }` keeps its block.
+        "then" => false,
+        _ => runs_at_once(name),
+    }
 }
 
 fn sym(node: &Node, i: usize) -> Option<&str> {
@@ -451,7 +472,9 @@ impl Code {
         if !own
             && !kept_nothing
             && !only_asks(name)
-            && !each_child_node(node).any(|c| c.ty == "block_pass")
+            // `sockets.each(&:open)` calls `open` with none.
+            && !each_child_node(node)
+                .any(|c| c.ty == "block_pass" && c.child_node(0).is_none_or(|v| v.ty != "sym"))
         {
             self.calls.push(NO_BLOCK.to_string());
         }
@@ -611,8 +634,6 @@ pub struct Program {
 
 /// What the objects of one type of `self` can meet.
 pub struct Reach {
-    /// Another object may hold `self`, since some method of its classes hands it on.
-    leaks: bool,
     pub selves: Vec<String>,
     pub apart: HashSet<String>,
     /// Its classes make lazy enumerators, so any block may run later.
@@ -827,7 +848,10 @@ impl Reader {
             let code = Code::of(body, made.as_deref().unwrap_or(""));
             match &made {
                 Some(made) => self.push(class, made, code),
-                None => self.unnamed(Group::Callback, class, code),
+                None => {
+                    self.unnamed(Group::Hook, class, code.clone());
+                    self.unnamed(Group::Callback, class, code);
+                }
             }
             self.walk(body, class, Some(made.as_deref().unwrap_or("")));
             return;
@@ -867,15 +891,14 @@ impl Reader {
         }
         self.unnamed(Group::Block, class, code.clone());
         self.unnamed(Group::Kept, class, code.clone());
-        // `promise.then { }` keeps its block.
-        if runs_at_once(name) && name != "then" {
+        if runs_block_at_once(send) {
             let kept = self.bodies.last_mut().expect("the block");
             kept.given = Some(name.to_string());
         }
         let receiver = send.child_node(0).and_then(constant_path);
         if receiver.is_some_and(|(_, path)| path == "Thread" || path == "Ractor")
             || send.child_node(0).is_some_and(concurrent)
-            || matches!(name, "async" | "Async" | "post" | "add_observer")
+            || matches!(name, "async" | "Async" | "post" | "add_observer" | "trap")
         {
             self.unnamed(Group::Thread, class, code.clone());
         }
@@ -923,7 +946,7 @@ impl Reader {
             };
             for group in [Group::Block, Group::Kept] {
                 self.unnamed(group, class, code.clone());
-                if runs_at_once(name) {
+                if runs_block_at_once(node) {
                     self.bodies.last_mut().expect("the block").given = Some(name.to_string());
                 }
             }
@@ -1397,8 +1420,8 @@ impl Program {
                 if !apart.contains(class) || foreign && wanted == Group::Kept {
                     add(&mut out, &self.near[name]);
                 }
-                // `initialize_copy` is handed the object that is copied.
-                if anyone || wanted == Group::Hook && !apart.contains(class) {
+                // `after_save { |order| order.forget }` is handed the object.
+                if anyone || !apart.contains(class) {
                     add(&mut out, &self.far[name]);
                 }
             }
@@ -1417,7 +1440,7 @@ impl Program {
                 continue;
             }
             for name in names.iter().filter(|n| *n != "initialize") {
-                let set = if leaks { &self.far } else { &self.near };
+                let set = &self.far;
                 add(&mut groups[EVERY], &set[name]);
                 if declared.contains(name.as_str()) {
                     add(&mut groups[HOOK], &set[name]);
@@ -1447,7 +1470,6 @@ impl Program {
             .filter(|i| !apart.contains(&self.elements[self.written_in[*i].0].0))
             .collect();
         let mut reach = Reach {
-            leaks,
             own,
             bodies,
             lazy,
@@ -1503,7 +1525,7 @@ impl Program {
             if selves.is_empty() && !runs_nothing(name) || self.may_be_a_library(&selves, name) {
                 set[0] |= 1 << KEPT | 1 << CALLBACKS | 1 << HOOK;
             }
-            let of = if reach.leaks { &self.far } else { &self.near };
+            let of = &self.far;
             match of.get(name) {
                 Some(written) => {
                     add(&mut set, written);
@@ -1521,20 +1543,18 @@ impl Program {
         if code.calls.iter().any(|c| changes_a_list(c)) {
             set[0] |= 1 << CALLBACKS;
         }
-        if reach.leaks {
-            out.extend(code.others.iter().cloned());
-            if code.calls.iter().any(|c| !only_asks(c)) {
-                set[0] |= 1 << HOOK;
-            }
-            for name in &code.calls {
-                match self.far.get(name) {
-                    Some(written) => {
-                        add(&mut set, written);
-                    }
-                    None if name == CALLED_BLOCK => set[0] |= 1 << CALLER,
-                    None if name == ANY_METHOD => set[0] |= 1 << EVERY,
-                    None => out.extend(setter_of(name)),
+        out.extend(code.others.iter().cloned());
+        if code.calls.iter().any(|c| !only_asks(c)) {
+            set[0] |= 1 << HOOK;
+        }
+        for name in &code.calls {
+            match self.far.get(name) {
+                Some(written) => {
+                    add(&mut set, written);
                 }
+                None if name == CALLED_BLOCK => set[0] |= 1 << CALLER,
+                None if name == ANY_METHOD => set[0] |= 1 << EVERY,
+                None => out.extend(setter_of(name)),
             }
         }
         out.extend(self.variables(set, reach));

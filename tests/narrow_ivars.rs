@@ -22,10 +22,14 @@ fn available(ruby: &str) -> bool {
 }
 
 fn scarp(arguments: &[&str]) -> String {
+    scarp_in(std::path::Path::new(FIXTURE), arguments)
+}
+
+fn scarp_in(folder: &std::path::Path, arguments: &[&str]) -> String {
     let out: Output = Command::new(env!("CARGO_BIN_EXE_scarp"))
         .args(["check", "--severity-level=hint", "--format=code"])
         .args(arguments)
-        .current_dir(FIXTURE)
+        .current_dir(folder)
         .env("BUNDLE_GEMFILE", format!("{ROOT}/Gemfile"))
         .output()
         .unwrap();
@@ -104,8 +108,20 @@ fn with_the_flag_only_the_reads_that_a_run_finds_nil_are_refused() {
     if !available("require 'rbs'") {
         return;
     }
+    // A call counts by its name, so the writers in nil.rb would end what holds in there.rb.
+    let alone = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("narrow_ivars_there");
+    std::fs::create_dir_all(&alone).unwrap();
+    for file in ["case.rb", "there.rb", "cases.rbs"] {
+        std::fs::copy(format!("{FIXTURE}/{file}"), alone.join(file)).unwrap();
+    }
+    std::fs::write(
+        alone.join("Steepfile"),
+        "target :app do\n  check \"case.rb\", \"there.rb\"\n  signature \"cases.rbs\"\nend\n",
+    )
+    .unwrap();
+    let there = scarp_in(&alone, &["--narrow-ivars"]);
+    assert_eq!(nils(&there, "there.rb"), BTreeSet::new());
     let output = scarp(&["--narrow-ivars"]);
-    assert_eq!(nils(&output, "there.rb"), BTreeSet::new());
     assert_eq!(nils(&output, "nil.rb"), marked("nil.rb", "# nil"));
 }
 
