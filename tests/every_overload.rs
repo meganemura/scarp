@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 80] = [
+const CHOICES: [(&str, bool); 90] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -48,7 +48,10 @@ const CHOICES: [(&str, bool); 80] = [
     ("v = box.at(c ? 1 : \"s\"); v.upcase; v.abs", true),
     // The block and what is done with the result get one value.
     ("box.each(x) { |one| one.upcase; one.abs }", true),
-    ("box.each(x) { |one| one.upcase if c; one.abs if c }", true),
+    (
+        "box.each(x) { |one| one.upcase if c; one.abs if !c }",
+        false,
+    ),
     ("box.each(x) { |one| one.upcase }.abs", true),
     ("box.each(x) { |one| one.upcase }.upcase", false),
     ("box.each(x) { |one| one.upcase; one.nope }", true),
@@ -148,6 +151,33 @@ const CHOICES: [(&str, bool); 80] = [
     (
         "v = box.at(x); begin; return v.upcase; ensure; v.abs; end",
         true,
+    ),
+    // A block asks no more than a method does.
+    (
+        "[1].each { v = box.at(x); v.upcase if c; v.abs if !c }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs if c; v.upcase if !c }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs if c; c ? v.abs : v.upcase }",
+        false,
+    ),
+    ("[1].each { v = box.at(x); v.upcase; v.abs }", true),
+    // One that always runs is wrong with each other one.
+    ("v = box.at(x); v.upcase; v.abs if c", true),
+    ("v = box.at(x); v.abs if c; v.upcase", true),
+    ("box.each(x) { |v| v.upcase; v.abs if c }", true),
+    ("box.each(x) { |v| v.upcase && v.abs }", true),
+    (
+        "z = c ? 1 : \"s\"; v = box.at(z); z.is_a?(String) ? v.upcase : v.abs",
+        false,
+    ),
+    (
+        "z = c ? 1 : \"s\"; v = box.at(z); return v.upcase if z.is_a?(String); v.abs",
+        false,
     ),
 ];
 

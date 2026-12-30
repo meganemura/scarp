@@ -666,6 +666,8 @@ struct Refusal<'r, 'n> {
     own: Place,
     path: Vec<&'n Node>,
     variables: &'r Variables<'n>,
+    /// Refused because no overload takes what is given: the refusal is no use of a result.
+    chooses: bool,
     root: &'n Node,
     source: &'r [u8],
     first: &'r HashSet<Place>,
@@ -801,8 +803,7 @@ impl<'n> Refusal<'_, 'n> {
         })
     }
 
-    /// Whether a place runs where the refused call does. In the body of one block, a place that
-    /// only some runs reach counts too: the block says what it does with its values.
+    /// Whether some run may come both to a place and to the refused call, as far as the text tells.
     fn runs_with(&self, to: &[&Node]) -> bool {
         let common = self.common(to);
         let Some(fork) = common.checked_sub(1) else {
@@ -814,10 +815,10 @@ impl<'n> Refusal<'_, 'n> {
         if self.left_before(to) {
             return false;
         }
-        let in_block = to[..common]
-            .iter()
-            .any(|n| matches!(n.ty, "block" | "numblock" | "itblock"));
-        in_block || !sometimes(&to[fork..])
+        // `v.upcase; v.abs if short` is wrong in each run that is short. Two uses that both stand
+        // under a condition may have a run each,
+        // and so may the results of a call that is refused for what it is given.
+        !((self.chooses || sometimes(&self.path[fork..])) && sometimes(&to[fork..]))
     }
 
     /// Whether the first of the two places stands in a branch that leaves:
@@ -1044,6 +1045,7 @@ pub(crate) fn leave_out(
             own,
             path,
             variables,
+            chooses: matches!(error.kind, Kind::UnresolvedOverloading { .. }),
             root,
             source,
             first: &first,
