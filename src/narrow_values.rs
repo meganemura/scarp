@@ -6,6 +6,11 @@
 //! gives nil for sure is typed as nil where a method is called on it, and the ordinary rule for a
 //! method that nil lacks reports it. A division of an Integer by the literal 0 is reported too.
 //!
+//! The same reading takes away what the signature adds to a value in sight. `["x", 3]` is a list of
+//! `String | Integer`, and `"#{name}!"[0]` may be nil by the signature of `String#[]`. Where the text
+//! shows one class for what a read gives, and a method is called on it or an operator takes it, the
+//! read has that class. It never gives a class that the checker's own type leaves out.
+//!
 //! A read is sure only where nothing can change the value in between. That holds for
 //! - a literal that is read where it stands,
 //! - a frozen literal of a constant that the class or module around the read writes in its own body,
@@ -51,6 +56,7 @@ pub(crate) fn enabled() -> bool {
 #[derive(Default)]
 struct Found {
     nils: HashSet<usize>,
+    classes: HashMap<usize, Class>,
     zeros: HashSet<usize>,
 }
 
@@ -61,6 +67,13 @@ fn address(node: &Node) -> usize {
 /// Whether the node is a read that gives nil and a method is called on what it gives.
 pub(crate) fn gives_nil(node: &Node) -> bool {
     enabled() && FOUND.with_borrow(|f| f.nils.contains(&address(node)))
+}
+
+/// The class of what the node gives, where a method is called on it or an operator takes it.
+pub(crate) fn gives(node: &Node) -> Option<Class> {
+    enabled()
+        .then(|| FOUND.with_borrow(|f| f.classes.get(&address(node)).copied()))
+        .flatten()
 }
 
 /// Whether the node is a call that divides by the literal 0 where nothing takes the error.
@@ -186,16 +199,53 @@ enum Key {
     Str(Vec<u8>),
 }
 
+/// A class whose objects a literal makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Class {
+    Integer,
+    String,
+    Symbol,
+}
+
 /// What the text shows of a value. `None` in place of one is a value that it does not show.
 #[derive(Clone, Debug, PartialEq)]
 enum Known {
     Key(Key),
+    /// A String of at least so many characters.
+    Text(usize),
+    /// Some object of the class.
+    Of(Class),
+    /// An Integer from 0 up to, and without, the number.
+    Below(usize),
+    /// A Range that starts at the number, whatever its end.
+    From(i64),
     List(Vec<Option<Known>>),
     /// The keys in their order; a later one replaces an earlier one that is the same.
     Table(Vec<(Key, Option<Known>)>),
 }
 
 use Known::{List, Table};
+
+impl Known {
+    fn class(&self) -> Option<Class> {
+        match self {
+            Known::Key(Key::Int(_)) | Known::Below(_) => Some(Class::Integer),
+            Known::Key(Key::Str(_)) | Known::Text(_) => Some(Class::String),
+            Known::Key(Key::Sym(_)) => Some(Class::Symbol),
+            Known::Of(class) => Some(*class),
+            _ => None,
+        }
+    }
+
+    /// How many characters a String has at the least.
+    fn characters(&self) -> Option<usize> {
+        match self {
+            Known::Key(Key::Str(text)) => Some(std::str::from_utf8(text).ok()?.chars().count()),
+            Known::Text(size) => Some(*size),
+            _ => None,
+        }
+    }
+}
 
 const NIL: Option<Known> = Some(Known::Key(Key::Nil));
 
@@ -229,6 +279,49 @@ const READS: [&str; 26] = [
     "count",
 ];
 
+/// The operators whose argument is read as the receiver is.
+const OPERATORS: [&str; 10] = ["+", "-", "*", "/", "%", "<", ">", "<=", ">=", "<=>"];
+
+/// The calls that give a block each element in turn as its first parameter, and give no element
+/// back.
+const EACH: [&str; 13] = [
+    "map",
+    "collect",
+    "flat_map",
+    "filter_map",
+    "sum",
+    "count",
+    "all?",
+    "any?",
+    "none?",
+    "one?",
+    "find_index",
+    "to_h",
+    "to_set",
+];
+
+/// The same, where the elements come out again, so a block that is kept could see one changed.
+const EACH_BACK: [&str; 14] = [
+    "each",
+    "each_with_index",
+    "each_with_object",
+    "select",
+    "filter",
+    "reject",
+    "find",
+    "detect",
+    "sort_by",
+    "min_by",
+    "max_by",
+    "group_by",
+    "partition",
+    "reverse_each",
+];
+
+/// The calls that give an Integer on any object that Ruby, a library, or a careful text defines them
+/// for. `size` is none: a product may have the size "XL".
+const COUNTS: [&str; 2] = ["to_i", "ord"];
+
 /// The calls by which code reaches the locals of a method without spelling them.
 const FRAMES: [&str; 5] = [
     "binding",
@@ -245,7 +338,15 @@ struct Reader<'n> {
     /// first.
     classes: Vec<HashMap<&'n str, &'n Node>>,
     /// The locals of each method around the place that hold one literal.
-    locals: Vec<HashMap<&'n str, &'n Node>>,
+    locals: Vec<HashMap<&'n str, Held<'n>>>,
+}
+
+/// What the one place that binds a local gives it.
+#[derive(Clone, Copy)]
+enum Held<'n> {
+    Value(&'n Node),
+    /// Each element of the list in turn.
+    Element(&'n Node),
 }
 
 fn nodes(node: &Node) -> impl Iterator<Item = &Node> {
@@ -335,10 +436,26 @@ impl<'n> Reader<'n> {
         {
             self.found.zeros.insert(address(node));
         }
-        if matches!(receiver.ty, "send" | "block" | "numblock" | "itblock")
-            && self.known(receiver, 0) == NIL
+        self.read_value(receiver, true);
+        if OPERATORS.contains(&name)
+            && node.children.len() == 3
+            && let Some(argument) = node.child_node(2)
         {
-            self.found.nils.insert(address(receiver));
+            self.read_value(argument, false);
+        }
+    }
+
+    fn read_value(&mut self, node: &'n Node, called: bool) {
+        if !matches!(node.ty, "send" | "block" | "numblock" | "itblock") {
+            return;
+        }
+        let known = self.known(node, 0);
+        if known == NIL {
+            if called {
+                self.found.nils.insert(address(node));
+            }
+        } else if let Some(class) = known.and_then(|v| v.class()) {
+            self.found.classes.insert(address(node), class);
         }
     }
 
@@ -395,8 +512,21 @@ impl<'n> Reader<'n> {
                 Some(Table(pairs))
             }
             "lvar" => {
-                let value = self.locals.last()?.get(node.children[0].sym()?)?;
-                self.held(self.known(value, depth + 1)?)
+                let value = match *self.locals.last()?.get(node.children[0].sym()?)? {
+                    Held::Value(value) => self.known(value, depth + 1)?,
+                    Held::Element(list) => match self.known(list, depth + 1)? {
+                        List(all) => all.into_iter().reduce(join)??,
+                        _ => return None,
+                    },
+                };
+                // No other name has the String itself, and what `READS` gives of it is a new one.
+                if let Some(size) = value.characters() {
+                    return Some(match value {
+                        Known::Key(_) => value,
+                        _ => Known::Text(size),
+                    });
+                }
+                self.held(value)
             }
             "const" if matches!(node.children[0], Value::Nil) => {
                 let name = node.children[1].sym()?;
@@ -409,8 +539,29 @@ impl<'n> Reader<'n> {
                 }
                 self.held(self.known(value.child_node(0)?, depth + 1)?)
             }
+            "dstr" => Some(Known::Text(
+                nodes(node)
+                    .filter_map(|part| Known::Key(key(part)?).characters())
+                    .sum(),
+            )),
+            "irange" | "erange" => match key(node.child_node(0)?)? {
+                Key::Int(n) => Some(Known::From(n.parse().ok()?)),
+                _ => None,
+            },
             "send" => {
-                let receiver = self.known(node.child_node(0)?, depth + 1)?;
+                let receiver = node.child_node(0)?;
+                if let ("send", Some("%"), Some(Key::Int(n))) = (
+                    bare(receiver).ty,
+                    node.children[1].sym(),
+                    node.child_node(2).and_then(key),
+                ) && bare(receiver).children.len() == 2
+                    && bare(receiver).children[1]
+                        .sym()
+                        .is_some_and(|m| COUNTS.contains(&m))
+                {
+                    return n.parse().ok().filter(|n| *n > 0).map(Known::Below);
+                }
+                let receiver = self.known(receiver, depth + 1)?;
                 let arguments: Vec<Option<Known>> = nodes(node)
                     .skip(1)
                     .map(|a| self.known(a, depth + 1))
@@ -449,15 +600,17 @@ impl<'n> Reader<'n> {
     /// What a constant or a local shows of the value it holds: what can change in place is unknown.
     fn held(&self, value: Known) -> Option<Known> {
         let inside = |v: Option<Known>| {
-            v.filter(|v| match v {
-                Known::Key(Key::Str(_)) => self.frozen_strings,
-                Known::Key(_) => true,
-                List(_) | Table(_) => false,
-            })
+            v.filter(|v| !matches!(v, List(_) | Table(_)))
+                .map(|v| match v {
+                    Known::Key(Key::Str(_)) if self.frozen_strings => v,
+                    v if v.class() == Some(Class::String) => Known::Text(0),
+                    v => v,
+                })
         };
         match value {
-            Known::Key(Key::Str(_)) if !self.frozen_strings => None,
-            Known::Key(_) => Some(value),
+            Known::Key(Key::Str(_)) if self.frozen_strings => Some(value),
+            Known::Key(Key::Str(_)) | Known::Text(_) => Some(Known::Text(0)),
+            Known::Key(_) | Known::Of(_) | Known::Below(_) | Known::From(_) => Some(value),
             List(all) => Some(List(all.into_iter().map(inside).collect())),
             Table(all) => Some(Table(
                 all.into_iter().map(|(k, v)| (k, inside(v))).collect(),
@@ -509,9 +662,16 @@ fn place(index: &Option<Known>, size: usize) -> Option<Option<usize>> {
     Some(usize::try_from(at).ok().filter(|at| *at < size))
 }
 
+fn count(size: usize) -> Option<Known> {
+    Some(Known::Key(Key::Int(size.to_string())))
+}
+
 /// What `receiver.name(*arguments)` gives.
 fn answer(receiver: Known, name: &str, arguments: &[Option<Known>]) -> Option<Known> {
     match (receiver, name, arguments) {
+        (List(all), "[]" | "at", [Some(Known::Below(size))]) if *size <= all.len() => {
+            all.into_iter().take(*size).reduce(join)?
+        }
         (List(all), "[]" | "at" | "slice", [index]) => match place(index, all.len())? {
             Some(at) => all[at].clone(),
             None => NIL,
@@ -522,12 +682,24 @@ fn answer(receiver: Known, name: &str, arguments: &[Option<Known>]) -> Option<Kn
                 None => NIL,
             }
         }
-        (Known::Key(Key::Str(text)), "[]" | "slice", [index]) => {
-            let size = std::str::from_utf8(&text).ok()?.chars().count();
-            place(index, size)?
-                .is_none()
-                .then_some(Known::Key(Key::Nil))
+        (text, "[]" | "slice", [index]) if text.characters().is_some() => {
+            let size = text.characters()?;
+            match index.as_ref()? {
+                Known::Key(Key::Int(n)) if within(n.parse().ok()?, size) => Some(Known::Text(1)),
+                Known::Key(Key::Int(_)) if matches!(text, Known::Key(_)) => NIL,
+                Known::Below(n) if *n <= size => Some(Known::Text(1)),
+                // The place right behind the last character gives "".
+                Known::From(n) if within(*n, size) || *n == size as i64 => Some(Known::Text(0)),
+                _ => None,
+            }
         }
+        (List(all), "size" | "length" | "count", []) => count(all.len()),
+        (Table(all), "size" | "length" | "count", []) => count(all.len()),
+        (Known::Key(Key::Str(text)), "size" | "length", []) => {
+            count(std::str::from_utf8(&text).ok()?.chars().count())
+        }
+        (List(mut all), "first", []) if !all.is_empty() => all.swap_remove(0),
+        (List(mut all), "last", []) if !all.is_empty() => all.pop()?,
         (receiver @ (List(_) | Table(_)), "dig", [first, rest @ ..]) => {
             let value = answer(receiver, "[]", std::slice::from_ref(first))?;
             if rest.is_empty() || value == Known::Key(Key::Nil) {
@@ -536,6 +708,11 @@ fn answer(receiver: Known, name: &str, arguments: &[Option<Known>]) -> Option<Kn
                 answer(value, "dig", rest)
             }
         }
+        (all @ (List(_) | Table(_)), "values_at", keys) => Some(List(
+            keys.iter()
+                .map(|key| answer(all.clone(), "[]", std::slice::from_ref(key)))
+                .collect(),
+        )),
         (List(all), "index" | "find_index", [Some(Known::Key(key))]) => all
             .iter()
             .all(|e| matches!(e, Some(Known::Key(k)) if k != key))
@@ -563,6 +740,63 @@ fn answer(receiver: Known, name: &str, arguments: &[Option<Known>]) -> Option<Kn
     }
 }
 
+/// What holds of both values.
+fn join(one: Option<Known>, other: Option<Known>) -> Option<Known> {
+    match (one?, other?) {
+        (one, other) if one == other => Some(one),
+        (Table(one), Table(other)) => {
+            let missing: Vec<Key> = (one.iter())
+                .map(|(k, _)| k)
+                .filter(|k| !other.iter().any(|(o, _)| o == *k))
+                .cloned()
+                .collect();
+            let mut pairs: Vec<(Key, Option<Known>)> = other
+                .into_iter()
+                .map(|(key, value)| {
+                    let same = one.iter().find(|(k, _)| *k == key);
+                    let value = same.and_then(|(_, v)| join(v.clone(), value));
+                    (key, value)
+                })
+                .collect();
+            pairs.extend(missing.into_iter().map(|key| (key, None)));
+            Some(Table(pairs))
+        }
+        (one, other) => {
+            let class = one.class().filter(|c| other.class() == Some(*c))?;
+            Some(match (one.characters(), other.characters()) {
+                (Some(one), Some(other)) => Known::Text(one.min(other)),
+                _ => Known::Of(class),
+            })
+        }
+    }
+}
+
+/// Whether a String of at least `size` characters has something at the place.
+fn within(at: i64, size: usize) -> bool {
+    let size = size as i64;
+    (-size..size).contains(&at)
+}
+
+/// The list and the name of the parameter that holds each element of it, for a block that runs on
+/// them.
+fn element(node: &Node) -> Option<(&str, &Node)> {
+    let call = node.child_node(0).filter(|c| c.ty == "send")?;
+    let method = call.children[1].sym()?;
+    let kept = || nodes(node).skip(1).any(holds_block);
+    if !EACH.contains(&method) && (!EACH_BACK.contains(&method) || kept()) {
+        return None;
+    }
+    let first = node.child_node(1)?.child_node(0)?;
+    if !matches!(first.ty, "procarg0" | "arg") {
+        return None;
+    }
+    Some((first.children.first()?.sym()?, call.child_node(0)?))
+}
+
+fn holds_block(node: &Node) -> bool {
+    matches!(node.ty, "block" | "numblock" | "itblock") || nodes(node).any(holds_block)
+}
+
 /// What the code of one method does with its locals, by name.
 #[derive(Default)]
 struct Uses<'n> {
@@ -570,7 +804,7 @@ struct Uses<'n> {
     bound: HashMap<&'n str, usize>,
     /// The names that some code may change or hand on.
     other: HashSet<&'n str>,
-    values: HashMap<&'n str, &'n Node>,
+    values: HashMap<&'n str, Held<'n>>,
     /// Whether code may reach the locals without a word of their names.
     open: bool,
 }
@@ -588,8 +822,13 @@ impl<'n> Uses<'n> {
                 if let Some(name) = name {
                     *self.bound.entry(name).or_default() += 1;
                     if let Some(value) = node.child_node(1) {
-                        self.values.insert(name, value);
+                        self.values.insert(name, Held::Value(value));
                     }
+                }
+            }
+            "block" => {
+                if let Some((name, list)) = element(node) {
+                    self.values.insert(name, Held::Element(list));
                 }
             }
             "match_with_lvasgn" => self.open = true,

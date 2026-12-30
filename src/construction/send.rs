@@ -14,6 +14,7 @@ use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
 use crate::method_name::MethodName;
+use crate::narrow_values::Class;
 use crate::rbs::ast::{Member, MethodKind};
 use crate::ruby::ast::Map;
 use crate::ruby::ast::{Node, TypeComment, Value};
@@ -22,7 +23,7 @@ use crate::type_inference::block_params::{AnyParam, BlockParams};
 use crate::type_inference::context::{ForwardArgType, TypeVariableContext};
 use crate::type_inference::method_call::{CallKind, MethodCall, MethodDecl};
 use crate::type_inference::send_args::{ArgItem, SendArgs};
-use crate::types::builtin::{ARRAY, HASH, INTEGER};
+use crate::types::builtin::{ARRAY, HASH, INTEGER, STRING, SYMBOL};
 use crate::types::subtyping::relation::Relation;
 use crate::types::subtyping::{Constraints, VariableVariance};
 use crate::types::{
@@ -136,6 +137,22 @@ fn param_variable(method_type: &MethodType, var: &str) -> bool {
         })
 }
 
+/// The class alone, where the type is a union that names it.
+fn only(ty: &Ty, class: Class) -> Option<Ty> {
+    let class = match class {
+        Class::Integer => &INTEGER,
+        Class::String => &STRING,
+        Class::Symbol => &SYMBOL,
+    };
+    match ty {
+        Ty::Union(all) => all
+            .iter()
+            .find(|one| class.instance_type_of(one).is_some())
+            .cloned(),
+        _ => None,
+    }
+}
+
 /// Whether every value of the type is an Integer.
 fn integer(ty: &Ty) -> bool {
     match ty {
@@ -163,6 +180,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
         if crate::narrow_values::gives_nil(node) {
             return pair.constr.add_typing(node, Ty::Nil);
+        }
+        if let Some(class) = crate::narrow_values::gives(node)
+            && let Ok(now) = self.typing.type_of(node)
+            && let Some(ty) = only(&now, class)
+        {
+            return pair.constr.add_typing(node, ty);
         }
         pair
     }

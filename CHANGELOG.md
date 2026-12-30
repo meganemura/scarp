@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `scarp check --narrow-values` also takes away a refusal that the text disproves: a place of a list or a key of a hash written there holds one class (`pair = ["x", 3]; pair[1] + 1`, `[{ name: "a", size: 1 }].sum { |row| row[:size] + 1 }`), and a place of a String that is long enough is no nil (`"#{name}!"[0].upcase`, `"abc"[number.to_i % 3].upcase`). It also finds a key that none of the rows in a list holds, and one given to `values_at`
+
 ## [0.4.10] - 2026-12-30
 
 ### Added
