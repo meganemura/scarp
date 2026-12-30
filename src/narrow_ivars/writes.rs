@@ -20,6 +20,18 @@ pub const ANY: &str = "*";
 const CALLED_BLOCK: &str = "<called block>";
 const SUPER: &str = "<super>";
 const IMPLICIT: &str = "<implicit>";
+const ANY_METHOD: &str = "<any method>";
+/// In front of the name of a call that is handed `self`.
+const HANDED: &str = "<handed>";
+
+type Names = std::sync::LazyLock<HashSet<&'static str>>;
+static RUNS_AT_ONCE_SET: Names = Names::new(|| RUNS_AT_ONCE.split_whitespace().collect());
+static RUNS_NOTHING_SET: Names = Names::new(|| RUNS_NOTHING.split_whitespace().collect());
+static HOOKS_SET: Names = Names::new(|| HOOKS.split_whitespace().collect());
+
+fn is_marker(name: &str) -> bool {
+    matches!(name, CALLED_BLOCK | SUPER | IMPLICIT | ANY_METHOD) || name.starts_with(HANDED)
+}
 
 /// Code that runs under no name: which bodies a call reaches there depends on the class of `self`,
 /// so a set holds the group in place of what they write.
@@ -38,15 +50,17 @@ enum Group {
 }
 
 /// The groups that a set can hold, each at its place.
-const GROUPS: [&str; 4] = ["<caller>", "<kept>", "<callbacks>", "<hooks>"];
+const GROUPS: [&str; 5] = ["<caller>", "<kept>", "<callbacks>", "<hooks>", "<methods>"];
 const CALLER: usize = 0;
 const KEPT: usize = 1;
 const CALLBACKS: usize = 2;
 const HOOK: usize = 3;
+/// Every method of the object.
+const EVERY: usize = 4;
 
 /// Methods that run their block before they return and do not keep it. A method that is not here
 /// may keep its block and run it once the variable is nil again.
-const RUNS_AT_ONCE: &str = " all? any? blank? catch chunk_while collect collect_concat count \
+const RUNS_AT_ONCE: &str = " all? any? blank? catch collect collect_concat count \
     cycle delete_if detect download downto each each_char each_cons each_entry each_key \
     each_line each_pair each_slice each_value each_with_index each_with_object fetch \
     filter filter_map find find_all find_each find_in_batches find_index flat_map \
@@ -71,7 +85,26 @@ const RUNS_NOTHING: &str = " puts print p pp warn raise fail sleep require requi
     yield_self binding private public protected module_function attr_reader ";
 
 fn runs_nothing(name: &str) -> bool {
-    RUNS_NOTHING.contains(&format!(" {name} "))
+    RUNS_NOTHING_SET.contains(name)
+}
+
+/// Calls on a list that may be an association, whose `after_add:` names a method of its owner.
+fn changes_a_list(name: &str) -> bool {
+    matches!(
+        name,
+        "<<" | "push"
+            | "append"
+            | "concat"
+            | "delete"
+            | "destroy"
+            | "clear"
+            | "build"
+            | "create"
+            | "create!"
+            | "replace"
+            | "delete_all"
+            | "destroy_all"
+    )
 }
 
 /// Methods that Ruby or a library calls on an object with no text that says so.
@@ -82,7 +115,7 @@ const HOOKS: &str = " each <=> == === eql? hash != ! =~ + - * / % ** < > <= >= <
     deconstruct_keys succ write read marshal_dump encode_with ";
 
 fn is_hook(name: &str) -> bool {
-    HOOKS.contains(&format!(" {name} "))
+    HOOKS_SET.contains(name)
 }
 
 /// Calls that make a callable of a method by its name, to run later.
@@ -158,7 +191,7 @@ fn runs_no_method(macro_name: &str) -> bool {
 }
 
 pub fn runs_at_once(name: &str) -> bool {
-    RUNS_AT_ONCE.contains(&format!(" {name} "))
+    RUNS_AT_ONCE_SET.contains(name)
 }
 
 fn sym(node: &Node, i: usize) -> Option<&str> {
@@ -179,7 +212,7 @@ fn on_self(send: &Node) -> bool {
 }
 
 /// What a piece of code writes and calls by itself.
-#[derive(Clone, Default, Debug)]
+#[derive(Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub struct Code {
     /// Variables written on self.
     pub writes: Vec<String>,
@@ -241,6 +274,15 @@ impl Code {
     pub fn step(&mut self, node: &Node, def_name: &str) {
         if hands_self(node) {
             self.own_calls.push(IMPLICIT.to_string());
+            if matches!(node.ty, "send" | "csend") {
+                // `Row.new(self)` runs a method of the project where Row is a class of it.
+                let made = node.child_node(0).and_then(constant_path);
+                let name = match (sym(node, 1).unwrap_or(""), made) {
+                    ("new", Some((_, path))) => path,
+                    (name, _) => name.to_string(),
+                };
+                self.own_calls.push(format!("{HANDED}{name}"));
+            }
         }
         match node.ty {
             "ivasgn" => self.writes.push(sym(node, 0).unwrap_or(ANY).to_string()),
@@ -313,6 +355,9 @@ impl Code {
         match name {
             _ if SENDS.contains(&name) => match first.map(|a| (a, spelled(a))) {
                 Some((_, Some(called))) => self.call(called, own),
+                Some((a, None)) if a.ty != "block_pass" && MAKES_CALLABLE.contains(&name) => {
+                    // It runs when it is called.
+                }
                 Some((a, None)) if a.ty != "block_pass" => {
                     self.write(ANY.to_string(), own);
                     self.call(CALLED_BLOCK.to_string(), own);
@@ -327,6 +372,16 @@ impl Code {
                 if first.is_some_and(|a| a.ty != "block_pass") =>
             {
                 self.write(ANY.to_string(), own || name == "eval")
+            }
+            // Whatever resumes the fiber runs.
+            "yield"
+                if node
+                    .child_node(0)
+                    .and_then(constant_path)
+                    .is_some_and(|(_, p)| p == "Fiber") =>
+            {
+                self.own_calls.push(ANY_METHOD.to_string());
+                self.own_calls.push(CALLED_BLOCK.to_string());
             }
             "call" | "()" | "===" | "yield" if !own && name != "===" => {
                 self.own_calls.push(CALLED_BLOCK.to_string());
@@ -343,6 +398,13 @@ impl Code {
                         self.own_calls.push(called);
                     }
                 }
+                // They ask `===` of a pattern, which may be a block.
+                if matches!(name, "any?" | "all?" | "none?" | "one?" | "grep" | "grep_v")
+                    && first.is_some_and(|a| matches!(a.ty, "lvar" | "ivar" | "send"))
+                {
+                    self.own_calls.push(CALLED_BLOCK.to_string());
+                    self.calls.push("call".to_string());
+                }
                 // Ruby's own `!=` asks `==`.
                 if name == "!=" {
                     self.call("==".to_string(), own);
@@ -350,12 +412,20 @@ impl Code {
                 // Active Model hands each value to the setter of its key.
                 if matches!(
                     name,
-                    "assign_attributes" | "update" | "update!" | "attributes=" | "update_attribute"
+                    "assign_attributes"
+                        | "update"
+                        | "update!"
+                        | "attributes="
+                        | "update_attribute"
+                        | "with"
                 ) {
                     for pair in first.into_iter().flat_map(each_child_node) {
                         if let Some(key) = pair.child_node(0).and_then(spelled) {
                             self.call(format!("{key}="), own);
                         }
+                    }
+                    if first.is_some_and(|a| !matches!(a.ty, "hash" | "kwargs" | "sym" | "str")) {
+                        self.call(ANY_METHOD.to_string(), own);
                     }
                 }
                 self.call(name.to_string(), own);
@@ -405,8 +475,18 @@ pub struct Program {
     names: HashSet<String>,
     /// The classes that make lazy enumerators.
     lazy: HashSet<String>,
+    /// The classes whose callbacks run around another method.
+    around: HashSet<String>,
+    /// The classes that run a block they are given on themselves.
+    runs_on_self: HashSet<String>,
+    /// The classes that hand `self` to a method of a library.
+    handed: HashSet<String>,
+    /// Methods that `initialize` runs.
+    in_initialize: HashSet<String>,
     /// The methods that the text of each class writes.
     defined: HashMap<String, HashSet<String>>,
+    /// The name of each of `classes`, also without its first namespaces.
+    class_ends: HashSet<String>,
     /// Every class and module with a body in the texts.
     pub classes: Vec<String>,
 }
@@ -420,7 +500,7 @@ pub struct Reach {
     /// Its classes make lazy enumerators, so any block may run later.
     pub lazy: bool,
     /// What the bodies of each of `GROUPS` write.
-    groups: [Set; 4],
+    groups: [Set; 5],
     /// The elements of its own classes.
     own: Set,
     /// The places in `Program::written_in` of its own classes.
@@ -435,6 +515,8 @@ struct Reader {
     leaks: HashSet<String>,
     classes: HashSet<String>,
     lazy: HashSet<String>,
+    around: HashSet<String>,
+    runs_on_self: HashSet<String>,
     mixed: HashSet<(String, String)>,
     /// The class that comes next has one object that any code reaches.
     reached: bool,
@@ -569,8 +651,25 @@ impl Reader {
         let Some(value) = node.children.last().and_then(Value::node) else {
             return;
         };
-        if value.ty != "send" || sym(value, 1) != Some("new") {
-            return;
+        let mut value = value;
+        // `new.tap { ... }`, `new.freeze`.
+        loop {
+            let call = if value.ty == "block" {
+                value.child_node(0)
+            } else {
+                Some(value)
+            };
+            match call.filter(|c| c.ty == "send") {
+                Some(c) if sym(c, 1) == Some("new") => {
+                    value = c;
+                    break;
+                }
+                Some(c) => match c.child_node(0) {
+                    Some(on) => value = on,
+                    None => return,
+                },
+                None => return,
+            }
         }
         let kept = matches!(node.ty, "casgn" | "cvasgn" | "gvasgn")
             || node
@@ -613,6 +712,22 @@ impl Reader {
         self.walk(send, class, def_name);
         if name == "refine" {
             return self.walk(body, "", None);
+        }
+        // `base.class_eval do` in a method, as a plugin opens the class it is handed.
+        if def_name.is_some()
+            && (matches!(
+                name,
+                "class_eval" | "module_eval" | "class_exec" | "module_exec"
+            ) || matches!(name, "instance_eval" | "instance_exec") && !on_self(send)
+                || name == "new"
+                    && send
+                        .child_node(0)
+                        .and_then(constant_path)
+                        .is_some_and(|(_, p)| {
+                            matches!(p.as_str(), "Module" | "Class" | "Struct" | "Data")
+                        }))
+        {
+            self.walk(body, "", None);
         }
         if def_name.is_none() && CLASS_BODIES.contains(&name) {
             // `Struct.new(:a) do` and `Other.class_eval do` open a class the text does not name.
@@ -657,6 +772,43 @@ impl Reader {
                 }
             }
         }
+        if name.starts_with("around_") && def_name.is_none() {
+            self.around.insert(class.to_string());
+        }
+        if matches!(name, "instance_exec" | "instance_eval")
+            && on_self(node)
+            && each_child_node(node).any(|c| c.ty == "block_pass")
+        {
+            self.runs_on_self.insert(class.to_string());
+        }
+        // `locked(&:reset)`: the method hands its block the object, which may be `self`.
+        if let Some(called) = each_child_node(node)
+            .find(|c| c.ty == "block_pass")
+            .and_then(|p| p.child_node(0))
+            .and_then(spelled)
+        {
+            let code = Code {
+                calls: vec![called],
+                ..Code::default()
+            };
+            for group in [Group::Block, Group::Kept] {
+                self.unnamed(group, class, code.clone());
+                if runs_at_once(name) {
+                    self.bodies.last_mut().expect("the block").given = Some(name.to_string());
+                }
+            }
+        }
+        // `module_eval "def clear_#{name} ..."` in a macro of the project's own.
+        if matches!(name, "class_eval" | "module_eval")
+            && def_name.is_some()
+            && node.child_node(2).is_some_and(writes_as_text)
+        {
+            let code = Code {
+                writes: vec![ANY.to_string()],
+                ..Code::default()
+            };
+            self.unnamed(Group::Callback, &made_on(node, class), code);
+        }
         if name == "lazy" || constant.as_ref().is_some_and(|(_, p)| p == "Enumerator") {
             self.lazy.insert(class.to_string());
         }
@@ -668,7 +820,7 @@ impl Reader {
                     method.unwrap_or(if name.starts_with("to_enum") || name == "enum_for" {
                         "each".to_string()
                     } else {
-                        CALLED_BLOCK.to_string()
+                        ANY_METHOD.to_string()
                     });
                 let code = Code {
                     own_calls: vec![method],
@@ -727,6 +879,15 @@ impl Reader {
                     self.push(class, &made, code);
                 }
             }
+            "attr_writer" | "attr_accessor" => {
+                for made in arguments.iter().filter_map(|a| spelled(a)) {
+                    let code = Code {
+                        writes: vec![format!("@{made}")],
+                        ..Code::default()
+                    };
+                    self.push(class, &format!("{made}="), code);
+                }
+            }
             _ if def_name.is_none() && !runs_no_method(name) => {
                 let mut named = Vec::new();
                 for a in &arguments {
@@ -749,6 +910,22 @@ impl Reader {
             }
             _ => {}
         }
+    }
+}
+
+/// Whether code in the string may write an instance variable.
+fn writes_as_text(text: &Node) -> bool {
+    let shown = |n: &Node| match n.children.first() {
+        Some(Value::Str(s)) if n.ty == "str" => {
+            let s = String::from_utf8_lossy(s);
+            s.contains('@') || s.contains("instance_variable_set")
+        }
+        _ => false,
+    };
+    match text.ty {
+        "str" => shown(text),
+        "dstr" => each_child_node(text).any(shown),
+        _ => true,
     }
 }
 
@@ -786,6 +963,8 @@ impl Program {
         let mut program = Program {
             leaks: reader.leaks,
             lazy: reader.lazy,
+            around: reader.around,
+            runs_on_self: reader.runs_on_self,
             mixed: reader.mixed,
             classes: reader
                 .classes
@@ -795,6 +974,14 @@ impl Program {
             ..Program::default()
         };
         program.classes.sort();
+        for class in &program.classes {
+            let mut rest = class.as_str();
+            program.class_ends.insert(rest.to_string());
+            while let Some((_, end)) = rest.split_once("::") {
+                rest = end;
+                program.class_ends.insert(rest.to_string());
+            }
+        }
         // The bit of a group stands where its place in `GROUPS` is.
         for group in GROUPS {
             program.elements.push((String::new(), group.to_string()));
@@ -874,6 +1061,16 @@ impl Program {
             {
                 row.near.extend([KEPT, CALLBACKS, HOOK]);
             }
+            if body.code.own_calls.iter().any(|c| program.to_a_library(c)) {
+                program.handed.insert(body.class.clone());
+                row.near.push(EVERY);
+            }
+            if body.code.own_calls.iter().any(|c| c == ANY_METHOD) {
+                row.near.push(EVERY);
+            }
+            if body.code.calls.iter().any(|c| c == ANY_METHOD) {
+                row.far.push(EVERY);
+            }
             let lazy = program.lazy.contains(&body.class);
             if body
                 .code
@@ -885,6 +1082,9 @@ impl Program {
             }
             if body.code.calls.iter().any(|c| !runs_nothing(c)) {
                 row.far.push(HOOK);
+            }
+            if body.code.calls.iter().any(|c| changes_a_list(c)) {
+                row.near.push(CALLBACKS);
             }
             row.near.extend(own);
             row.far.extend(others);
@@ -907,6 +1107,29 @@ impl Program {
             // Another class may define the name.
             rows.entry(name).or_default().near.push(e);
         }
+        // `initialize` again on an object that is there.
+        let again = rows.iter().any(|(name, row)| {
+            name != "initialize"
+                && (row.own_calls.iter().chain(&row.calls)).any(|c| c == "initialize")
+        });
+        let mut next: Vec<&str> = if again {
+            rows.keys().map(String::as_str).collect()
+        } else {
+            vec!["initialize"]
+        };
+        let mut reached: HashSet<String> = HashSet::default();
+        while let Some(name) = next.pop() {
+            for called in rows.get(name).into_iter().flat_map(|r| &r.own_calls) {
+                if reached.insert(called.clone()) {
+                    next.push(called);
+                }
+            }
+        }
+        if again {
+            reached.extend(rows.keys().cloned());
+        }
+        reached.remove("initialize");
+        program.in_initialize = reached;
         let words = program.elements.len().div_ceil(64);
         let set = |items: &[usize]| {
             let mut s = vec![0u64; words];
@@ -955,11 +1178,24 @@ impl Program {
         }
     }
 
+    /// Whether the call, as `Code::step` notes it, hands `self` to a method of a library, which may
+    /// call any method of it.
+    fn to_a_library(&self, called: &str) -> bool {
+        called.strip_prefix(HANDED).is_some_and(|name| {
+            !runs_nothing(name) && !self.names.contains(name) && !self.class_ends.contains(name)
+        })
+    }
+
+    /// Whether `initialize` may go on after the method.
+    pub fn runs_in_initialize(&self, name: &str) -> bool {
+        self.in_initialize.contains(name)
+    }
+
     /// Whether the call on an object of one of the classes may run a method of a library, which
     /// may run a callback or a kept block of the object.
     fn may_be_a_library(&self, classes: &[&str], name: &str) -> bool {
         matches!(name, SUPER | IMPLICIT)
-            || name != CALLED_BLOCK
+            || !is_marker(name)
                 && !runs_nothing(name)
                 && !classes.iter().all(|c| {
                     self.defined
@@ -970,8 +1206,9 @@ impl Program {
 
     /// Whether the call on another object may run a block that it was given before.
     fn may_run_kept(&self, name: &str) -> bool {
-        name != CALLED_BLOCK
-            && (!runs_at_once(name) && !runs_nothing(name) || self.names.contains(name))
+        !is_marker(name)
+            // Subscribers run in it.
+            && (name == "instrument" || !runs_at_once(name) && !runs_nothing(name) || self.names.contains(name))
     }
 
     /// `apart` without the modules that a text mixes into a class that is not in it, whatever the
@@ -998,17 +1235,28 @@ impl Program {
     /// What the objects of one type of `self` can meet: `selves` are the names of its classes, and
     /// `apart` the classes of the texts that `self` is no object of.
     /// `class` says that `self` is a class, which any code reaches.
-    pub fn reach(&self, selves: Vec<String>, apart: HashSet<String>, class: bool) -> Reach {
+    /// `declared` are the methods that a library's class above `self` has, which the library may
+    /// call where a class of the project writes its own.
+    pub fn reach(
+        &self,
+        selves: Vec<String>,
+        apart: HashSet<String>,
+        class: bool,
+        declared: &HashSet<&str>,
+    ) -> Reach {
         let empty = || vec![0u64; self.elements.len().div_ceil(64)];
         let leaks = class || self.leaks.iter().any(|c| !apart.contains(c));
         let lazy = self.lazy.iter().any(|c| !apart.contains(c));
+        let any_of = |classes: &HashSet<String>| classes.iter().any(|c| !apart.contains(c));
+        // A block from anywhere may run on `self`.
+        let foreign = any_of(&self.runs_on_self);
         let gather = |wanted: Group, anyone: bool| {
             let mut out = empty();
             for (group, class, name) in &self.groups {
                 if *group != wanted {
                     continue;
                 }
-                if !apart.contains(class) {
+                if !apart.contains(class) || foreign && wanted == Group::Kept {
                     add(&mut out, &self.near[name]);
                 }
                 // `initialize_copy` is handed the object that is copied.
@@ -1019,17 +1267,42 @@ impl Program {
             out
         };
         // The caller of a method holds the object, so its block may do anything to it.
-        let groups = [
+        let mut groups = [
             gather(Group::Block, true),
             gather(Group::Kept, leaks),
             gather(Group::Callback, leaks),
             gather(Group::Hook, leaks),
+            empty(),
         ];
+        for (class, names) in &self.defined {
+            if apart.contains(class) {
+                continue;
+            }
+            for name in names.iter().filter(|n| *n != "initialize") {
+                let set = if leaks { &self.far } else { &self.near };
+                add(&mut groups[EVERY], &set[name]);
+                if declared.contains(name.as_str()) {
+                    add(&mut groups[HOOK], &set[name]);
+                }
+            }
+        }
+        if any_of(&self.around) {
+            groups[CALLER][0] |= 1 << EVERY;
+        }
+        if any_of(&self.handed) {
+            groups[HOOK][0] |= 1 << EVERY;
+        }
         let threads = gather(Group::Thread, leaks);
         let mut own = empty();
         for (i, (class, _)) in self.elements.iter().enumerate().skip(GROUPS.len()) {
             if !apart.contains(class) {
                 own[i / 64] |= 1 << (i % 64);
+            }
+        }
+        if foreign {
+            // What a block writes counts, whatever class the text writes it in.
+            for (_, _, name) in self.groups.iter().filter(|g| g.0 == Group::Kept) {
+                add(&mut own, &self.near[name]);
             }
         }
         let bodies = (0..self.written_in.len())
@@ -1082,6 +1355,13 @@ impl Program {
                 set[0] |= 1 << CALLER;
                 continue;
             }
+            if name == ANY_METHOD || self.to_a_library(name) {
+                set[0] |= 1 << EVERY;
+                continue;
+            }
+            if name.starts_with(HANDED) {
+                continue;
+            }
             if selves.is_empty() && !runs_nothing(name) || self.may_be_a_library(&selves, name) {
                 set[0] |= 1 << KEPT | 1 << CALLBACKS | 1 << HOOK;
             }
@@ -1100,6 +1380,9 @@ impl Program {
         {
             set[0] |= 1 << KEPT;
         }
+        if code.calls.iter().any(|c| changes_a_list(c)) {
+            set[0] |= 1 << CALLBACKS;
+        }
         if reach.leaks {
             out.extend(code.others.iter().cloned());
             if code.calls.iter().any(|c| !runs_nothing(c)) {
@@ -1111,6 +1394,7 @@ impl Program {
                         add(&mut set, written);
                     }
                     None if name == CALLED_BLOCK => set[0] |= 1 << CALLER,
+                    None if name == ANY_METHOD => set[0] |= 1 << EVERY,
                     None => out.extend(setter_of(name)),
                 }
             }

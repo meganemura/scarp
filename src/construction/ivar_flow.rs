@@ -7,7 +7,7 @@
 use super::{Pair, TypeConstruction};
 use crate::narrow_ivars::{enabled, flow};
 use crate::ruby::ast::{Node, Value};
-use crate::ruby::node_helper::each_child_node;
+use crate::ruby::node_helper::{each_child_node, each_descendant_node};
 use crate::type_inference::type_env::Table;
 use crate::types::{Factory, Ty};
 use crate::typing::Typing;
@@ -70,6 +70,15 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         if matches!(node.ty, "block" | "numblock" | "itblock")
             && let (Some(call), Some(body)) = (node.child_node(0), node.child_node(2))
         {
+            if call.child_node(0).is_some_and(may_hold_unsaid_nil)
+                && let Some(parameters) = node.child_node(1)
+            {
+                for n in each_descendant_node(parameters) {
+                    if matches!(n.ty, "arg" | "procarg0" | "optarg" | "restarg") {
+                        flow::doubt(name_of(n));
+                    }
+                }
+            }
             flow::enter_block(
                 &self.hierarchy().definitions,
                 self.self_type(),
@@ -119,7 +128,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 may_be_unsaid_nil(&pair.constr.typing, right)
             };
             if unsaid {
-                for n in crate::ruby::node_helper::each_descendant_node(left) {
+                for n in each_descendant_node(left) {
                     match n.ty {
                         "ivasgn" => names.push(name_of(n).to_string()),
                         "lvasgn" => flow::doubt(name_of(n)),
@@ -128,12 +137,22 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
             }
         }
-        if node.ty == "lvasgn"
+        let local = match node.ty {
+            "lvasgn" | "optarg" | "kwoptarg" => Some(node),
+            "or_asgn" | "and_asgn" | "op_asgn" => {
+                node.child_node(0).filter(|target| target.ty == "lvasgn")
+            }
+            _ => None,
+        };
+        if let Some(local) = local
             && node
-                .child_node(1)
-                .is_some_and(|v| may_be_unsaid_nil(&pair.constr.typing, v))
+                .children
+                .iter()
+                .skip(1)
+                .filter_map(Value::node)
+                .any(|v| may_be_unsaid_nil(&pair.constr.typing, v))
         {
-            flow::doubt(name_of(node));
+            flow::doubt(name_of(local));
         }
         // Steep reads nothing inside.
         if matches!(node.ty, "case_match" | "match_pattern" | "match_pattern_p") {
@@ -306,6 +325,63 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     }
 }
 
+/// Whether a `break` or a `next` of the block hands out such a value.
+fn leaves_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
+    match node.ty {
+        "def" | "defs" | "class" | "module" | "sclass" => false,
+        "break" | "next" => each_child_node(node).any(|v| may_be_unsaid_nil(typing, v)),
+        _ => each_child_node(node).any(|c| leaves_unsaid_nil(typing, c)),
+    }
+}
+
+/// Whether the text of a list may put such a value into it, by the names of Ruby's methods that
+/// give one. It is asked before the list has a type.
+fn may_hold_unsaid_nil(node: &Node) -> bool {
+    let gives = |name: &str| {
+        matches!(
+            name,
+            "first"
+                | "last"
+                | "[]"
+                | "at"
+                | "dig"
+                | "slice"
+                | "delete"
+                | "delete_at"
+                | "values_at"
+                | "min"
+                | "max"
+                | "min_by"
+                | "max_by"
+                | "sample"
+                | "pop"
+                | "shift"
+                | "find"
+                | "detect"
+                | "inject"
+                | "reduce"
+        )
+    };
+    match node.ty {
+        "lvar" if flow::doubted(name_of(node)) => return true,
+        "send" | "csend" if node.children.get(1).and_then(Value::sym).is_some_and(gives) => {
+            return true;
+        }
+        "block_pass" => {
+            let named = node.child_node(0).filter(|n| n.ty == "sym");
+            if named
+                .and_then(|n| n.children.first())
+                .and_then(Value::sym)
+                .is_some_and(gives)
+            {
+                return true;
+            }
+        }
+        _ => {}
+    }
+    each_child_node(node).any(may_hold_unsaid_nil)
+}
+
 /// Whether the value comes from a method that may give nil though its signature does not say so,
 /// as `Array#first` (`implicitly-returns-nil` in RBS).
 pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
@@ -320,19 +396,58 @@ pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
                 node
             } else {
                 // `users.then { |all| all.first }`.
-                if of(2) {
+                if of(2)
+                    || node
+                        .child_node(2)
+                        .is_some_and(|b| leaves_unsaid_nil(typing, b))
+                {
                     return true;
                 }
                 node.child_node(0).expect("block call")
             };
             let same = matches!(
                 call.children.get(1).and_then(Value::sym),
-                Some("tap" | "itself" | "dup" | "clone" | "freeze" | "then" | "yield_self")
+                Some(
+                    "tap"
+                        | "itself"
+                        | "dup"
+                        | "clone"
+                        | "freeze"
+                        | "then"
+                        | "yield_self"
+                        // A lambda that ends with such a value.
+                        | "call"
+                        | "()"
+                        | "yield"
+                )
             );
             if same
                 && call
                     .child_node(0)
                     .is_some_and(|r| may_be_unsaid_nil(typing, r))
+            {
+                return true;
+            }
+            // `[users.first].fetch(0)`, `lists.map(&:last).fetch(0)`.
+            if call.child_node(0).is_some_and(|r| {
+                matches!(
+                    r.ty,
+                    "array" | "hash" | "block" | "numblock" | "itblock" | "send"
+                ) && (r.ty != "send" || each_child_node(r).any(|c| c.ty == "block_pass"))
+                    && may_hold_unsaid_nil(r)
+            }) {
+                return true;
+            }
+            // `inject` on an empty list gives nil, and its signature does not say so.
+            if matches!(
+                call.children.get(1).and_then(Value::sym),
+                Some("inject" | "reduce")
+            ) && call
+                .children
+                .iter()
+                .skip(2)
+                .filter_map(Value::node)
+                .all(|a| matches!(a.ty, "sym" | "block_pass"))
             {
                 return true;
             }
@@ -352,6 +467,7 @@ pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
                 })
             })
         }
+        "array" | "hash" | "pair" => each_child_node(node).any(|n| may_be_unsaid_nil(typing, n)),
         "begin" | "kwbegin" => node
             .children
             .last()

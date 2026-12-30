@@ -28,9 +28,10 @@ The variable has its declared type again behind code that may write it:
 
 - another write, on any way through a branch, a loop, a `rescue`, an `ensure`, or the right side of an `||=`
 - a call on self of a method that writes it, itself or through the methods it calls, with `super`, `send`, setters, and `instance_variable_set`
-- a call on self of a method that no class of `self` defines in the project's files, where the class has a callback, a kept or lazy block, or a method that Ruby calls by itself (`to_s`, `==`, `method_missing`, `initialize_copy`) that writes it
+- a call on self of a method that no class of `self` defines in the project's files, where the class has a callback, a kept or lazy block, or a method that Ruby calls by itself (`to_s`, `==`, `method_missing`, `initialize_copy`) or that a library's class above it declares (`visit_module_node` of a `Prism::Visitor`) that writes it
+- a call that hands `self` to a library, which may call any method of the object
 - a call on another object of a method that writes it, where a class of `self` hands `self` on, keeps an object of its own in a constant or a class variable, or is a `Singleton`. An instance variable of a class itself always counts so, since any code can name the class
-- a call of a block that the method was given, or a `yield`
+- a call of a block that the method was given, or a `yield`. In a class with an `around_*` callback it may run any method of the object
 - `to_s` in a string, `===` of a `when`, and the like, where the object may be `self`
 
 A block starts with the declared type of each variable that the block itself writes.
@@ -46,6 +47,9 @@ Scarp looks for a method by its name. Two classes that have nothing to do with e
 
 - The Ruby files that the Steepfile checks hold every write of the variables. Code in a file that no target checks, or in a gem, counts for nothing.
 - A signature that says a method gives no nil is right, but for the methods of Ruby that RBS marks with `%a{implicitly-returns-nil}`.
-- Another object calls the methods of this one only where a class of this one hands `self` on, or gives a block.
+- An argument is what the signature of the parameter says. `assign(users.first)` may hand a nil to a parameter of type `User`, and the checker does not say so for a local either.
+- A library calls a method of a class of the project by itself only where the library's signatures declare the method, or a macro of the class names it, or Ruby itself calls it.
+- Another object calls the methods of this one only where a class of this one hands `self` on, or gives a block. `ObjectSpace` finds none.
+- An enumerator that runs its block later (`lazy`, `Enumerator.new`) is made in the class that uses it. `next` on an enumerator does not stop a method of the object halfway.
 - A method is not called again on the same object while a block that it gave to be kept still waits.
 - Threads that write a variable are made in the project's files with `Thread`, `Ractor`, or `Concurrent`, or by a method named `async` or `post`.

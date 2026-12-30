@@ -202,7 +202,7 @@ pub fn type_check_with_cursors<'a>(
     cache: &mut Cache,
 ) -> Typing<'a> {
     if crate::narrow_ivars::enabled() {
-        crate::narrow_ivars::flow::start_file();
+        crate::narrow_ivars::flow::start_file(source.node.as_deref());
     }
     let mut check = Check::new(sub.hierarchy);
     check.cache = std::mem::take(cache);

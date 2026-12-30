@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 
 use super::writes::{ANY, Code, Program, Reach, runs_at_once};
 use crate::hashed::{HashMap, HashSet};
-use crate::rbs::ast::{TypeName, TypeNameData};
+use crate::rbs::ast::{Decl, Member, TypeName, TypeNameData};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::ruby::ast::{Node, Value};
 use crate::ruby::node_helper::each_child_node;
@@ -47,6 +47,11 @@ struct State {
     blocks: HashMap<usize, Vec<String>>,
     /// The method being checked: its name and where it writes each variable.
     defs: Vec<(String, Vec<(String, usize)>)>,
+    /// The variables that the file names. No other can be narrowed in it.
+    read: HashSet<String>,
+    /// What `written` said, by the reach and the code: most code is one call by a name that comes
+    /// again.
+    said: HashMap<(usize, Code), Vec<String>>,
     /// Locals of the file that may hold a nil that no signature says.
     doubted: HashSet<String>,
 }
@@ -65,18 +70,35 @@ struct Ancestry {
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     /// By the address of the target's signatures, which outlive the thread that checks with them.
+    static LAST: RefCell<Option<(usize, Ty, Rc<Reach>)>> = const { RefCell::new(None) };
     static ANCESTRIES: RefCell<HashMap<usize, Ancestry>> = RefCell::default();
 }
 
 /// Starts the check of a file.
-pub(crate) fn start_file() {
+pub(crate) fn start_file(file: Option<&Node>) {
+    let mut read = HashSet::default();
+    if let Some(file) = file {
+        variables_of(file, &mut read);
+    }
     let program = PROGRAM.read().unwrap_or_else(|e| e.into_inner()).clone();
     STATE.with(|s| {
         *s.borrow_mut() = State {
             program,
+            read,
             ..State::default()
         }
     });
+}
+
+fn variables_of(node: &Node, into: &mut HashSet<String>) {
+    if matches!(node.ty, "ivar" | "ivasgn")
+        && let Some(name) = node.children.first().and_then(Value::sym)
+    {
+        into.insert(name.to_string());
+    }
+    for child in each_child_node(node) {
+        variables_of(child, into);
+    }
 }
 
 fn id(node: &Node) -> usize {
@@ -127,7 +149,7 @@ pub(crate) fn doubted(name: &str) -> bool {
 
 /// Where the node writes instance variables of self itself. A write in code that runs again
 /// comes after everything in that code.
-fn writes_in(node: &Node, again: bool, into: &mut Vec<(String, usize)>) {
+fn writes_in(node: &Node, again: bool, end: usize, into: &mut Vec<(String, usize)>) {
     let again = again
         || matches!(
             node.ty,
@@ -143,14 +165,34 @@ fn writes_in(node: &Node, again: bool, into: &mut Vec<(String, usize)>) {
         || node.ty == "rescue" && jumps(node, "retry");
     let mut code = Code::default();
     code.step(node, "");
-    let at = node.loc.expression.map_or(usize::MAX, |r| r.start);
+    // An assignment writes when its value is there.
+    let own = node.loc.expression.map_or(usize::MAX, |r| r.end);
+    let at = own.max(end);
+    let end = if matches!(
+        node.ty,
+        "masgn" | "mlhs" | "op_asgn" | "or_asgn" | "and_asgn"
+    ) {
+        at
+    } else if node.ty == "if"
+        && let (Some(condition), Some(branch)) = (
+            node.child_node(0),
+            node.child_node(1).or(node.child_node(2)),
+        )
+        && let (Some(c), Some(b)) = (condition.loc.expression, branch.loc.expression)
+        && c.start > b.start
+    {
+        // `@user = nil if keep { ... }`: the condition runs first.
+        own
+    } else {
+        0
+    };
     into.extend(
         code.writes
             .into_iter()
             .map(|name| (name, if again { usize::MAX } else { at })),
     );
     for child in each_child_node(node) {
-        writes_in(child, again, into);
+        writes_in(child, again, end, into);
     }
 }
 
@@ -161,7 +203,7 @@ pub(crate) fn enter_def(node: &Node) {
         .and_then(Value::sym)
         .unwrap_or("");
     let mut writes = Vec::new();
-    writes_in(node, false, &mut writes);
+    writes_in(node, false, 0, &mut writes);
     STATE.with(|s| s.borrow_mut().defs.push((name.to_string(), writes)));
 }
 
@@ -229,7 +271,32 @@ fn above(definitions: &DefinitionBuilder<'_>, path: &str) -> Option<HashSet<Stri
     Some(out)
 }
 
+fn method_names(decl: &Decl) -> impl Iterator<Item = &str> {
+    crate::rbs::env::decl_members(decl)
+        .iter()
+        .filter_map(|m| match m {
+            Member::MethodDefinition { name, .. } => Some(name.as_str()),
+            Member::Alias { new_name, .. } => Some(new_name.as_str()),
+            _ => None,
+        })
+}
+
 fn reach(definitions: &DefinitionBuilder<'_>, self_type: &Ty, program: &Program) -> Rc<Reach> {
+    let target = std::ptr::from_ref(definitions.env) as usize;
+    let last = LAST.with(|l| {
+        let l = l.borrow();
+        let (at, ty, reach) = l.as_ref()?;
+        (*at == target && ty == self_type).then(|| reach.clone())
+    });
+    if let Some(reach) = last {
+        return reach;
+    }
+    let reach = reach_of(definitions, self_type, program);
+    LAST.with(|l| *l.borrow_mut() = Some((target, self_type.clone(), reach.clone())));
+    reach
+}
+
+fn reach_of(definitions: &DefinitionBuilder<'_>, self_type: &Ty, program: &Program) -> Rc<Reach> {
     let selves = names_of(self_type);
     // Any code can reach a class by its name.
     let class = matches!(
@@ -298,7 +365,37 @@ fn reach(definitions: &DefinitionBuilder<'_>, self_type: &Ty, program: &Program)
         .map(|(c, _)| c.clone())
         .collect();
     let apart = program.without_mixed(apart);
-    let made = Rc::new(program.reach(selves, apart, class));
+    let own: HashSet<&String> = lines.iter().map(|(name, _)| name).collect();
+    let mut above: HashSet<&String> = tops.iter().flatten().flatten().collect();
+    for (class, (_, line)) in program.classes.iter().zip(lines.iter()) {
+        if !apart.contains(class) {
+            above.extend(line.iter().flatten());
+        }
+    }
+    let mut declared = HashSet::default();
+    for class in above {
+        // Every object has these, and `writes` lists the ones that Ruby calls.
+        if own.contains(class)
+            || matches!(class.as_str(), "::Object" | "::Kernel" | "::BasicObject")
+        {
+            continue;
+        }
+        let entry = definitions
+            .env
+            .normalized_module_class_entry(&type_name(class));
+        for decl in entry.into_iter().flat_map(|e| &e.decls) {
+            declared.extend(method_names(&decl.decl));
+            // `module TSort[N] : _Sortable[N]` names what it calls there.
+            if let Decl::Module { self_types, .. } = &*decl.decl {
+                for needed in self_types {
+                    if let Some(interface) = definitions.env.interface_decls.get(&needed.name) {
+                        declared.extend(method_names(&interface.decl));
+                    }
+                }
+            }
+        }
+    }
+    let made = Rc::new(program.reach(selves, apart, class, &declared));
     ANCESTRIES.with(|a| {
         a.borrow_mut()
             .entry(target)
@@ -322,12 +419,22 @@ pub(crate) fn shared(definitions: &DefinitionBuilder<'_>, self_type: &Ty, name: 
     reach.threads.iter().any(|n| n == name || n == ANY)
 }
 
-fn written(definitions: &DefinitionBuilder<'_>, self_type: &Ty, code: &Code) -> Vec<String> {
+fn written(definitions: &DefinitionBuilder<'_>, self_type: &Ty, code: Code) -> Vec<String> {
     let Some(program) = program() else {
         return vec![ANY.to_string()];
     };
     let reach = reach(definitions, self_type, &program);
-    program.written_by(code, &reach)
+    let key = (Rc::as_ptr(&reach) as usize, code);
+    if let Some(said) = STATE.with(|s| s.borrow().said.get(&key).cloned()) {
+        return said;
+    }
+    let mut names = program.written_by(&key.1, &reach);
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        names.retain(|n| n == ANY || s.read.contains(n));
+        s.said.insert(key, names.clone());
+    });
+    names
 }
 
 /// The variables that the node may write, with all the code inside it.
@@ -336,7 +443,7 @@ pub(crate) fn inside(
     self_type: &Ty,
     node: &Node,
 ) -> Vec<String> {
-    written(definitions, self_type, &Code::of(node, &def_name()))
+    written(definitions, self_type, Code::of(node, &def_name()))
 }
 
 /// The variables that the call itself may write, once its receiver and arguments have their
@@ -352,7 +459,7 @@ pub(crate) fn by_call(
     if matches!(node.ty, "ivasgn" | "op_asgn" | "or_asgn" | "and_asgn") {
         return Vec::new();
     }
-    written(definitions, self_type, &code)
+    written(definitions, self_type, code)
 }
 
 /// Says which variables have their declared type again at the start of the block: the ones the
@@ -416,7 +523,7 @@ fn elsewhere(definitions: &DefinitionBuilder<'_>, self_type: &Ty, call: &Node) -
     let mut out: Vec<String> = program
         .bodies(&reach)
         .filter(|(_, body, name)| {
-            !(*name == "initialize" && made(body))
+            !(*name == "initialize" && !program.runs_in_initialize(&current) && made(body))
                 // The method itself is taken to run once. One of its name below or above it runs
                 // before or after it.
                 && !(*name == current && own(body))

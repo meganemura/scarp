@@ -1403,6 +1403,724 @@ class C < Case
   attr_writer zz: untyped
   def run: () -> untyped
 end
+=== chunk_while_write
+class C < Case
+  def run
+    g = [1, 2, 4].chunk_while { |a, b| @user = nil; b == a + 1 }
+    return unless @user
+    g.to_a
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== chunk_while_read
+class C < Case
+  def run
+    return unless @user
+    g = [1, 2, 4].chunk_while { |a, b| @user.name == "a" && b == a + 1 } # nil
+    @user = nil
+    g.each { |x| x }
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== method_by_name
+class C < Case
+  def handler_for(name) = method("on_#{name}")
+  def on_reset = @user = nil
+  def run
+    h = handler_for(:reset)
+    return unless @user
+    h.call
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def handler_for: (Symbol) -> Method
+  def on_reset: () -> untyped
+  def run: () -> untyped
+end
+=== class_eval_string_macro
+class C < Case
+  def self.clearable(name)
+    class_eval "def clear_#{name} = @#{name} = nil"
+  end
+  clearable :user
+  def run
+    return unless @user
+    clear_user
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def self.clearable: (Symbol) -> void
+  def clear_user: () -> untyped
+  def run: () -> untyped
+end
+=== patch_class_eval
+module Patch
+  def self.apply
+    C.class_eval do
+      def step = @user = nil
+    end
+  end
+end
+class C < Case
+  def run
+    Patch.apply
+    return unless @user
+    step
+    @user.name # nil
+  end
+end
+---
+module Patch
+  def self.apply: () -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== dsl_block_other_class
+class Plugin
+  C_HOOKS = [] #: Array[^() [self: C] -> untyped]
+  def self.install = C.on { @user = nil }
+end
+class C < Case
+  def self.on(&block) = @hook = block
+  def self.hook = @hook
+  def run
+    Plugin.install
+    return unless @user
+    instance_exec(&self.class.hook)
+    @user.name # nil
+  end
+end
+---
+class Plugin
+  C_HOOKS: untyped
+  def self.install: () -> untyped
+end
+class C < Case
+  self.@hook: untyped
+  def self.on: () { () [self: C] -> untyped } -> untyped
+  def self.hook: () -> untyped
+  def run: () -> untyped
+end
+=== fiber_yield
+class C < Case
+  def run
+    f = Fiber.new { look }
+    f.resume
+    @user = nil
+    f.resume
+  end
+  def look
+    return unless @user
+    Fiber.yield
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def look: () -> untyped
+  def run: () -> untyped
+end
+=== yield_self_symproc
+class C < Case
+  def edit
+    return unless @user
+    yield self
+    @user.name # nil
+  end
+  def run = edit(&:clear)
+end
+---
+class C < Case
+  def edit: () { (C) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== instance_tap
+class Other
+  def go = C.instance.clear
+end
+class C < Case
+  def self.instance = @instance ||= new.tap { |c| c.warm }
+  def warm = 1
+  def run = self.class.instance.go
+  def go
+    return unless @user
+    Other.new.go
+    @user.name # nil
+  end
+end
+---
+class Other
+  def go: () -> untyped
+end
+class C < Case
+  self.@instance: C?
+  def self.instance: () -> C
+  def warm: () -> Integer
+  def go: () -> untyped
+  def run: () -> untyped
+end
+=== loop_break_first
+class C < Case
+  def run
+    users = [] #: Array[User]
+    @user = loop { break users.first }
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== first_then_param
+class C < Case
+  def run
+    users = [] #: Array[User]
+    users.first.then { |u| @user = u; @user.name } # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== masgn_block
+class C < Case
+  def keep(&block) = (@k = block; nil)
+  def run
+    @other = User.new
+    @other, x = nil, keep { @other.name } # nil
+    @k.call
+  end
+end
+---
+class C < Case
+  def keep: () { () -> untyped } -> User?
+  def run: () -> untyped
+end
+=== plain_plugin_dsl
+class Plugin
+  def self.install(app) = app.on(:reset) { @other = nil }
+end
+class C < Case
+  def on(name, &block) = (@handlers ||= {})[name] = block
+  def fire(name) = instance_exec(&@handlers[name])
+  def run
+    @other = User.new
+    Plugin.install(self)
+    return unless @other
+    fire(:reset)
+    @other.name # nil
+  end
+end
+---
+class Plugin
+  def self.install: (C) -> untyped
+end
+class C < Case
+  @handlers: untyped
+  def on: (Symbol) { () [self: C] -> untyped } -> untyped
+  def fire: (Symbol) -> untyped
+  def run: () -> untyped
+end
+=== patch_prepend_module_new
+class Patch
+  def self.apply
+    C.prepend(Module.new do
+      def step = @other = nil
+    end)
+  end
+end
+class C < Case
+  def step = nil
+  def run
+    Patch.apply
+    @other = User.new
+    step
+    @other.name # nil
+  end
+end
+---
+class Patch
+  def self.apply: () -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== patch_define_method
+class Patch
+  def self.apply
+    C.class_eval do
+      define_method(:step) { @other = nil }
+    end
+  end
+end
+class C < Case
+  def run
+    Patch.apply
+    @other = User.new
+    step
+    @other.name # nil
+  end
+end
+---
+class Patch
+  def self.apply: () -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== singleton_def_of_another
+class Stub
+  def self.on(c)
+    c.instance_eval do
+      def step = @other = nil
+    end
+  end
+end
+class C < Case
+  def step = nil
+  def run
+    Stub.on(self)
+    @other = User.new
+    step
+    @other.name # nil
+  end
+end
+---
+class Stub
+  def self.on: (C) -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== block_first
+class C < Case
+  def run
+    users = [] #: Array[User]
+    [users.first].each { |u| @other = u; @other.name } # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== hash_first
+class C < Case
+  def run
+    users = [] #: Array[User]
+    h = { a: users.first }
+    h.each { |k, u| @other = u; @other.name } # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== map_last
+class C < Case
+  def run
+    lists = [[]] #: Array[Array[User]]
+    lists.map(&:first).each { |u| @other = u; @other.name } # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== map_last_fetch
+class C < Case
+  def run
+    lists = [[]] #: Array[Array[User]]
+    @other = lists.map(&:last).fetch(0)
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== block_next
+class C < Case
+  def run
+    users = [] #: Array[User]
+    @other = users.then { |all| next all.first if all.empty?; User.new }
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== inject_nil
+class C < Case
+  def run
+    users = [] #: Array[User]
+    @other = users.inject { |a, b| a }
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== op_index_doubt
+class C < Case
+  def run
+    by = {} #: Hash[Symbol, User]
+    u = nil
+    u ||= by[:a]
+    @other = u
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== lambda_value
+class C < Case
+  def run
+    by = {} #: Hash[Symbol, User]
+    pick = ->(k) { by[k] }
+    @other = pick.call(:a)
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== default_param
+class C < Case
+  def run = take([])
+  def take(users, u = users.first)
+    @other = u
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def take: (Array[User], ?User) -> untyped
+end
+=== proc_grep
+class C < Case
+  def run
+    b = proc { @other = nil }
+    @other = User.new
+    [1].any?(b)
+    @other.name # nil
+    @other = User.new
+    [1].grep(b)
+    @other.name # nil
+    @other = User.new
+    [1].count(&b)
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== proc_any
+class C < Case
+  CHECK = 1
+  def run
+    b = proc { @other = nil }
+    @other = User.new
+    [1].all?(b)
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  CHECK: Integer
+  def run: () -> untyped
+end
+=== reinitialize
+class C < Case
+  def initialize(u = nil) = @other = u
+  def reset = initialize
+  def later(&block) = @k = block
+  def run
+    @other = User.new
+    later { @other.name } # nil
+    reset
+    @k.call
+  end
+end
+---
+class C < Case
+  def initialize: (?User?) -> void
+  def reset: () -> void
+  def later: () { () -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== self_module_eval_macro
+module Resettable
+  def resettable(*names)
+    names.each do |n|
+      module_eval <<~RUBY, __FILE__, __LINE__ + 1
+        def clear_#{n}
+          @#{n} = nil
+        end
+      RUBY
+    end
+  end
+end
+class C < Case
+  extend Resettable
+  resettable :other
+  def run
+    @other = User.new
+    clear_other
+    @other.name # nil
+  end
+end
+---
+module Resettable : Module
+  def resettable: (*Symbol) -> void
+end
+class C < Case
+  extend Resettable
+  def clear_other: () -> untyped
+  def run: () -> untyped
+end
+=== symproc_yield_plain
+class C < Case
+  def locked
+    @other ||= User.new
+    yield self
+    @other.name # nil
+  end
+  def reset = @other = nil
+  def run = locked(&:reset)
+end
+---
+class C < Case
+  def locked: () { (C) -> untyped } -> untyped
+  def reset: () -> untyped
+  def run: () -> untyped
+end
+=== symproc_block_call
+class C < Case
+  def locked(&block)
+    @other ||= User.new
+    block.call(self)
+    @other.name # nil
+  end
+  def reset = @other = nil
+  def run = locked(&:reset)
+end
+---
+class C < Case
+  def locked: () { (C) -> untyped } -> untyped
+  def reset: () -> untyped
+  def run: () -> untyped
+end
+=== memo_hash_index
+class C < Case
+  def current(h) = @other ||= h[:x]
+  def run
+    h = {} #: Hash[Symbol, User]
+    x = nil #: User?
+    x ||= h[:a]
+    @other ||= x
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def current: (Hash[Symbol, User]) -> User?
+  def run: () -> untyped
+end
+=== orlvar
+class C < Case
+  def run
+    h = {} #: Hash[Symbol, User]
+    u = h[:a] || h[:b]
+    @other = u
+    @other.name # nil
+    v = nil
+    v ||= h[:a]
+    @other = v
+    @other.name # nil
+    @other = (h[:a] if h.empty?)
+    @other.name # nil
+    w = h.fetch(:x) { h[:y] }
+    @other = [w].fetch(0)
+    @other.name # nil
+    @other = h[:q].itself
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== prism_visitor_children
+require "prism"
+class V < Prism::Visitor
+  def visit_class_node(node)
+    @current = User.new
+    visit_child_nodes(node)
+    @current.name # nil
+  end
+  def visit_module_node(node)
+    @current = nil
+  end
+end
+class C
+  def run = V.new.visit(Prism.parse("class A; module B; end; end").value)
+end
+---
+module Prism
+  def self.parse: (String) -> untyped
+  class Visitor
+    def visit: (untyped) -> void
+    def visit_child_nodes: (untyped) -> void
+    def visit_class_node: (untyped) -> void
+    def visit_module_node: (untyped) -> void
+  end
+end
+class V < Prism::Visitor
+  @current: User?
+end
+class C
+  def run: () -> untyped
+end
+=== prism_accept
+require "prism"
+class V < Prism::Visitor
+  def visit_class_node(node)
+    @current = User.new
+    node.body.accept(self)
+    @current.name # nil
+  end
+  def visit_module_node(node)
+    @current = nil
+  end
+end
+class C
+  def run = V.new.visit(Prism.parse("class A; module B; end; end").value)
+end
+---
+module Prism
+  def self.parse: (String) -> untyped
+  class Visitor
+    def visit: (untyped) -> void
+    def visit_class_node: (untyped) -> void
+    def visit_module_node: (untyped) -> void
+  end
+end
+class V < Prism::Visitor
+  @current: User?
+end
+class C
+  def run: () -> untyped
+end
+=== psych_handler
+require "psych"
+class V < Psych::Handler
+  def scalar(*) = @current = nil
+  def go
+    @current = User.new
+    Psych::Parser.new(self).parse("a")
+    @current.name # nil
+  end
+end
+class C
+  def run = V.new.go
+end
+---
+module Psych
+  class Handler
+    def scalar: (*untyped) -> untyped
+  end
+  class Parser
+    def initialize: (Handler) -> void
+    def parse: (String) -> untyped
+  end
+end
+class V < Psych::Handler
+  @current: User?
+  def go: () -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== prism_super
+require "prism"
+class V < Prism::Visitor
+  def initialize
+    super
+    @current = User.new
+  end
+  def visit_class_node(node)
+    return unless @current
+    super
+    @current.name # nil
+  end
+  def visit_module_node(node)
+    @current = nil
+  end
+end
+class C
+  def run = V.new.visit(Prism.parse("class A; module B; end; end").value)
+end
+---
+module Prism
+  def self.parse: (String) -> untyped
+  class Visitor
+    def initialize: () -> void
+    def visit: (untyped) -> void
+    def visit_class_node: (untyped) -> void
+    def visit_module_node: (untyped) -> void
+  end
+end
+class V < Prism::Visitor
+  @current: User?
+  def initialize: () -> void
+end
+class C
+  def run: () -> untyped
+end
+=== yield_of_an_around_callback
+class C < Case
+  def self.around_step(name) = @around = name
+  def self.around = @around
+  around_step :wrap
+  def run = send(self.class.around) { show }
+  def show = @user = nil
+  def wrap
+    return unless @user
+    yield
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def self.around_step: (Symbol) -> untyped
+  def self.around: () -> Symbol
+  def run: () -> untyped
+  def show: () -> untyped
+  def wrap: () { () -> untyped } -> untyped
+end
 === there_condition_of_a_case_is_a_literal
 class C < Case
   def run
@@ -1531,5 +2249,38 @@ class C < Case
 end
 ---
 class C < Case
+  def run: () -> untyped
+end
+=== there_a_library_calls_a_method_that_writes_nothing
+require "prism"
+class V < Prism::Visitor
+  def go(node)
+    @current = User.new
+    visit(node)
+    @current.name # there
+  end
+  def visit_module_node(node) = @count = 1
+  def forget = @current = nil
+end
+class C
+  def run = V.new.go(Prism.parse("class A; module B; end; end").value)
+end
+---
+module Prism
+  def self.parse: (String) -> untyped
+  class Visitor
+    def visit: (untyped) -> void
+    def visit_child_nodes: (untyped) -> void
+    def visit_class_node: (untyped) -> void
+    def visit_module_node: (untyped) -> void
+  end
+end
+class V < Prism::Visitor
+  @current: User?
+  @count: Integer?
+  def go: (untyped) -> untyped
+  def forget: () -> untyped
+end
+class C
   def run: () -> untyped
 end
