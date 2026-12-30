@@ -90,6 +90,8 @@ struct Reading {
     met: Met,
     /// Where a value may be nil, and the typing goes on with what else it may be.
     nil_passed: HashSet<Range>,
+    /// Where nothing that a value may be answers a method.
+    lacking: HashSet<Range>,
     parted: Vec<Parted>,
 }
 
@@ -277,6 +279,13 @@ pub(crate) fn passes_nil() -> bool {
     PASSING_NIL.with(std::cell::Cell::get)
 }
 
+/// Notes a place where nothing that a value may be answers a method.
+pub(crate) fn lacking(place: Option<Range>) {
+    if let Some(range) = place {
+        reading(|r| r.lacking.insert(range));
+    }
+}
+
 /// Whether a type is a union with nil.
 pub(crate) fn nil_among(ty: &Ty) -> bool {
     matches!(ty, Ty::Union(arms) if arms.iter().any(|a| matches!(a, Ty::Nil)))
@@ -342,30 +351,26 @@ fn against(kind: &Kind) -> bool {
         )
 }
 
-/// Whether a refusal is of a value of one class. Among several, or for the places of a tuple, the
-/// code around may know which one is there, as in `v = at(x); w = c ? v.size : v; w.abs`.
-fn sure(kind: &Kind) -> bool {
-    // A nil that is all that keeps a call from being right is passed by (`pass_nil`).
+/// Whether a refusal is of a value of one class, or none of the classes that it may have makes the
+/// call right. Else the code around may know which one is there, as in
+/// `v = at(x); w = c ? v.size : v; w.abs`.
+fn sure(error: &RubyDiagnostic, outcome: &Outcome, fits: &mut dyn FnMut(&Ty, &Ty) -> bool) -> bool {
     let one = |ty: &Ty| match ty {
-        Ty::Union(arms) => {
-            let mut rest = arms.iter().filter(|a| !matches!(a, Ty::Nil));
-            rest.next().is_some_and(|a| !matches!(a, Ty::Tuple(_))) && rest.next().is_none()
-        }
-        _ => !matches!(ty, Ty::Tuple(_) | Ty::Nil),
+        Ty::Union(arms) => arms.iter().filter(|a| !matches!(a, Ty::Nil)).count() == 1,
+        _ => !matches!(ty, Ty::Nil),
     };
-    match kind {
-        Kind::NoMethod { ty, .. } => one(ty),
-        Kind::ArgumentTypeMismatch { actual, .. } => one(actual),
+    match &error.kind {
+        Kind::NoMethod { .. } | Kind::BlockTypeMismatch { .. } => {
+            error.location.is_some_and(|l| outcome.lacking.contains(&l))
+        }
+        Kind::ArgumentTypeMismatch {
+            actual, expected, ..
+        } => {
+            one(actual)
+                || matches!(actual, Ty::Union(arms)
+                    if arms.iter().all(|a| matches!(a, Ty::Nil) || !fits(a, expected)))
+        }
         Kind::UnresolvedOverloading { receiver_type, .. } => one(receiver_type),
-        Kind::BlockTypeMismatch {
-            expected: Ty::Proc(proc),
-            ..
-        } => proc
-            .ty
-            .params
-            .as_ref()
-            .and_then(|p| p.positional.first())
-            .is_none_or(|p| one(p.ty())),
         _ => true,
     }
 }
@@ -751,8 +756,24 @@ fn steady(node: &Node) -> bool {
     ) && node.children.iter().filter_map(Value::node).all(steady)
 }
 
-/// Whether a test of the name around a call says that the value may answer it.
-fn asked_first(path: &[&Node], source: &[u8]) -> bool {
+/// Whether a test around a refused call asks for the name of the call, so the value may answer it.
+/// `rows_at(x).map { |row| row.nmae } if x.respond_to?(:each)` asks for another one.
+fn asked_first(path: &[&Node], kind: &Kind, source: &[u8]) -> bool {
+    let call = path[refused_at(path, kind)];
+    let name = match (kind, path.last().and_then(|n| n.child_node(0))) {
+        (Kind::NoMethod { method, .. }, _) => method,
+        // `rows.map(&:name)` calls `name`.
+        (Kind::BlockTypeMismatch { .. }, Some(name)) if name.ty == "sym" => {
+            match name.children.first() {
+                Some(Value::Sym(name)) => name,
+                _ => return false,
+            }
+        }
+        _ => match call.children.get(1) {
+            Some(Value::Sym(name)) => name,
+            _ => return false,
+        },
+    };
     path.windows(2).any(|pair| {
         pair[0].ty == "defined?"
             || matches!(pair[0].ty, "if" | "and" | "or")
@@ -762,7 +783,8 @@ fn asked_first(path: &[&Node], source: &[u8]) -> bool {
                     .and_then(|c| c.loc.expression)
                     .is_some_and(|c| {
                         let text = String::from_utf8_lossy(&source[c.start..c.end]);
-                        text.contains("respond_to?") || text.contains("defined?")
+                        (text.contains("respond_to?") || text.contains("defined?"))
+                            && text.contains(name.as_str())
                     })
     })
 }
@@ -775,6 +797,7 @@ struct Outcome {
     wanted: Vec<(Range, Ty)>,
     met: Met,
     nil_passed: HashSet<Range>,
+    lacking: HashSet<Range>,
     parted: Vec<Parted>,
 }
 
@@ -861,7 +884,7 @@ impl<'n> Refusal<'_, 'n> {
             let known = self.first.contains(&new)
                 || call != self.call && call.is_some_and(|c| self.calls.contains(&c));
             let to = path_to(self.root, new.0);
-            if asked_first(&to, self.source) {
+            if asked_first(&to, &e.kind, self.source) {
                 continue;
             }
             if known {
@@ -1083,14 +1106,13 @@ fn leaves(node: &Node, inside: bool) -> bool {
     }
 }
 
-/// The choices under which a file is right as far as any choice makes it so: a def, and the
-/// overloads to take in it. Code outside every def comes with no def.
+/// The overloads that calls take in the typing that the refusals of a file come from.
 #[derive(Default)]
 pub(crate) struct Settled {
-    choices: Vec<(Range, Choice)>,
+    /// For a refusal that a choice answers or brings: the places whose value reaches it, and the
+    /// choice.
+    choices: Vec<(Vec<Range>, Choice)>,
     versions: HashMap<Range, Vec<usize>>,
-    /// Every def that stands in no other.
-    defs: Vec<Range>,
 }
 
 /// A refusal to weigh, and the choice under which it was found.
@@ -1125,7 +1147,6 @@ pub(crate) fn leave_out(
     fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
 ) -> Settled {
     let mut settled = Settled::default();
-    outer_defs(root, &mut settled.defs);
     let mut outcomes: HashMap<Range, Vec<(Choice, Outcome)>> = HashMap::new();
     let first: HashSet<Place> = errors.iter().filter_map(place).collect();
     let calls: HashSet<Range> = errors
@@ -1188,8 +1209,9 @@ pub(crate) fn leave_out(
 
         // The choice that gets furthest in the statement goes first, so that five calls in a row
         // take five steps and not each combination of them.
-        let mut waiting: Vec<(usize, Choice)> = vec![(0, under.clone())];
-        let mut seen: HashSet<Choice> = HashSet::from([under]);
+        let start = under;
+        let mut waiting: Vec<(usize, Choice)> = vec![(0, start.clone())];
+        let mut seen: HashSet<Choice> = HashSet::from([start.clone()]);
         let mut readings = 0;
         let mut answered: HashSet<Range> = HashSet::new();
         let mut candidates: Vec<Candidate> = Vec::new();
@@ -1306,23 +1328,28 @@ pub(crate) fn leave_out(
         let Some(best) = best else {
             if !first.contains(&refusal.own) {
                 brought.push(error);
+                settled.take(refusal.reach, start, &variables.versions);
             }
             continue;
         };
+        settled.take(refusal.reach, best.choice.clone(), &variables.versions);
         dropped.insert(refusal.own);
+        let outcome = tried.iter().find(|(c, _)| *c == best.choice);
         for e in best.beside.with.into_iter().chain(best.beside.apart) {
-            if sure(&e.kind) && place(&e).is_some_and(|p| seen_places.insert(p)) {
-                if by_choice(&e.kind) {
-                    asked.push_back(Asked {
-                        error: e,
-                        under: best.choice.clone(),
-                    });
-                } else {
-                    brought.push(e);
-                }
+            if !outcome.is_some_and(|(_, o)| sure(&e, o, fits))
+                || !place(&e).is_some_and(|p| seen_places.insert(p))
+            {
+                continue;
+            }
+            if by_choice(&e.kind) {
+                asked.push_back(Asked {
+                    error: e,
+                    under: best.choice.clone(),
+                });
+            } else {
+                brought.push(e);
             }
         }
-        settled.take(part, best.choice, &variables.versions);
     }
     errors.retain(|e| !place(e).is_some_and(|p| dropped.contains(&p)));
     if !brought.is_empty() {
@@ -1330,16 +1357,6 @@ pub(crate) fn leave_out(
         errors.sort_by_key(|e| e.location.map(|l| l.start));
     }
     settled
-}
-
-fn outer_defs(node: &Node, found: &mut Vec<Range>) {
-    if matches!(node.ty, "def" | "defs") {
-        found.extend(node.loc.expression);
-        return;
-    }
-    for n in node.children.iter().filter_map(Value::node) {
-        outer_defs(n, found);
-    }
 }
 
 /// Whether some typing has nothing against a call that another one refuses.
@@ -1373,24 +1390,14 @@ fn read(
         wanted: r.wanted.into_iter().collect(),
         met: r.met,
         nil_passed: r.nil_passed,
+        lacking: r.lacking,
         parted: r.parted,
     }
 }
 
 impl Settled {
-    /// Adds a choice for a part. What an earlier one says of a call stays: two refusals may be
-    /// answered by two choices, as in the two branches of an `if`.
-    fn take(&mut self, part: Range, choice: Choice, versions: &HashMap<Range, Vec<usize>>) {
-        let known = match self.choices.iter().position(|(p, _)| *p == part) {
-            Some(i) => &mut self.choices[i].1,
-            None => {
-                self.choices.push((part, Choice::new()));
-                &mut self.choices.last_mut().expect("one was pushed").1
-            }
-        };
-        for (key, taken) in choice {
-            known.entry(key).or_insert(taken);
-        }
+    fn take(&mut self, reach: Vec<Range>, choice: Choice, versions: &HashMap<Range, Vec<usize>>) {
+        self.choices.push((reach, choice));
         self.versions
             .extend(versions.iter().map(|(r, v)| (*r, v.clone())));
     }
@@ -1426,18 +1433,15 @@ impl Settled {
         f()
     }
 
+    /// A choice counts only for the calls whose value reaches its refusal. One def may handle a list
+    /// on one path and one row on the other, and a refusal of the row stands on the types of the
+    /// first typing, which a tool that knows more of the refused call reads.
     fn passed(&self, range: Range, method: &Entry, source: &[u8]) -> usize {
-        let of = |(_, choice): &(Range, Choice)| {
-            choice
-                .get(&key(range, method, source, &self.versions))
-                .copied()
-        };
-        let part = self.defs.iter().find(|d| within(range, **d));
-        let part = part.copied().unwrap_or(NO_DEF);
+        let key = key(range, method, source, &self.versions);
         self.choices
             .iter()
-            .find(|(p, _)| *p == part)
-            .and_then(of)
+            .filter(|(places, _)| places.iter().any(|p| within(range, *p)))
+            .find_map(|(_, choice)| choice.get(&key).copied())
             .unwrap_or(0)
     }
 }

@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 135] = [
+const CHOICES: [(&str, bool); 141] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -266,6 +266,19 @@ const CHOICES: [(&str, bool); 135] = [
         false,
     ),
     ("box.all(x).flat_map { |one| [one, 1] }.first(\"s\")", true),
+    ("box.all(x).each_with_index.map { |one| one.nope }", true),
+    ("box.all(x).flat_map { |one| [one, 1] }.first.nope", true),
+    // A test says that the value may answer the name that it asks for, and no other one.
+    (
+        "box.all(x).map { |one| one.nope } if x.respond_to?(:each)",
+        true,
+    ),
+    ("box.all(x).map(&:nope) if x.respond_to?(:map)", true),
+    ("box.all(x).map { |one| one.nope } if defined?(Rails)", true),
+    (
+        "box.all(x).map { |one| one.nope if one.respond_to?(:nope) }",
+        false,
+    ),
     // Each of five calls has to take another overload than its first.
     (
         "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(x.e) + \"-\"",
@@ -385,6 +398,25 @@ fn a_call_is_typed_by_the_members_of_a_union() {
             "{split}"
         );
     }
+}
+
+/// A call keeps the types that go with a refusal of its def. `box.at(x)` gives a String on the one
+/// path and an Integer on the other, where `nope` is refused.
+#[test]
+fn a_call_has_the_types_that_go_with_its_refusal() {
+    let bodies = ["y = x; return box.at(y).upcase if c; v = box.at(y); v.nope"];
+    let Some(document) = check(
+        "every-overload-paths",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    assert_eq!(refused(&document), [0], "{document}");
+    assert!(
+        document.contains("Type `::Integer` does not have method `nope`"),
+        "{document}"
+    );
 }
 
 /// The refusal names the call that is wrong whatever the value is, and the calls of the document

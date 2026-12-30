@@ -541,19 +541,21 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     );
                 }
             }
+            let error = RubyDiagnostic::new(
+                node,
+                Kind::NoMethod {
+                    ty: interface.ty.clone(),
+                    method: method_name.to_string(),
+                },
+            );
+            self.note_lacking(receiver_type, method_name, error.location);
             return constr.add_call(
                 MethodCall::no_method(
                     node,
                     self.context.call_context.clone(),
                     method_name,
                     receiver_type.clone(),
-                    RubyDiagnostic::new(
-                        node,
-                        Kind::NoMethod {
-                            ty: interface.ty.clone(),
-                            method: method_name.to_string(),
-                        },
-                    ),
+                    error,
                 ),
                 None,
             );
@@ -957,6 +959,24 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         };
         let rest = self.unwrap(ty);
         (!answers(ty) && answers(&rest)).then_some(rest)
+    }
+
+    /// Tells `every_overload` of a refusal of a method that nothing the value may be answers. A
+    /// tuple stands for its places too: a block with one parameter may get the first one alone.
+    fn note_lacking(&self, ty: &Ty, method_name: &str, place: Option<crate::ruby::ast::Range>) {
+        fn answers(c: &TypeConstruction, ty: &Ty, method_name: &str) -> bool {
+            match ty {
+                Ty::Union(arms) => arms.iter().any(|a| answers(c, a, method_name)),
+                Ty::Tuple(places) if places.iter().any(|p| answers(c, p, method_name)) => true,
+                Ty::Any => true,
+                _ => c
+                    .calculate_interface(ty, false)
+                    .is_some_and(|i| i.methods.get(method_name, c.hierarchy()).is_some()),
+            }
+        }
+        if crate::every_overload::in_reading() && !answers(self, ty, method_name) {
+            crate::every_overload::lacking(place);
+        }
     }
 
     /// Tells `every_overload` of a call whose overload an untyped argument chose.
@@ -2195,18 +2215,18 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         let result = constr.check_relation(&node_type, &expected, constraints);
                         if result.failure() {
                             // `rows.map(&:upcase)` for rows that may hold a nil.
-                            let nil = match (&expected, arg_node.child_node(0)) {
+                            let refused = match (&expected, arg_node.child_node(0)) {
                                 (Ty::Proc(proc), Some(name)) if name.ty == "sym" => {
                                     let first =
                                         proc.ty.params.as_ref().and_then(|p| p.positional.first());
                                     match (first, name.children.first()) {
                                         (Some(p), Some(Value::Sym(name))) => {
-                                            constr.without_nil(p.ty(), name).is_some()
+                                            Some((p.ty().clone(), name))
                                         }
-                                        _ => false,
+                                        _ => None,
                                     }
                                 }
-                                _ => false,
+                                _ => None,
                             };
                             let error = RubyDiagnostic::new(
                                 arg_node,
@@ -2216,7 +2236,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                     result,
                                 },
                             );
-                            if nil {
+                            if let Some((ty, name)) = &refused {
+                                constr.note_lacking(ty, name, error.location);
+                            }
+                            if refused
+                                .is_some_and(|(ty, name)| constr.without_nil(&ty, name).is_some())
+                            {
                                 crate::every_overload::pass_nil(error.location);
                             } else {
                                 errors.push(error);
