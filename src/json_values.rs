@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::diagnostic::Position;
 use crate::hashed::HashMap;
+use crate::rbs::ast::TypeName;
 use crate::ruby::ast::{Node, Range, Value};
-use crate::types::Ty;
+use crate::types::{NameKind, Ty};
 use crate::typing::Typing;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -148,6 +149,36 @@ fn holds_untyped(ty: &Ty) -> bool {
     ty.each_child().into_iter().any(holds_untyped)
 }
 
+/// The checker gives a literal the type that its place asks for, as `Symbol | Array[untyped]` for the
+/// argument of `includes(:items)`. That says less than the text does.
+fn says_the_class(ty: &Ty) -> bool {
+    State::of(Some(ty)) == State::Typed
+        && !matches!(
+            ty,
+            Ty::Name {
+                kind: NameKind::Interface,
+                ..
+            }
+        )
+}
+
+/// The type that the text of a literal shows, whatever its place asks for.
+fn class_of(node: &Node) -> Option<Ty> {
+    let name = match node.ty {
+        "int" => "::Integer",
+        "float" => "::Float",
+        "rational" => "::Rational",
+        "complex" => "::Complex",
+        "str" | "dstr" => "::String",
+        "sym" | "dsym" => "::Symbol",
+        "regexp" => "::Regexp",
+        "true" | "false" => return Some(Ty::Boolean),
+        "nil" => return Some(Ty::Nil),
+        _ => return None,
+    };
+    Some(Ty::instance(TypeName::parse(name), Vec::new()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub kind: Kind,
@@ -256,12 +287,12 @@ impl Walk<'_, '_> {
         match node.ty {
             "int" | "float" | "rational" | "complex" | "str" | "sym" | "true" | "false" | "nil"
             | "regexp" | "dstr" | "dsym" | "xstr" => {
-                let kind = if node.ty == "xstr" {
-                    Kind::Other
+                if node.ty == "xstr" {
+                    self.add(Kind::Other, node, typed, None);
                 } else {
-                    Kind::Literal
-                };
-                self.add(kind, node, typed, None);
+                    let ty = self.type_of(typed).filter(says_the_class);
+                    self.push(Kind::Literal, node, ty.or_else(|| class_of(node)), None);
+                }
                 self.interpolated(node);
             }
             "array" | "hash" | "irange" | "erange" => {
