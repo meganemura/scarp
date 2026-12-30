@@ -26,22 +26,26 @@ Where a test says that the variable is nil, it keeps its declared type.
 
 The variable has its declared type again behind code that may write it:
 
-- another write, on any way through a branch, a loop, a `rescue`, or an `ensure`
+- another write, on any way through a branch, a loop, a `rescue`, an `ensure`, or the right side of an `||=`
 - a call on self of a method that writes it, itself or through the methods it calls, with `super`, `send`, setters, and `instance_variable_set`
-- a call on self of a method that no class of `self` defines in the project's files, where the class has a callback or a kept block that writes it
-- a call on another object of a method that writes it, where a class of `self` hands `self` on
+- a call on self of a method that no class of `self` defines in the project's files, where the class has a callback, a kept or lazy block, or a method that Ruby calls by itself (`to_s`, `==`, `method_missing`, `initialize_copy`) that writes it
+- a call on another object of a method that writes it, where a class of `self` hands `self` on, keeps an object of its own in a constant or a class variable, or is a `Singleton`. An instance variable of a class itself always counts so, since any code can name the class
 - a call of a block that the method was given, or a `yield`
+- `to_s` in a string, `===` of a `when`, and the like, where the object may be `self`
 
 A block starts with the declared type of each variable that the block itself writes.
 A block that its method may keep and run later starts with the declared type of each variable that any other method writes too.
 Scarp knows the methods of Ruby and Rails that run their block at once by a list of names.
 A variable that a block of a thread writes is never narrowed.
 
-Scarp looks for a method by its name. Two classes that have nothing to do with each other do not count for each other's variables, by the ancestors in the signatures.
+Scarp looks for a method by its name. Two classes that have nothing to do with each other do not count for each other's variables, by the ancestors in the signatures and by each `include`, `extend`, and `prepend` in the files.
+
+`[].first` is typed as an element though it may give nil. A variable that such a value was written to, also through a local, keeps nil in its type.
 
 ## What it takes for granted
 
 - The Ruby files that the Steepfile checks hold every write of the variables. Code in a file that no target checks, or in a gem, counts for nothing.
+- A signature that says a method gives no nil is right, but for the methods of Ruby that RBS marks with `%a{implicitly-returns-nil}`.
 - Another object calls the methods of this one only where a class of this one hands `self` on, or gives a block.
 - A method is not called again on the same object while a block that it gave to be kept still waits.
 - Threads that write a variable are made in the project's files with `Thread`, `Ractor`, or `Concurrent`, or by a method named `async` or `post`.

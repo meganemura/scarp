@@ -53,12 +53,30 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             // The body runs again after itself.
             "while" | "until" | "while_post" | "until_post" | "for" => self.widened_by(Some(node)),
             "rescue" if flow::jumps(node, "retry") => self.widened_by(Some(node)),
+            // A condition may run without its branch, and before the ones behind it.
+            "case" => {
+                let mut start = self.clone();
+                for when in each_child_node(node).filter(|n| n.ty == "when") {
+                    for (i, condition) in when.children.iter().enumerate() {
+                        if i + 1 < when.children.len() {
+                            start = start.widened_by(condition.node());
+                        }
+                    }
+                }
+                start
+            }
             _ => self.clone(),
         };
         if matches!(node.ty, "block" | "numblock" | "itblock")
             && let (Some(call), Some(body)) = (node.child_node(0), node.child_node(2))
         {
-            flow::enter_block(&self.hierarchy().definitions, self.self_type(), call, body);
+            flow::enter_block(
+                &self.hierarchy().definitions,
+                self.self_type(),
+                call,
+                node.child_node(1),
+                body,
+            );
         }
         let entered = start.type_env().narrowed_ivars.clone();
         let mut pair = start.synthesize_node(node, hint, condition);
@@ -75,6 +93,48 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     .map(|(name, _)| name.to_string()),
             );
         }
+        // The right side runs only where the left is nil or false, or is not.
+        let maybe = match node.ty {
+            "or_asgn" | "and_asgn" => true,
+            "op_asgn" => node.child_node(0).is_some_and(|n| n.ty == "csend"),
+            "csend" => true,
+            _ => false,
+        };
+        if maybe {
+            let target = node.child_node(0).filter(|n| n.ty == "ivasgn").map(name_of);
+            let after = pair.constr.type_env().narrowed_ivars.clone();
+            names.extend(
+                after
+                    .iter()
+                    .filter(|(name, ty)| Some(*name) != target && entered.get(name) != Some(ty))
+                    .map(|(name, _)| name.to_string()),
+            );
+        }
+        if node.ty == "masgn"
+            && let (Some(left), Some(right)) = (node.child_node(0), node.child_node(1))
+        {
+            let unsaid = if right.ty == "array" {
+                each_child_node(right).any(|n| may_be_unsaid_nil(&pair.constr.typing, n))
+            } else {
+                may_be_unsaid_nil(&pair.constr.typing, right)
+            };
+            if unsaid {
+                for n in crate::ruby::node_helper::each_descendant_node(left) {
+                    match n.ty {
+                        "ivasgn" => names.push(name_of(n).to_string()),
+                        "lvasgn" => flow::doubt(name_of(n)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if node.ty == "lvasgn"
+            && node
+                .child_node(1)
+                .is_some_and(|v| may_be_unsaid_nil(&pair.constr.typing, v))
+        {
+            flow::doubt(name_of(node));
+        }
         // Steep reads nothing inside.
         if matches!(node.ty, "case_match" | "match_pattern" | "match_pattern_p") {
             names.extend(flow::inside(
@@ -87,8 +147,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let called = match node.ty {
             "block" | "numblock" | "itblock" => node.child_node(0),
             "send" | "csend" | "super" | "zsuper" | "yield" | "op_asgn" | "or_asgn"
-            | "and_asgn" => Some(node),
-            _ => None,
+            | "and_asgn" | "for" | "dstr" | "dsym" | "xstr" | "regexp" => Some(node),
+            _ => flow::hands_self(node).then_some(node),
         };
         if let Some(call) = called {
             let written = flow::by_call(&self.hierarchy().definitions, self.self_type(), call);
@@ -254,12 +314,41 @@ pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
             .is_some_and(|n| may_be_unsaid_nil(typing, n))
     };
     match node.ty {
+        "lvar" => flow::doubted(name_of(node)),
         "send" | "csend" | "block" | "numblock" | "itblock" => {
+            let call = if matches!(node.ty, "send" | "csend") {
+                node
+            } else {
+                // `users.then { |all| all.first }`.
+                if of(2) {
+                    return true;
+                }
+                node.child_node(0).expect("block call")
+            };
+            let same = matches!(
+                call.children.get(1).and_then(Value::sym),
+                Some("tap" | "itself" | "dup" | "clone" | "freeze" | "then" | "yield_self")
+            );
+            if same
+                && call
+                    .child_node(0)
+                    .is_some_and(|r| may_be_unsaid_nil(typing, r))
+            {
+                return true;
+            }
+            // `ident(users.first)`, where the result is what the call is handed.
+            let handed = call
+                .children
+                .iter()
+                .skip(2)
+                .filter_map(Value::node)
+                .any(|n| may_be_unsaid_nil(typing, n));
             typing.call_of(node).is_ok_and(|call| {
                 call.method_decls().iter().any(|d| {
                     d.method_def
                         .annotations()
                         .any(|a| a.string == "implicitly-returns-nil")
+                        || handed && !d.method_type().type_params.is_empty()
                 })
             })
         }

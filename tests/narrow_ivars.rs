@@ -140,3 +140,101 @@ fn the_marks_are_what_ruby_does() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+/// One part of alone.txt in a folder of its own: its name, its folder, and its Ruby.
+fn parts() -> Vec<(String, std::path::PathBuf, String)> {
+    let text = std::fs::read_to_string(format!("{FIXTURE}/alone.txt")).unwrap();
+    let signatures = std::fs::read_to_string(format!("{FIXTURE}/alone.rbs")).unwrap();
+    // The two tests that read the parts may run at the same time.
+    let thread = std::thread::current();
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("narrow_ivars")
+        .join(thread.name().unwrap());
+    text.split("\n=== ")
+        .skip(1)
+        .map(|part| {
+            let (name, body) = part.split_once('\n').unwrap();
+            let (ruby, rbs) = body.split_once("\n---\n").unwrap_or((body, ""));
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("a.rb"), ruby).unwrap();
+            std::fs::copy(format!("{FIXTURE}/alone_base.rb"), folder.join("base.rb")).unwrap();
+            std::fs::write(folder.join("a.rbs"), format!("{signatures}{rbs}\n")).unwrap();
+            std::fs::write(
+                folder.join("Steepfile"),
+                "target :a do\n  check \"a.rb\", \"base.rb\"\n  signature \"a.rbs\"\nend\n",
+            )
+            .unwrap();
+            (name.to_string(), folder, ruby.to_string())
+        })
+        .collect()
+}
+
+fn lines_with(ruby: &str, mark: &str) -> BTreeSet<usize> {
+    ruby.lines()
+        .enumerate()
+        .filter(|(_, l)| l.ends_with(mark))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+#[test]
+fn each_part_alone_keeps_the_reads_that_find_nil() {
+    if !available("require 'rbs'") {
+        return;
+    }
+    let refused = |folder: &std::path::Path, flags: &[&str]| -> BTreeSet<usize> {
+        let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
+            .args(["check", "--severity-level=hint", "--format=code"])
+            .args(flags)
+            .current_dir(folder)
+            .env("BUNDLE_GEMFILE", format!("{ROOT}/Gemfile"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            text.contains("Detected") || text.contains("No type error"),
+            "{text}"
+        );
+        nils(&text, "a.rb")
+    };
+    let mut wrong = Vec::new();
+    for (name, folder, ruby) in parts() {
+        let (nil, there) = (lines_with(&ruby, "# nil"), lines_with(&ruby, "# there"));
+        let without = refused(&folder, &[]);
+        let with = refused(&folder, &["--narrow-ivars"]);
+        if !without.is_superset(&nil) || !without.is_superset(&there) {
+            wrong.push(format!("{name}: {without:?} without the flag"));
+        }
+        if !with.is_superset(&nil) || !with.is_disjoint(&there) {
+            wrong.push(format!("{name}: {with:?} with the flag"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_marks_of_each_part_are_what_ruby_does() {
+    if !available("exit RUBY_VERSION >= '3.4'") {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (name, folder, ruby) in parts() {
+        let out = Command::new("ruby")
+            .args(["-W0", &format!("{FIXTURE}/alone.rb")])
+            .arg(folder.join("a.rb"))
+            .output()
+            .unwrap();
+        let found: BTreeSet<usize> = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        if !out.status.success() || found != lines_with(&ruby, "# nil") {
+            wrong.push(format!(
+                "{name}: {found:?} {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

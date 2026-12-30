@@ -1,0 +1,1535 @@
+Each part is a project of its own: its name, its Ruby, and after a line of dashes its signatures.
+Its class C runs. `# nil` marks a read that the run finds nil, `# there` one that no run does.
+In one project, a write in one part would keep the reads of another part from narrowing.
+=== lazy
+class C < Case
+  def run
+    e = [1].lazy.map { @user = nil; 1 }
+    return unless @user
+    e.to_a
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== enumerator_each
+class C < Case
+  def run
+    e = Enumerator.new { |y| @user = nil; y << 1 }
+    return unless @user
+    e.each { |x| x }
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== lazy_each
+class C < Case
+  def run
+    e = [1].lazy.map { @user = nil; 1 }
+    return unless @user
+    e.each { |x| x }
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== lazy_first_for
+class C < Case
+  def run
+    e = [1].lazy.map { @user = nil; 1 }
+    return unless @user
+    for x in e do end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== comparable
+class C < Case
+  include Comparable
+  def <=>(o)
+    @user = nil
+    0
+  end
+  def run
+    return unless @user
+    self < 1
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  include Comparable
+  def <=>: (untyped) -> Integer
+  def run: () -> untyped
+end
+=== enumerable
+class C < Case
+  include Enumerable
+  def each
+    @user = nil
+    yield 1
+  end
+  def run
+    return unless @user
+    to_a
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  include Enumerable[Integer]
+  def each: () { (Integer) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== enumerable_map
+class C < Case
+  include Enumerable
+  def each
+    @user = nil
+    yield 1
+  end
+  def run
+    return unless @user
+    map { |x| x }
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  include Enumerable[Integer]
+  def each: () { (Integer) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== methmissing
+class C < Case
+  def method_missing(n, *a) = n == :wipe ? (@user = nil) : super
+  def respond_to_missing?(*) = true
+  def run
+    return unless @user
+    wipe
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def method_missing: (*untyped) -> untyped
+  def respond_to_missing?: (*untyped) -> bool
+  def wipe: () -> untyped
+  def run: () -> untyped
+end
+=== setter_other_class
+class Foo
+  def user=(v)
+    @u = v
+  end
+end
+class C < Case
+  attr_writer :user
+  def run
+    return unless @user
+    self.user = nil
+    @user.name # nil
+  end
+end
+---
+class Foo
+  @u: untyped
+  def user=: (untyped) -> untyped
+end
+class C < Case
+  attr_writer user: User?
+  def run: () -> untyped
+end
+=== setter_super
+class B < Case
+  attr_writer :user
+end
+class C < B
+  def user=(v)
+    super
+  end
+  def run
+    return unless @user
+    self.user = nil
+    @user.name # nil
+  end
+end
+---
+class B < Case
+  attr_writer user: User?
+end
+class C < B
+  def run: () -> untyped
+end
+=== method_obj
+class C < Case
+  def run
+    m = method(:clear)
+    return unless @user
+    m.call
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== method_obj_kept
+class Button
+  def on(&b) = @b = b
+  def press = @b.call
+end
+class C < Case
+  def run
+    b = Button.new
+    b.on(&method(:clear))
+    return unless @user
+    b.press
+    @user.name # nil
+  end
+end
+---
+class Button
+  @b: untyped
+  def on: () { (*untyped) -> untyped } -> untyped
+  def press: () -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+=== define_method_const
+class C < Case
+  WIPE = -> { @user = nil }
+  define_method(:wipe, &WIPE)
+  def run
+    return unless @user
+    wipe
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  WIPE: untyped
+  def wipe: () -> untyped
+  def run: () -> untyped
+end
+=== alias_outside
+class C < Case
+  def run
+    return unless @user
+    wipe
+    @user.name # nil
+  end
+end
+C.alias_method :wipe, :clear
+---
+class C < Case
+  def wipe: () -> untyped
+  def run: () -> untyped
+end
+=== extend_classlevel
+module Store
+  def forget = @cur = nil
+end
+class C
+  extend Store
+  def self.go
+    @cur = User.new
+    return unless @cur
+    forget
+    @cur.name # nil
+  end
+  def run = self.class.go
+end
+---
+module Store
+  @cur: User?
+  def forget: () -> untyped
+end
+class C
+  extend Store
+  self.@cur: User?
+  def self.go: () -> untyped
+  def run: () -> untyped
+end
+=== refinement
+module Refs
+  refine Case do
+    def clear2 = @user = nil
+  end
+end
+using Refs
+class C < Case
+  def run
+    return unless @user
+    clear2
+    @user.name # nil
+  end
+end
+---
+module Refs
+end
+class C < Case
+  def clear2: () -> untyped
+  def run: () -> untyped
+end
+=== method_of_one_object
+class Maker
+  def make
+    one = C.new
+    def one.step = @user = nil
+    one
+  end
+end
+class C < Case
+  def step = 1
+  def run = Maker.new.make.go
+  def go
+    return unless @user
+    step
+    @user.name # nil
+  end
+end
+---
+class Maker
+  @user: untyped
+  def make: () -> C
+end
+class C < Case
+  def step: () -> untyped
+  def go: () -> untyped
+  def run: () -> untyped
+end
+=== interp
+class C < Case
+  def to_s = clear.to_s
+  def run
+    return unless @user
+    "#{self}"
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== puts_self
+class C < Case
+  def to_s = clear.to_s
+  def run
+    return unless @user
+    format("%s", self)
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== interp_other
+class H
+  def initialize(o) = @o = o
+  def to_s = @o.clear.to_s
+end
+class C < Case
+  def run
+    h = H.new(self)
+    return unless @user
+    "#{h}"
+    @user.name # nil
+  end
+end
+---
+class H
+  @o: untyped
+  def initialize: (untyped) -> void
+end
+class C < Case
+  def run: () -> untyped
+end
+=== coerce
+class C < Case
+  def coerce(o) = (clear; [o, 1])
+  def run
+    return unless @user
+    1 + self
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def coerce: (untyped) -> [untyped, untyped]
+  def run: () -> untyped
+end
+=== to_ary
+class C < Case
+  def to_ary = (clear; [1, 2])
+  def run
+    return unless @user
+    a, b = self
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def to_ary: () -> [untyped, untyped]
+  def run: () -> untyped
+end
+=== splat_self
+class C < Case
+  def to_a = (clear; [1, 2])
+  def run
+    return unless @user
+    [*self]
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def to_a: () -> [untyped, untyped]
+  def run: () -> untyped
+end
+=== for_self
+class C < Case
+  def each = (clear; yield 1)
+  def run
+    return unless @user
+    for x in self do end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def each: () { (Integer) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== toproc_self
+class C < Case
+  def to_proc = (clear; proc { 1 })
+  def run
+    return unless @user
+    [1].each(&self)
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def to_proc: () -> ^(*untyped) -> untyped
+  def run: () -> untyped
+end
+=== deconstruct_self
+class C < Case
+  def deconstruct = (clear; [1])
+  def run
+    return unless @user
+    case self
+    in [a] then 1
+    end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def deconstruct: () -> untyped
+  def run: () -> untyped
+end
+=== respond_missing
+class C < Case
+  def respond_to_missing?(*) = clear
+  def run
+    return unless @user
+    respond_to?(:foo)
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== block_later_remove
+class C < Case
+  def run
+    @other = User.new
+    f = -> { @other.name } # nil
+    remove_instance_variable(:@other)
+    f.call
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== block_kept_rescue_retry
+class C < Case
+  def run
+    n = 0
+    begin
+      @other = n.zero? ? User.new : nil
+      @k&.call
+      return unless @other
+      @k = -> { @other.name } # nil
+      n += 1
+      raise ArgumentError if n < 2
+    rescue ArgumentError
+      retry
+    end
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== interp_case
+class C < Case
+  def to_s
+    clear
+    ""
+  end
+  def run
+    return unless @user
+    "a#{self}"
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== struct_setter
+class P < Case
+  attr_writer :user
+end
+class C < P
+  def user=(v)
+    super(v)
+  end
+  def run
+    self.user = User.new
+    return unless @user
+    self.user = nil
+    @user.name # nil
+  end
+end
+---
+class P < Case
+  attr_writer user: User?
+end
+class C < P
+  def run: () -> untyped
+end
+=== concern_classmethods
+module Tracking
+  module ClassMethods
+    def forget = @cur = nil
+  end
+  def self.included(b) = b.extend(ClassMethods)
+end
+class C < Case
+  include Tracking
+  def self.go
+    @cur = User.new
+    forget
+    @cur.name # nil
+  end
+  def run = self.class.go
+end
+---
+module Tracking
+  module ClassMethods
+    @cur: User?
+    def forget: () -> untyped
+  end
+  def self.included: (untyped) -> untyped
+end
+class C < Case
+  include Tracking
+  extend Tracking::ClassMethods
+  self.@cur: User?
+  def self.go: () -> untyped
+  def run: () -> untyped
+end
+=== prepend_nosig
+module Over
+  def step = @user = nil
+end
+class C < Case
+  prepend Over
+  def step = 1
+  def run
+    return unless @user
+    step
+    @user.name # nil
+  end
+end
+---
+module Over
+  @user: User?
+  def step: () -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== extend_obj
+module Over
+  def step = @user = nil
+end
+class C < Case
+  def step = 1
+  def run
+    extend(Over)
+    return unless @user
+    step
+    @user.name # nil
+  end
+end
+---
+module Over
+  @user: User?
+  def step: () -> untyped
+end
+class C < Case
+  def step: () -> untyped
+  def run: () -> untyped
+end
+=== method_missing_of_a_name_in_the_signature
+class C < Case
+  def method_missing(n) = clear
+  def run
+    return unless @user
+    wipe
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def method_missing: (untyped) -> untyped
+  def wipe: () -> untyped
+  def run: () -> untyped
+end
+=== inherited_hook
+class C < Case
+  def initialize_copy(o) = o.clear
+  def run
+    return unless @user
+    dup
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def initialize_copy: (untyped) -> untyped
+  def run: () -> untyped
+end
+=== symproc
+class C < Case
+  def run
+    f = :clear.to_proc
+    return unless @user
+    f.call(self)
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== sort_other
+class V
+  def initialize(o) = @o = o
+  def <=>(x) = (@o.clear; 0)
+end
+class C < Case
+  def run
+    v = [V.new(self), V.new(self)]
+    return unless @user
+    v.sort
+    @user.name # nil
+  end
+end
+---
+class V
+  @o: untyped
+  def initialize: (untyped) -> void
+  def <=>: (untyped) -> Integer
+end
+class C < Case
+  def run: () -> untyped
+end
+=== comparable_clamp
+class C < Case
+  def inspect = (clear; "")
+  def run
+    return unless @user
+    p self
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== when_calls_a_writer
+class C < Case
+  def run
+    return unless @user
+    case 1
+    when (clear; 1) then @user.name # nil
+    end
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== when_writes
+class C < Case
+  def run
+    return unless @user
+    case 1
+    when (@user = nil; 1) then @user.name # nil
+    end
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== earlier_when_calls_a_writer
+class C < Case
+  def run
+    return unless @user
+    case 2
+    when (clear; 1) then 1
+    when 2 then @user.name # nil
+    end
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== when_is_a_writer
+class C < Case
+  def run
+    return unless @user
+    case 2
+    when 1 then 1
+    when wipe then @user.name # nil
+    end
+  end
+  def wipe = (clear; 2)
+end
+---
+class C < Case
+  def wipe: () -> Integer
+  def run: () -> untyped
+end
+=== else_behind_a_when_that_is_a_writer
+class C < Case
+  def run
+    return unless @user
+    case 3
+    when wipe then 1
+    else @user.name # nil
+    end
+  end
+  def wipe = (clear; 2)
+end
+---
+class C < Case
+  def wipe: () -> Integer
+  def run: () -> untyped
+end
+=== second_value_of_a_when_is_a_writer
+class C < Case
+  def run
+    return unless @user
+    case 2
+    when 1, wipe then @user.name # nil
+    end
+  end
+  def wipe = (clear; 2)
+end
+---
+class C < Case
+  def wipe: () -> Integer
+  def run: () -> untyped
+end
+=== body_of_a_loop_before_its_condition
+class C < Case
+  def run
+    begin
+      @other.name # nil
+    end until (@other = User.new)
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== rescue_of_a_test
+class C < Case
+  def run
+    begin
+      raise ArgumentError unless @other
+    rescue ArgumentError
+      @other.name # nil
+    end
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== thread_method
+class C
+  def initialize = @user = User.new
+  def clear = (sleep 0.05; @user = nil)
+  def run
+    Thread.new(&method(:clear))
+    return unless @user
+    sleep 0.1
+    @user.name # nil
+  end
+end
+---
+class C
+  @user: User?
+  def initialize: () -> void
+  def clear: () -> untyped
+  def run: () -> untyped
+end
+=== thread_self_sym
+class C
+  def initialize = @user = User.new
+  def clear = (sleep 0.05; @user = nil)
+  def run
+    Thread.new(self, &:clear)
+    return unless @user
+    sleep 0.1
+    @user.name # nil
+  end
+end
+---
+class C
+  @user: User?
+  def initialize: () -> void
+  def clear: () -> untyped
+  def run: () -> untyped
+end
+=== to_enum
+class C < Case
+  def walk
+    @user = nil
+    yield 1
+  end
+  def run
+    e = to_enum(:walk)
+    return unless @user
+    e.next
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def walk: () { (Integer) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== enum_for_direct
+class C < Case
+  def walk
+    @user = nil
+    yield 1
+  end
+  def run
+    return unless @user
+    enum_for(:walk).to_a
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def walk: () { (Integer) -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== macro_of_a_module
+module Resettable
+  def resettable(n)
+    define_method("reset_#{n}") { instance_variable_set("@#{n}", nil) }
+  end
+end
+class C < Case
+  extend Resettable
+  resettable :user
+  def run
+    return unless @user
+    reset_user
+    @user.name # nil
+  end
+end
+---
+module Resettable : Module
+  def resettable: (Symbol) -> untyped
+end
+class C < Case
+  extend Resettable
+  def reset_user: () -> untyped
+  def run: () -> untyped
+end
+=== include_eq
+class V
+  def initialize(o) = @o = o
+  def ==(x) = (@o.clear; false)
+end
+class C < Case
+  def run
+    v = V.new(self)
+    return unless @user
+    [v].include?(1)
+    @user.name # nil
+  end
+end
+---
+class V
+  @o: untyped
+  def initialize: (untyped) -> void
+end
+class C < Case
+  def run: () -> untyped
+end
+=== lambda_param_default
+class C < Case
+  def run
+    f = ->(x = (@user = nil)) { 1 }
+    return unless @user
+    f.call
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== fwd_args
+class C < Case
+  def go(...)
+    return unless @user
+    [1].each(...)
+    @user.name # nil
+  end
+  def run = go { clear }
+end
+---
+class C < Case
+  def go: () { () -> untyped } -> untyped
+  def run: () -> untyped
+end
+=== kept_by_open
+class Button
+  def open(&b) = @b = b
+  def press = @b.call
+end
+class C < Case
+  def run
+    b = Button.new
+    b.open { @user = nil }
+    return unless @user
+    b.press
+    @user.name # nil
+  end
+end
+---
+class Button
+  @b: untyped
+  def open: () { () -> untyped } -> untyped
+  def press: () -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+=== kept_run_by_step
+class Button
+  def on(&b) = @b = b
+  def step = @b.call
+end
+class C < Case
+  def run
+    b = Button.new
+    b.on { @user = nil }
+    return unless @user
+    b.step
+    @user.name # nil
+  end
+end
+---
+class Button
+  @b: untyped
+  def on: () { () -> untyped } -> untyped
+  def step: () -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+=== lazy_reads
+class C < Case
+  def run
+    @other = User.new
+    e = [1].lazy.map { @other.name } # nil
+    @other = nil
+    e.to_a
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== lazy_reads_test
+class C < Case
+  def run
+    return unless @user
+    e = [1].lazy.map { @user.name } # nil
+    clear
+    e.to_a
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== first_local
+class C < Case
+  def run = go([])
+  def go(users)
+    u = users.first
+    @user = u
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def go: (Array[User]) -> untyped
+  def run: () -> untyped
+end
+=== first_tap
+class C < Case
+  def run = go([])
+  def go(users)
+    @user = users.first.tap { 1 }
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def go: (Array[User]) -> untyped
+  def run: () -> untyped
+end
+=== first_masgn
+class C < Case
+  def run = go([])
+  def go(users)
+    @user, @other = users.first, 1
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def go: (Array[User]) -> untyped
+  def run: () -> untyped
+end
+=== first_blockval
+class C < Case
+  def run = go([])
+  def go(users)
+    @user = users.then { |x| x.first }
+    @user.name # nil
+    @user = one { users.first }
+    @user.name # nil
+    @user = users.dig(0)
+    @user.name # nil
+    @user = [users.first].first
+    @user.name # nil
+    @user = ident(users.first)
+    @user.name # nil
+  end
+  def one = yield
+  def ident(x) = x
+end
+---
+class C < Case
+  def one: [T] () { () -> T } -> T
+  def ident: [T] (T) -> T
+  def go: (Array[User]) -> untyped
+  def run: () -> untyped
+end
+=== defs_leak_class
+class Helper
+  def visit(k) = k.reset
+end
+class C
+  def self.reset = @cur = nil
+  def self.go
+    @cur = User.new
+    Helper.new.visit(C)
+    @cur.name # nil
+  end
+  def run = self.class.go
+end
+---
+class Helper
+  def visit: (untyped) -> untyped
+end
+class C
+  self.@cur: User?
+  def self.reset: () -> untyped
+  def self.go: () -> untyped
+  def run: () -> untyped
+end
+=== class_by_const
+class C
+  def self.reset = @cur = nil
+  def self.go
+    @cur = User.new
+    C.reset
+    @cur.name # nil
+  end
+  def run = self.class.go
+end
+---
+class C
+  self.@cur: User?
+  def self.reset: () -> untyped
+  def self.go: () -> untyped
+  def run: () -> untyped
+end
+=== class_via_instance
+class C
+  def self.reset = @cur = nil
+  def self.go
+    @cur = User.new
+    new.touch
+    @cur.name # nil
+  end
+  def touch = self.class.reset
+  def run = self.class.go
+end
+---
+class C
+  self.@cur: User?
+  def self.reset: () -> untyped
+  def self.go: () -> untyped
+  def touch: () -> untyped
+  def run: () -> untyped
+end
+=== rescue_that_ends_untyped
+class C < Case
+  def run
+    begin
+      raise ArgumentError unless @other
+    rescue ArgumentError
+      @k.to_s
+      @k&.foo
+    end
+    @other.name # nil
+    begin
+      raise ArgumentError unless @other
+    rescue ArgumentError
+      warn "x"
+      nope(1)
+    end
+    @other.name # nil
+  end
+  def nope(x) = x
+end
+---
+class C < Case
+  def nope: (untyped) -> untyped
+  def run: () -> untyped
+end
+=== singleton_instance
+class C < Case
+  def self.instance = @instance ||= new
+  def go
+    return unless @user
+    helper
+    @user.name # nil
+  end
+  def helper = C.instance.clear
+  def run = C.instance.go
+end
+---
+class C < Case
+  self.@instance: C?
+  def self.instance: () -> C
+  def go: () -> untyped
+  def helper: () -> untyped
+  def run: () -> untyped
+end
+=== rescue_of_a_write
+class C < Case
+  def run
+    begin
+      @other = load
+    rescue ArgumentError
+      log("x")
+    end
+    @other.name # nil
+  end
+  def load = raise(ArgumentError)
+  def log(x) = x
+end
+---
+class C < Case
+  def load: () -> User
+  def log: (untyped) -> untyped
+  def run: () -> untyped
+end
+=== else_that_ends_untyped
+class C < Case
+  def run
+    if @k
+      @other = User.new
+    else
+      log("x")
+    end
+    @other.name # nil
+    case @count
+    when 1 then @third = User.new
+    else log("x")
+    end
+    @third.name # nil
+    @fourth = User.new if @k || log(false)
+    @fourth.name # nil
+    begin
+      @fifth = load
+    rescue ArgumentError
+      log("x")
+    ensure
+      1
+    end
+    @fifth.name # nil
+  end
+  def load = raise(ArgumentError)
+  def log(x) = x
+end
+---
+class C < Case
+  @third: User?
+  @fourth: User?
+  @fifth: User?
+  def load: () -> User
+  def log: (untyped) -> untyped
+  def run: () -> untyped
+end
+=== rescue_with_an_error
+class C < Case
+  def run
+    begin
+      x = 1
+      @other = load
+      x = 2
+    rescue ArgumentError => e
+      @k = e
+      log("x")
+      log(e)
+      @k.message
+    end
+    @other.name # nil
+  end
+  def load = raise(ArgumentError)
+  def log(x) = x
+end
+---
+class C < Case
+  def load: () -> User
+  def log: (untyped) -> untyped
+  def run: () -> untyped
+end
+=== struct_reopen_attr
+class Mailer
+  def user=(v)
+    @to = v
+  end
+end
+class C < Case
+  attr_accessor :user
+  def logout = self.user = nil
+  def run
+    return unless @user
+    logout
+    @user.name # nil
+  end
+end
+---
+class Mailer
+  @to: untyped
+  def user=: (untyped) -> untyped
+end
+class C < Case
+  attr_accessor user: User?
+  def logout: () -> untyped
+  def run: () -> untyped
+end
+=== or_write_of_a_block
+class C < Case
+  def run
+    @user ||= begin
+ @other = User.new
+ User.new
+ end
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== and_write
+class C < Case
+  def run
+    @count = nil; @count &&= (@other = User.new; 1)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== or_write_of_a_local
+class C < Case
+  def run
+    x = User.new; x ||= (@other = User.new)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== or_write_of_a_global
+class C < Case
+  def run
+    $g=1; $g ||= (@other = User.new)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== or_write_that_returns
+class C < Case
+  def run
+    @user ||= (return unless @other; User.new)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== or_write_that_raises
+class C < Case
+  def run
+    @user ||= (@other or raise ArgumentError)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== or_write_of_a_local_that_returns
+class C < Case
+  def run
+    x = 1; x ||= (return unless @other)
+    @other.name # nil
+  end
+end
+---
+class User
+  def ok: (untyped) -> bool
+end
+class C < Case
+  @third: User?
+  def zz: () -> Integer?
+  attr_writer zz: untyped
+  def run: () -> untyped
+end
+=== there_condition_of_a_case_is_a_literal
+class C < Case
+  def run
+    return unless @user
+    case 2
+    when 1 then @user.name # there
+    when 2, 3 then @user.name # there
+    end
+    @user.name # there
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== there_the_lazy_block_writes_another_variable
+class C < Case
+  def run
+    e = [1].lazy.map { @count = 1 }
+    return unless @user
+    e.to_a
+    @user.name # there
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== there_the_module_mixed_in_writes_another_variable
+module Counting
+  def step = @count = 1
+end
+class C < Case
+  prepend Counting
+  def step = 1
+  def run
+    return unless @user
+    step
+    @user.name # there
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== there_the_module_is_mixed_into_another_class
+module Wiping
+  def step = @user = nil
+end
+class Other
+  prepend Wiping
+end
+class C < Case
+  def step = 1
+  def run
+    return unless @user
+    step
+    @user.name # there
+  end
+end
+---
+module Wiping
+end
+class Other
+end
+class C < Case
+  def run: () -> untyped
+end
+=== there_each_way_out_of_a_rescue_writes
+class C < Case
+  def run
+    begin
+      @other = load
+    rescue ArgumentError
+      @other = User.new
+    end
+    @other.name # there
+  end
+  def load = raise(ArgumentError)
+end
+---
+class C < Case
+  def run: () -> untyped
+  def load: () -> User
+end
+=== there_a_string_with_another_object_in_it
+class C < Case
+  def to_s = (@count = nil; "c")
+  def run
+    return unless @user
+    "#{@user} #{self}"
+    @user.name # there
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end
+=== there_an_object_kept_nowhere
+class C < Case
+  def helper = Helper.new.clear
+  def run
+    return unless @user
+    helper
+    @user.name # there
+  end
+end
+class Helper
+  def clear = 1
+end
+---
+class Helper
+  def clear: () -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+=== there_a_block_that_runs_at_once
+class C < Case
+  def run
+    return unless @user
+    [1].each { @user.name } # there
+    [1].map { |n| n + 1 }
+    @user.name # there
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+end

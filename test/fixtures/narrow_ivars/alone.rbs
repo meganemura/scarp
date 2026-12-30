@@ -1,0 +1,15 @@
+class User
+  attr_accessor email: String?
+  attr_accessor boss: User?
+  def initialize: (?String?) -> void
+  def name: () -> String
+end
+
+class Case
+  @user: User?
+  @other: User?
+  @count: Integer?
+  @k: untyped
+  def initialize: () -> void
+  def clear: () -> untyped
+end

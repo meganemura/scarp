@@ -648,6 +648,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         let env = cond_constr.type_env();
                         let env =
                             env.merge_locals(&env.pin_local_variables(None), &Default::default());
+                        // The body runs before the condition.
+                        let env = env.with_ivars(self.type_env().narrowed_ivars.clone());
                         let for_loop = cond_constr
                             .update_type_env(env)
                             .for_branch(body, Some(Some(BreakContext::of_loop(hint))));
@@ -1710,6 +1712,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             resbody_pairs.push(pair);
         }
         // Steep means the arms that raise, and takes untyped for one of them.
+        let untyped_arms: Vec<TypeEnv<'a>> = resbody_pairs
+            .iter()
+            .filter(|p| crate::narrow_ivars::enabled() && matches!(p.ty(), Ty::Any))
+            .map(|p| p.constr.type_env().clone())
+            .collect();
         resbody_pairs.retain(|p| {
             crate::exact_joins::enabled() && matches!(p.ty(), Ty::Any)
                 || self.no_subtyping(&p.ty(), &Ty::Bot).is_some()
@@ -1731,7 +1738,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 let else_constr = p.constr;
                 let mut envs = resbody_envs.clone();
                 envs.push(else_constr.type_env().clone());
-                let env = else_constr.type_env().join(&envs);
+                let env = else_constr
+                    .type_env()
+                    .join(&envs)
+                    .with_ivars_of_all(&untyped_arms);
                 let mut types = vec![else_type];
                 types.extend(resbody_types);
                 else_constr
@@ -1744,11 +1754,16 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         .as_ref()
                         .map(|p| p.constr.clone())
                         .unwrap_or_else(|| self.clone());
+                    let env = constr.type_env().with_ivars_of_all(&untyped_arms);
+                    let constr = constr.update_type_env(env);
                     constr.add_typing(node, body_pair.as_ref().map(|p| p.ty()).unwrap_or(Ty::Nil))
                 } else {
                     let mut envs = resbody_envs.clone();
                     envs.push(else_constr.type_env().clone());
-                    let env = self.type_env().join(&envs);
+                    let env = self
+                        .type_env()
+                        .join(&envs)
+                        .with_ivars_of_all(&untyped_arms);
                     let mut types: Vec<Ty> =
                         body_pair.as_ref().map(|p| p.ty()).into_iter().collect();
                     types.extend(resbody_types);

@@ -18,7 +18,7 @@ use crate::hashed::{HashMap, HashSet};
 use crate::rbs::ast::{TypeName, TypeNameData};
 use crate::rbs::builder::DefinitionBuilder;
 use crate::ruby::ast::{Node, Value};
-use crate::ruby::node_helper::{each_child_node, each_descendant_node};
+use crate::ruby::node_helper::each_child_node;
 use crate::types::{NameKind, Ty};
 
 static PROGRAM: RwLock<Option<Arc<Program>>> = RwLock::new(None);
@@ -43,15 +43,29 @@ struct State {
     any: u64,
     /// The count of a variable where a node read or wrote it.
     seen: HashMap<usize, u64>,
-    owners: HashMap<Vec<String>, Rc<Reach>>,
     /// Variables to widen at the start of a block, by the block's body.
     blocks: HashMap<usize, Vec<String>>,
     /// The method being checked: its name and where it writes each variable.
     defs: Vec<(String, Vec<(String, usize)>)>,
+    /// Locals of the file that may hold a nil that no signature says.
+    doubted: HashSet<String>,
+}
+
+/// A class and everything above it, by name; `None` where no signature says.
+type Line = (String, Option<HashSet<String>>);
+
+/// What the signatures say of the classes, which is the same for each file of a target.
+#[derive(Default)]
+struct Ancestry {
+    /// The project's classes, in the order of `Program::classes`.
+    lines: Rc<Vec<Line>>,
+    owners: HashMap<(Vec<String>, bool), Rc<Reach>>,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
+    /// By the address of the target's signatures, which outlive the thread that checks with them.
+    static ANCESTRIES: RefCell<HashMap<usize, Ancestry>> = RefCell::default();
 }
 
 /// Starts the check of a file.
@@ -102,22 +116,52 @@ pub(crate) fn still(node: &Node, name: &str) -> bool {
     STATE.with(|s| s.borrow().seen.get(&id(node)) == Some(&now))
 }
 
+/// The local may hold a nil that its type does not say.
+pub(crate) fn doubt(name: &str) {
+    STATE.with(|s| s.borrow_mut().doubted.insert(name.to_string()));
+}
+
+pub(crate) fn doubted(name: &str) -> bool {
+    STATE.with(|s| s.borrow().doubted.contains(name))
+}
+
+/// Where the node writes instance variables of self itself. A write in code that runs again
+/// comes after everything in that code.
+fn writes_in(node: &Node, again: bool, into: &mut Vec<(String, usize)>) {
+    let again = again
+        || matches!(
+            node.ty,
+            "while"
+                | "until"
+                | "while_post"
+                | "until_post"
+                | "for"
+                | "block"
+                | "numblock"
+                | "itblock"
+        )
+        || node.ty == "rescue" && jumps(node, "retry");
+    let mut code = Code::default();
+    code.step(node, "");
+    let at = node.loc.expression.map_or(usize::MAX, |r| r.start);
+    into.extend(
+        code.writes
+            .into_iter()
+            .map(|name| (name, if again { usize::MAX } else { at })),
+    );
+    for child in each_child_node(node) {
+        writes_in(child, again, into);
+    }
+}
+
 pub(crate) fn enter_def(node: &Node) {
     let name = node
         .children
         .get(if node.ty == "def" { 0 } else { 1 })
         .and_then(Value::sym)
         .unwrap_or("");
-    let writes = each_descendant_node(node)
-        .into_iter()
-        .filter(|n| n.ty == "ivasgn")
-        .map(|n| {
-            (
-                n.children.first().and_then(Value::sym).unwrap_or("").into(),
-                n.loc.expression.map_or(usize::MAX, |r| r.start),
-            )
-        })
-        .collect();
+    let mut writes = Vec::new();
+    writes_in(node, false, &mut writes);
     STATE.with(|s| s.borrow_mut().defs.push((name.to_string(), writes)));
 }
 
@@ -171,13 +215,14 @@ fn type_name(path: &str) -> TypeName {
 fn above(definitions: &DefinitionBuilder<'_>, path: &str) -> Option<HashSet<String>> {
     let name = type_name(path);
     definitions.env.normalized_module_class_entry(&name)?;
-    let ancestors = definitions
-        .ancestor_builder()
-        .instance_ancestors(&name)
-        .ok()?;
-    let mut out: HashSet<String> = ancestors
+    let builder = definitions.ancestor_builder();
+    let own = builder.instance_ancestors(&name).ok()?;
+    let class = builder.singleton_ancestors(&name).ok()?;
+    // A module may be mixed into the objects or into the class itself.
+    let mut out: HashSet<String> = own
         .ancestors
         .iter()
+        .chain(&class.ancestors)
         .map(|a| a.name().to_s())
         .collect();
     out.insert(name.to_s());
@@ -186,42 +231,81 @@ fn above(definitions: &DefinitionBuilder<'_>, path: &str) -> Option<HashSet<Stri
 
 fn reach(definitions: &DefinitionBuilder<'_>, self_type: &Ty, program: &Program) -> Rc<Reach> {
     let selves = names_of(self_type);
-    if let Some(o) = STATE.with(|s| s.borrow().owners.get(&selves).cloned()) {
-        return o;
-    }
+    // Any code can reach a class by its name.
+    let class = matches!(
+        self_type,
+        Ty::Name {
+            kind: NameKind::Singleton,
+            ..
+        }
+    );
+    let key = (selves.clone(), class);
+    let target = std::ptr::from_ref(definitions.env) as usize;
+    let known = ANCESTRIES.with(|a| {
+        let a = a.borrow();
+        let ancestry = a.get(&target)?;
+        Some((ancestry.lines.clone(), ancestry.owners.get(&key).cloned()))
+    });
+    let lines = match known {
+        Some((_, Some(reach))) => return reach,
+        Some((lines, None)) => lines,
+        None => {
+            // A class with no signature may stand anywhere.
+            let lines: Rc<Vec<Line>> = Rc::new(
+                program
+                    .classes
+                    .iter()
+                    .map(|c| (type_name(c).to_s(), above(definitions, c)))
+                    .collect(),
+            );
+            ANCESTRIES.with(|a| {
+                a.borrow_mut().entry(target).or_default().lines = lines.clone();
+            });
+            lines
+        }
+    };
     let tops: Vec<Option<HashSet<String>>> = selves.iter().map(|n| above(definitions, n)).collect();
-    // A class with no signature may stand anywhere.
-    let lines: Vec<(String, Option<HashSet<String>>)> = program
-        .classes
+    // What the classes below each of self's have, as a module that one of them holds.
+    let below: Vec<HashSet<&String>> = selves
         .iter()
-        .map(|c| (type_name(c).to_s(), above(definitions, c)))
+        .map(|name| {
+            lines
+                .iter()
+                .filter_map(|(_, line)| line.as_ref().filter(|l| l.contains(name)))
+                .flatten()
+                .collect()
+        })
         .collect();
     let related = |class: &str, line: &Option<HashSet<String>>| {
         let Some(line) = line else { return true };
         if tops.is_empty() {
             return true;
         }
-        selves.iter().zip(&tops).any(|(name, top)| {
-            let Some(top) = top else { return true };
-            top.contains(class)
-                || line.contains(name)
-                // Some class below self's holds the module.
-                || lines.iter().any(|(_, other)| {
-                    other
-                        .as_ref()
-                        .is_some_and(|o| o.contains(name) && o.contains(class))
-                })
-        })
+        selves
+            .iter()
+            .zip(&tops)
+            .zip(&below)
+            .any(|((name, top), below)| {
+                let Some(top) = top else { return true };
+                top.contains(class) || line.contains(name) || below.contains(&class.to_string())
+            })
     };
     let apart: HashSet<String> = program
         .classes
         .iter()
-        .zip(&lines)
+        .zip(lines.iter())
         .filter(|(_, (name, line))| !related(name, line))
         .map(|(c, _)| c.clone())
         .collect();
-    let made = Rc::new(program.reach(selves.clone(), apart));
-    STATE.with(|s| s.borrow_mut().owners.insert(selves, made.clone()));
+    let apart = program.without_mixed(apart);
+    let made = Rc::new(program.reach(selves, apart, class));
+    ANCESTRIES.with(|a| {
+        a.borrow_mut()
+            .entry(target)
+            .or_default()
+            .owners
+            .insert(key, made.clone())
+    });
     made
 }
 
@@ -278,15 +362,30 @@ pub(crate) fn enter_block(
     definitions: &DefinitionBuilder<'_>,
     self_type: &Ty,
     call: &Node,
+    parameters: Option<&Node>,
     body: &Node,
 ) {
     let mut names = inside(definitions, self_type, body);
+    // A default of a parameter may write too.
+    if let Some(parameters) = parameters {
+        names.extend(inside(definitions, self_type, parameters));
+    }
     let method = call.children.get(1).and_then(Value::sym).unwrap_or("super");
     let project = program().is_some_and(|p| p.defines(method));
-    if call.ty == "lambda" || project || !runs_at_once(method) || threads(call) {
+    let lazy = STATE.with(|s| s.borrow().program.is_some()) && lazy(definitions, self_type);
+    if call.ty == "lambda" || project || lazy || !runs_at_once(method) || threads(call) {
         names.extend(elsewhere(definitions, self_type, call));
     }
     STATE.with(|s| s.borrow_mut().blocks.insert(id(body), names));
+}
+
+fn lazy(definitions: &DefinitionBuilder<'_>, self_type: &Ty) -> bool {
+    program().is_some_and(|p| reach(definitions, self_type, &p).lazy)
+}
+
+/// Whether the code hands `self` to something that may call its methods, as `"#{self}"` does.
+pub(crate) fn hands_self(node: &Node) -> bool {
+    super::writes::hands_self(node)
 }
 
 /// `Thread.new`, `Hash.new`, `Enumerator.new`: the name says nothing of the block.
@@ -304,16 +403,25 @@ fn elsewhere(definitions: &DefinitionBuilder<'_>, self_type: &Ty, call: &Node) -
     };
     let reach = reach(definitions, self_type, &program);
     let current = def_name();
+    let own = |body: &str| reach.selves.contains(&type_name(body).to_s());
+    // `initialize` is over before another method runs, but one of a class below goes on after
+    // that of the class above.
+    let made = |body: &str| {
+        own(body)
+            || current != "initialize"
+                && reach.selves.iter().any(|s| {
+                    above(definitions, s).is_some_and(|a| a.contains(&type_name(body).to_s()))
+                })
+    };
     let mut out: Vec<String> = program
-        .bodies()
-        .filter(|((class, _), body, name)| {
-            !reach.apart.contains(class)
-                && *name != "initialize"
+        .bodies(&reach)
+        .filter(|(_, body, name)| {
+            !(*name == "initialize" && made(body))
                 // The method itself is taken to run once. One of its name below or above it runs
                 // before or after it.
-                && !(*name == current && reach.selves.contains(&type_name(body).to_s()))
+                && !(*name == current && own(body))
         })
-        .map(|((_, variable), _, _)| variable.clone())
+        .map(|(variable, _, _)| variable.to_string())
         .collect();
     let start = call.loc.expression.map_or(0, |r| r.start);
     STATE.with(|s| {

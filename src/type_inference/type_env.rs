@@ -296,6 +296,15 @@ impl<'a> TypeEnv<'a> {
         self.with_ivars(narrowed)
     }
 
+    /// This env where the code of `others` may have run in its place, of which Steep forgets.
+    pub fn with_ivars_of_all(&self, others: &[TypeEnv<'a>]) -> TypeEnv<'a> {
+        if self.narrowed_ivars.is_empty() || others.is_empty() {
+            return self.clone();
+        }
+        let all: Vec<TypeEnv<'a>> = std::iter::once(self).chain(others).cloned().collect();
+        self.with_ivars(self.joined_ivars(&all))
+    }
+
     /// The narrowed instance variables where branches meet: the ones each of them narrowed.
     fn joined_ivars(&self, envs: &[TypeEnv<'a>]) -> Table<Ty> {
         let mut out = Table::default();

@@ -19,6 +19,7 @@ pub const ANY: &str = "*";
 /// Names that no method has, for code that runs under no name.
 const CALLED_BLOCK: &str = "<called block>";
 const SUPER: &str = "<super>";
+const IMPLICIT: &str = "<implicit>";
 
 /// Code that runs under no name: which bodies a call reaches there depends on the class of `self`,
 /// so a set holds the group in place of what they write.
@@ -28,6 +29,8 @@ enum Group {
     Block,
     /// A block that its method may keep.
     Kept,
+    /// A method that a library calls by itself.
+    Hook,
     /// What a macro of a class body names, or its block.
     Callback,
     /// A block that a thread runs.
@@ -35,10 +38,11 @@ enum Group {
 }
 
 /// The groups that a set can hold, each at its place.
-const GROUPS: [&str; 3] = ["<caller>", "<kept>", "<callbacks>"];
+const GROUPS: [&str; 4] = ["<caller>", "<kept>", "<callbacks>", "<hooks>"];
 const CALLER: usize = 0;
 const KEPT: usize = 1;
 const CALLBACKS: usize = 2;
+const HOOK: usize = 3;
 
 /// Methods that run their block before they return and do not keep it. A method that is not here
 /// may keep its block and run it once the variable is nil again.
@@ -62,12 +66,48 @@ const RUNS_AT_ONCE: &str = " all? any? blank? catch chunk_while collect collect_
 const RUNS_NOTHING: &str = " puts print p pp warn raise fail sleep require require_relative load \
     format sprintf printf rand srand loop catch throw abort exit lambda proc caller \
     caller_locations block_given? gets system spawn fork Integer Float String Array Hash \
-    Rational Complex freeze frozen? class object_id respond_to? is_a? kind_of? instance_of? nil? \
+    Rational Complex freeze frozen? class object_id is_a? kind_of? instance_of? nil? \
     instance_variable_get instance_variables instance_variable_defined? itself then tap \
     yield_self binding private public protected module_function attr_reader ";
 
 fn runs_nothing(name: &str) -> bool {
     RUNS_NOTHING.contains(&format!(" {name} "))
+}
+
+/// Methods that Ruby or a library calls on an object with no text that says so.
+const HOOKS: &str = " each <=> == === eql? hash != ! =~ + - * / % ** < > <= >= << [] coerce call \
+    to_s to_str to_a to_ary to_h to_hash to_proc to_sym to_i to_int to_f to_path to_json as_json \
+    to_param to_partial_path to_model to_key inspect pretty_print method_missing \
+    respond_to_missing? initialize_copy initialize_dup initialize_clone deconstruct \
+    deconstruct_keys succ write read marshal_dump encode_with ";
+
+fn is_hook(name: &str) -> bool {
+    HOOKS.contains(&format!(" {name} "))
+}
+
+/// Calls that make a callable of a method by its name, to run later.
+const MAKES_CALLABLE: [&str; 6] = [
+    "method",
+    "public_method",
+    "instance_method",
+    "to_enum",
+    "enum_for",
+    "to_proc",
+];
+
+/// Whether the code hands `self` to something that may call its methods, as `"#{self}"` does.
+pub fn hands_self(node: &Node) -> bool {
+    let receiver = matches!(node.ty, "send" | "csend");
+    node.children.iter().enumerate().any(|(i, child)| {
+        !(receiver && i == 0)
+            && child.node().is_some_and(|n| {
+                n.ty == "self"
+                    || matches!(
+                        n.ty,
+                        "begin" | "splat" | "kwsplat" | "array" | "hash" | "pair" | "block_pass"
+                    ) && hands_self(n)
+            })
+    })
 }
 
 /// Calls whose symbol or string is the name of a method they run.
@@ -199,9 +239,18 @@ impl Code {
 
     /// What `node` does, without the code inside it.
     pub fn step(&mut self, node: &Node, def_name: &str) {
+        if hands_self(node) {
+            self.own_calls.push(IMPLICIT.to_string());
+        }
         match node.ty {
             "ivasgn" => self.writes.push(sym(node, 0).unwrap_or(ANY).to_string()),
             "yield" => self.yields = true,
+            "for" => self.calls.push("each".to_string()),
+            "dstr" | "dsym" | "xstr" | "regexp"
+                if each_child_node(node).any(|c| c.ty == "begin") =>
+            {
+                self.calls.push("to_s".to_string());
+            }
             "super" | "zsuper" => {
                 self.own_calls.push(def_name.to_string());
                 self.own_calls.push(SUPER.to_string());
@@ -239,6 +288,9 @@ impl Code {
 
     /// The block that a call is handed as a value: a method by its name, or any block.
     fn handed_block(&mut self, node: &Node) {
+        if each_child_node(node).any(|c| matches!(c.ty, "forward_args" | "forwarded_args")) {
+            self.own_calls.push(CALLED_BLOCK.to_string());
+        }
         let Some(pass) = each_child_node(node).find(|c| c.ty == "block_pass") else {
             return;
         };
@@ -295,6 +347,17 @@ impl Code {
                 if name == "!=" {
                     self.call("==".to_string(), own);
                 }
+                // Active Model hands each value to the setter of its key.
+                if matches!(
+                    name,
+                    "assign_attributes" | "update" | "update!" | "attributes=" | "update_attribute"
+                ) {
+                    for pair in first.into_iter().flat_map(each_child_node) {
+                        if let Some(key) = pair.child_node(0).and_then(spelled) {
+                            self.call(format!("{key}="), own);
+                        }
+                    }
+                }
                 self.call(name.to_string(), own);
             }
         }
@@ -315,6 +378,8 @@ fn add(into: &mut Set, from: &Set) -> bool {
 
 struct Body {
     group: Option<Group>,
+    /// The method that the block is given to, where it may run the block at once.
+    given: Option<String>,
     /// The class or module the text writes it in; empty for none.
     class: String,
     name: String,
@@ -334,6 +399,12 @@ pub struct Program {
     leaks: HashSet<String>,
     /// The bodies with no name of their own: the group, the class, and the name of the row.
     groups: Vec<(Group, String, String)>,
+    /// Each module that a text mixes into a class; the class is empty for another object.
+    mixed: HashSet<(String, String)>,
+    /// The name of each method.
+    names: HashSet<String>,
+    /// The classes that make lazy enumerators.
+    lazy: HashSet<String>,
     /// The methods that the text of each class writes.
     defined: HashMap<String, HashSet<String>>,
     /// Every class and module with a body in the texts.
@@ -346,8 +417,14 @@ pub struct Reach {
     leaks: bool,
     pub selves: Vec<String>,
     pub apart: HashSet<String>,
+    /// Its classes make lazy enumerators, so any block may run later.
+    pub lazy: bool,
     /// What the bodies of each of `GROUPS` write.
-    groups: [Set; 3],
+    groups: [Set; 4],
+    /// The elements of its own classes.
+    own: Set,
+    /// The places in `Program::written_in` of its own classes.
+    bodies: Vec<usize>,
     /// Variables that a thread may write at any time.
     pub threads: Vec<String>,
 }
@@ -357,6 +434,10 @@ struct Reader {
     bodies: Vec<Body>,
     leaks: HashSet<String>,
     classes: HashSet<String>,
+    lazy: HashSet<String>,
+    mixed: HashSet<(String, String)>,
+    /// The class that comes next has one object that any code reaches.
+    reached: bool,
 }
 
 fn constant_path(node: &Node) -> Option<(bool, String)> {
@@ -378,6 +459,7 @@ impl Reader {
     fn unnamed(&mut self, group: Group, class: &str, code: Code) {
         self.bodies.push(Body {
             group: Some(group),
+            given: None,
             class: class.to_string(),
             name: format!("<{group:?} {class}>"),
             code,
@@ -385,8 +467,12 @@ impl Reader {
     }
 
     fn push(&mut self, class: &str, name: &str, code: Code) {
+        if is_hook(name) {
+            self.unnamed(Group::Hook, class, code.clone());
+        }
         self.bodies.push(Body {
             group: None,
+            given: None,
             class: class.to_string(),
             name: name.to_string(),
             code,
@@ -405,6 +491,14 @@ impl Reader {
             "class" | "module" => {
                 let body = node.child_node(if node.ty == "class" { 2 } else { 1 });
                 // A name that is no plain constant leaves the class unknown.
+                if node.ty == "class"
+                    && node
+                        .child_node(1)
+                        .and_then(constant_path)
+                        .is_some_and(|(_, p)| p.ends_with("CurrentAttributes"))
+                {
+                    self.reached = true;
+                }
                 let name = match node.child_node(0).and_then(constant_path) {
                     Some((true, path)) => path,
                     Some((false, path)) if class.is_empty() => path,
@@ -412,6 +506,9 @@ impl Reader {
                     None => String::new(),
                 };
                 self.classes.insert(name.clone());
+                if std::mem::take(&mut self.reached) {
+                    self.leaks.insert(name.clone());
+                }
                 if let Some(body) = body {
                     self.walk(body, &name, None);
                 }
@@ -425,6 +522,11 @@ impl Reader {
             "def" | "defs" => {
                 let at = if node.ty == "def" { 0 } else { 1 };
                 let name = sym(node, at).unwrap_or("").to_string();
+                // `def one.step` writes on an object the text does not name.
+                let class = match node.child_node(0) {
+                    Some(on) if node.ty == "defs" && on.ty != "self" => "",
+                    _ => class,
+                };
                 let mut code = Code::default();
                 for part in node.children.iter().skip(at + 1).filter_map(Value::node) {
                     code.read(part, &name);
@@ -454,7 +556,30 @@ impl Reader {
                     }
                 }
             }
+            "casgn" | "cvasgn" | "gvasgn" | "ivasgn" | "or_asgn" => {
+                self.stored(node, class);
+                self.inner(node, class, def_name);
+            }
             _ => self.inner(node, class, def_name),
+        }
+    }
+
+    /// `INSTANCE = new` and `@instance ||= new`: any code reaches the object.
+    fn stored(&mut self, node: &Node, class: &str) {
+        let Some(value) = node.children.last().and_then(Value::node) else {
+            return;
+        };
+        if value.ty != "send" || sym(value, 1) != Some("new") {
+            return;
+        }
+        let kept = matches!(node.ty, "casgn" | "cvasgn" | "gvasgn")
+            || node
+                .child_node(0)
+                .is_some_and(|n| matches!(n.ty, "cvasgn" | "gvasgn"));
+        if on_self(value) {
+            self.leaks.insert(class.to_string());
+        } else if kept {
+            self.leaks.insert(made_on(value, class));
         }
     }
 
@@ -474,6 +599,8 @@ impl Reader {
         };
         let first = send.child_node(2);
         if matches!(name, "define_method" | "define_singleton_method") {
+            let on = made_on(send, class);
+            let class = on.as_str();
             let made = first.and_then(spelled);
             let code = Code::of(body, made.as_deref().unwrap_or(""));
             match &made {
@@ -484,19 +611,27 @@ impl Reader {
             return;
         }
         self.walk(send, class, def_name);
+        if name == "refine" {
+            return self.walk(body, "", None);
+        }
         if def_name.is_none() && CLASS_BODIES.contains(&name) {
             // `Struct.new(:a) do` and `Other.class_eval do` open a class the text does not name.
             let same = on_self(send);
             return self.walk(body, if same { class } else { "" }, None);
         }
         let mut code = Code::of(body, def_name.unwrap_or(""));
+        if let Some(parameters) = node.child_node(1) {
+            code.read(parameters, def_name.unwrap_or(""));
+        }
         if matches!(name, "instance_eval" | "instance_exec") && !on_self(send) {
             code.others.append(&mut code.writes);
             code.calls.append(&mut code.own_calls);
         }
         self.unnamed(Group::Block, class, code.clone());
-        if !runs_at_once(name) {
-            self.unnamed(Group::Kept, class, code.clone());
+        self.unnamed(Group::Kept, class, code.clone());
+        if runs_at_once(name) {
+            let kept = self.bodies.last_mut().expect("the block");
+            kept.given = Some(name.to_string());
         }
         let receiver = send.child_node(0).and_then(constant_path);
         if receiver.is_some_and(|(_, path)| {
@@ -513,9 +648,50 @@ impl Reader {
 
     fn send(&mut self, node: &Node, class: &str, def_name: Option<&str>) {
         let name = sym(node, 1).unwrap_or("");
-        if !on_self(node) {
+        let constant = node.child_node(0).and_then(constant_path);
+        if matches!(name, "include" | "extend" | "prepend") {
+            let on = made_on(node, class);
+            for module in node.children.iter().skip(2).filter_map(Value::node) {
+                if let Some((_, path)) = constant_path(module) {
+                    self.mixed.insert((on.clone(), path));
+                }
+            }
+        }
+        if name == "lazy" || constant.as_ref().is_some_and(|(_, p)| p == "Enumerator") {
+            self.lazy.insert(class.to_string());
+        }
+        if MAKES_CALLABLE.contains(&name) {
+            let named = node.child_node(if name == "to_proc" { 0 } else { 2 });
+            let method = named.and_then(spelled);
+            if method.is_some() || name != "to_proc" {
+                let method =
+                    method.unwrap_or(if name.starts_with("to_enum") || name == "enum_for" {
+                        "each".to_string()
+                    } else {
+                        CALLED_BLOCK.to_string()
+                    });
+                let code = Code {
+                    own_calls: vec![method],
+                    ..Code::default()
+                };
+                self.unnamed(Group::Block, class, code.clone());
+                self.unnamed(Group::Kept, class, code);
+            }
+        }
+        if constant.is_some_and(|(_, path)| path == "Thread" || path == "Ractor") {
+            let mut code = Code::default();
+            code.handed_block(node);
+            code.own_calls.extend(code.calls.clone());
+            for part in node.children.iter().skip(2).filter_map(Value::node) {
+                code.read(part, def_name.unwrap_or(""));
+            }
+            self.unnamed(Group::Thread, class, code);
+        }
+        if !on_self(node) && !matches!(name, "alias_method" | "define_method") {
             return;
         }
+        let on = made_on(node, class);
+        let class = on.as_str();
         if HANDS_SELF_ON.contains(&name) {
             self.leaks.insert(class.to_string());
         }
@@ -533,10 +709,18 @@ impl Reader {
                     self.alias(class, &new, old);
                 }
             }
+            "include" | "extend"
+                if arguments
+                    .iter()
+                    .any(|a| constant_path(a).is_some_and(|(_, p)| p == "Singleton")) =>
+            {
+                self.leaks.insert(class.to_string());
+            }
             "define_method" => {
                 // `define_method(:wipe, instance_method(:clear))`.
                 if let Some(made) = arguments.first().and_then(|a| spelled(a)) {
                     let mut code = Code::default();
+                    code.handed_block(node);
                     for a in arguments.iter().skip(1) {
                         code.read(a, "");
                     }
@@ -568,6 +752,16 @@ impl Reader {
     }
 }
 
+/// The class that a macro such as `alias_method` makes a method on; empty for one that is not
+/// known.
+fn made_on(send: &Node, class: &str) -> String {
+    if on_self(send) {
+        return class.to_string();
+    }
+    let path = send.child_node(0).and_then(constant_path);
+    path.map_or(String::new(), |(_, path)| path)
+}
+
 /// Every name that a symbol spells in the arguments of a macro.
 fn names_in(node: &Node, into: &mut Vec<String>) {
     if node.ty == "sym" {
@@ -588,9 +782,11 @@ impl Program {
         Program::settle(reader)
     }
 
-    fn settle(reader: Reader) -> Program {
+    fn settle(mut reader: Reader) -> Program {
         let mut program = Program {
             leaks: reader.leaks,
+            lazy: reader.lazy,
+            mixed: reader.mixed,
             classes: reader
                 .classes
                 .into_iter()
@@ -611,6 +807,18 @@ impl Program {
                     elements.len() - 1
                 })
         };
+        let named: HashSet<String> = reader
+            .bodies
+            .iter()
+            .filter(|b| b.group.is_none())
+            .map(|b| b.name.clone())
+            .collect();
+        // The project's own method of the name may keep the block, and so may a lazy enumerator.
+        reader.bodies.retain(|b| {
+            b.given
+                .as_ref()
+                .is_none_or(|g| named.contains(g) || program.lazy.contains(&b.class))
+        });
         for body in &reader.bodies {
             if let Some(group) = body.group {
                 program
@@ -624,7 +832,8 @@ impl Program {
                     .insert(body.name.clone());
             }
         }
-        program.groups.sort();
+        program.names = named;
+        program.groups.sort_unstable();
         program.groups.dedup();
         // Each name with what its bodies write, and what they call.
         #[derive(Default)]
@@ -663,21 +872,30 @@ impl Program {
                 .iter()
                 .any(|c| program.may_be_a_library(&[&body.class], c))
             {
-                row.near.extend([KEPT, CALLBACKS]);
+                row.near.extend([KEPT, CALLBACKS, HOOK]);
             }
-            if body.code.calls.iter().any(|c| program.may_run_kept(c)) {
+            let lazy = program.lazy.contains(&body.class);
+            if body
+                .code
+                .calls
+                .iter()
+                .any(|c| lazy || program.may_run_kept(c))
+            {
                 row.near.push(KEPT);
+            }
+            if body.code.calls.iter().any(|c| !runs_nothing(c)) {
+                row.far.push(HOOK);
             }
             row.near.extend(own);
             row.far.extend(others);
             row.own_calls.extend(body.code.own_calls);
             row.calls.extend(body.code.calls);
         }
-        // A setter that no text defines, as `attr_writer` makes it, writes the variable of its name.
+        // A setter that `attr_writer` makes writes the variable of its name.
         let mut setters: Vec<String> = rows
             .values()
             .flat_map(|r| r.own_calls.iter().chain(&r.calls))
-            .filter(|n| setter_of(n).is_some() && !rows.contains_key(*n))
+            .filter(|n| setter_of(n).is_some())
             .cloned()
             .collect();
         setters.sort();
@@ -686,11 +904,8 @@ impl Program {
             let variable = setter_of(&name).expect("a setter");
             let e = element(&mut program.elements, "", &variable);
             program.written_in.push((e, String::new(), name.clone()));
-            let row = Row {
-                near: vec![e],
-                ..Row::default()
-            };
-            rows.insert(name, row);
+            // Another class may define the name.
+            rows.entry(name).or_default().near.push(e);
         }
         let words = program.elements.len().div_ceil(64);
         let set = |items: &[usize]| {
@@ -743,7 +958,7 @@ impl Program {
     /// Whether the call on an object of one of the classes may run a method of a library, which
     /// may run a callback or a kept block of the object.
     fn may_be_a_library(&self, classes: &[&str], name: &str) -> bool {
-        name == SUPER
+        matches!(name, SUPER | IMPLICIT)
             || name != CALLED_BLOCK
                 && !runs_nothing(name)
                 && !classes.iter().all(|c| {
@@ -756,15 +971,37 @@ impl Program {
     /// Whether the call on another object may run a block that it was given before.
     fn may_run_kept(&self, name: &str) -> bool {
         name != CALLED_BLOCK
-            && !runs_at_once(name)
-            && (!runs_nothing(name) || self.defined.values().any(|names| names.contains(name)))
+            && (!runs_at_once(name) && !runs_nothing(name) || self.names.contains(name))
+    }
+
+    /// `apart` without the modules that a text mixes into a class that is not in it, whatever the
+    /// signatures say.
+    pub fn without_mixed(&self, mut apart: HashSet<String>) -> HashSet<String> {
+        loop {
+            let before = apart.len();
+            for (class, module) in &self.mixed {
+                if class.is_empty() || !apart.contains(class) {
+                    // A text may leave out the namespace.
+                    apart.retain(|c| {
+                        c != module
+                            && !c.ends_with(&format!("::{module}"))
+                            && !module.ends_with(&format!("::{c}"))
+                    });
+                }
+            }
+            if apart.len() == before {
+                return apart;
+            }
+        }
     }
 
     /// What the objects of one type of `self` can meet: `selves` are the names of its classes, and
     /// `apart` the classes of the texts that `self` is no object of.
-    pub fn reach(&self, selves: Vec<String>, apart: HashSet<String>) -> Reach {
+    /// `class` says that `self` is a class, which any code reaches.
+    pub fn reach(&self, selves: Vec<String>, apart: HashSet<String>, class: bool) -> Reach {
         let empty = || vec![0u64; self.elements.len().div_ceil(64)];
-        let leaks = self.leaks.iter().any(|c| !apart.contains(c));
+        let leaks = class || self.leaks.iter().any(|c| !apart.contains(c));
+        let lazy = self.lazy.iter().any(|c| !apart.contains(c));
         let gather = |wanted: Group, anyone: bool| {
             let mut out = empty();
             for (group, class, name) in &self.groups {
@@ -774,7 +1011,8 @@ impl Program {
                 if !apart.contains(class) {
                     add(&mut out, &self.near[name]);
                 }
-                if anyone {
+                // `initialize_copy` is handed the object that is copied.
+                if anyone || wanted == Group::Hook && !apart.contains(class) {
                     add(&mut out, &self.far[name]);
                 }
             }
@@ -785,32 +1023,43 @@ impl Program {
             gather(Group::Block, true),
             gather(Group::Kept, leaks),
             gather(Group::Callback, leaks),
+            gather(Group::Hook, leaks),
         ];
         let threads = gather(Group::Thread, leaks);
+        let mut own = empty();
+        for (i, (class, _)) in self.elements.iter().enumerate().skip(GROUPS.len()) {
+            if !apart.contains(class) {
+                own[i / 64] |= 1 << (i % 64);
+            }
+        }
+        let bodies = (0..self.written_in.len())
+            .filter(|i| !apart.contains(&self.elements[self.written_in[*i].0].0))
+            .collect();
         let mut reach = Reach {
             leaks,
+            own,
+            bodies,
+            lazy,
             selves,
             apart,
             groups,
             threads: Vec::new(),
         };
-        reach.threads = self.names(threads, &reach);
+        reach.threads = self.variables(threads, &reach);
         reach
     }
 
     /// The variables of `self` in the set, with what its groups write.
-    fn names(&self, mut set: Set, reach: &Reach) -> Vec<String> {
+    fn variables(&self, mut set: Set, reach: &Reach) -> Vec<String> {
         while (0..GROUPS.len()).any(|g| set[0] >> g & 1 == 1 && add(&mut set, &reach.groups[g])) {}
-        let mut out: Vec<String> = self
-            .elements
-            .iter()
-            .enumerate()
-            .skip(GROUPS.len())
-            .filter(|(i, (class, _))| {
-                set[i / 64] >> (i % 64) & 1 == 1 && !reach.apart.contains(class)
-            })
-            .map(|(_, (_, name))| name.clone())
-            .collect();
+        let mut out = Vec::new();
+        for (word, mut bits) in set.iter().zip(&reach.own).map(|(s, o)| s & o).enumerate() {
+            while bits != 0 {
+                let i = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                out.push(self.elements[i].1.clone());
+            }
+        }
         out.sort();
         out.dedup();
         out
@@ -834,7 +1083,7 @@ impl Program {
                 continue;
             }
             if selves.is_empty() && !runs_nothing(name) || self.may_be_a_library(&selves, name) {
-                set[0] |= 1 << KEPT | 1 << CALLBACKS;
+                set[0] |= 1 << KEPT | 1 << CALLBACKS | 1 << HOOK;
             }
             let of = if reach.leaks { &self.far } else { &self.near };
             match of.get(name) {
@@ -844,11 +1093,18 @@ impl Program {
                 None => out.extend(setter_of(name)),
             }
         }
-        if code.calls.iter().any(|c| self.may_run_kept(c)) {
+        if code
+            .calls
+            .iter()
+            .any(|c| reach.lazy || self.may_run_kept(c))
+        {
             set[0] |= 1 << KEPT;
         }
         if reach.leaks {
             out.extend(code.others.iter().cloned());
+            if code.calls.iter().any(|c| !runs_nothing(c)) {
+                set[0] |= 1 << HOOK;
+            }
             for name in &code.calls {
                 match self.far.get(name) {
                     Some(written) => {
@@ -859,17 +1115,26 @@ impl Program {
                 }
             }
         }
-        out.extend(self.names(set, reach));
+        out.extend(self.variables(set, reach));
         out.sort();
         out.dedup();
         out
     }
 
-    /// Each variable that a body writes by itself, with the class and the name of the method.
-    pub fn bodies(&self) -> impl Iterator<Item = (&(String, String), &str, &str)> {
-        self.written_in
-            .iter()
-            .map(|(e, class, name)| (&self.elements[*e], class.as_str(), name.as_str()))
+    /// Each variable of `self` that a body writes by itself, with the class and the name of the
+    /// method.
+    pub fn bodies<'a>(
+        &'a self,
+        reach: &'a Reach,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
+        reach.bodies.iter().map(|i| {
+            let (element, class, name) = &self.written_in[*i];
+            (
+                self.elements[*element].1.as_str(),
+                class.as_str(),
+                name.as_str(),
+            )
+        })
     }
 
     pub fn defines(&self, name: &str) -> bool {
