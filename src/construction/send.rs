@@ -919,10 +919,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         use crate::every_overload::{ELEMENT, MOST_PARTS, assumed, assuming, in_reading};
         // Each member hands a block other values, and one typing keeps what the block does with
-        // the values of one member alone: its refusals, its writes, and its locals.
-        let several = block_params.is_none()
-            && block_body.is_none()
-            && !arguments.iter().any(|a| holds_block(a));
+        // the values of one member alone. Where only the refusals are asked about, those of every
+        // member are put together below. A type would need more, so none is given then.
+        let several = in_reading()
+            || block_params.is_none()
+                && block_body.is_none()
+                && !arguments.iter().any(|a| holds_block(a));
         // The union members of each value that the call passes, and the elements of a splat.
         let read = self.with_child_typing();
         let mut parts: Vec<(&'a Node, Vec<Ty>)> = Vec::new();
@@ -1057,6 +1059,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             return None;
         }
         let mut found: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
+        let mut nil_alone = false;
         for way in 0..ways {
             let mut rest = way;
             let types: Vec<(&Node, Ty)> = parts
@@ -1068,7 +1071,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 })
                 .collect();
             let constr = self.with_child_typing();
-            let (call, typed) = assuming(&types, || {
+            let taken = assuming(&types, || {
                 constr.type_method_call(
                     node,
                     method_name,
@@ -1080,18 +1083,38 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     tapp,
                     hint,
                 )
-            })?;
-            if !call.is_typed() {
+            })
+            .filter(|(call, _)| call.is_typed());
+            let Some((call, typed)) = taken else {
+                if in_reading() && types.iter().any(|(_, ty)| matches!(ty, Ty::Nil)) {
+                    nil_alone = true;
+                    continue;
+                }
                 return None;
-            }
+            };
             found.push((call, typed));
+        }
+        if nil_alone {
+            if !found.is_empty() {
+                crate::every_overload::nil_alone(node);
+            }
+            return None;
         }
         let returns: Vec<Ty> = found.iter().map(|(c, _)| c.return_type.clone()).collect();
         // One value of one member comes back. Where only a refusal is asked about, a type that
-        // one member alone gives brings no refusal of its own.
-        let open = in_reading() && returns.windows(2).any(|pair| pair[0] != pair[1]);
-        let ty = if open || returns.iter().any(|t| matches!(t, Ty::Any)) {
+        // one member alone gives brings no refusal of its own, unless the typing is to say what
+        // the code does with that very result.
+        let mut results: Vec<Ty> = Vec::new();
+        for ty in &returns {
+            if !results.contains(ty) {
+                results.push(ty.clone());
+            }
+        }
+        let ty = if returns.iter().any(|t| matches!(t, Ty::Any)) {
             Ty::Any
+        } else if in_reading() && results.len() > 1 {
+            crate::every_overload::member(node, method, &self.source().text, results.len())
+                .map_or(Ty::Any, |n| results[n].clone())
         } else {
             Self::union_type(returns)
         };
@@ -1116,6 +1139,25 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             })
             .collect();
         let (mut call, mut typed) = found.swap_remove(0);
+        if in_reading() && !found.is_empty() {
+            for (_, other) in &found {
+                for error in other.typing.errors().iter() {
+                    let held = typed.typing.errors().iter().any(|e| {
+                        e.location == error.location
+                            && e.diagnostic_code() == error.diagnostic_code()
+                    });
+                    if !held {
+                        typed.typing.add_error(error.clone());
+                    }
+                }
+            }
+            // A local that the block writes holds what one of the members gave.
+            let envs: Vec<_> = std::iter::once(&typed)
+                .chain(found.iter().map(|(_, t)| t))
+                .map(|t| t.type_env().clone())
+                .collect();
+            typed = typed.update_type_env(self.type_env().join(&envs));
+        }
         for (node, ty) in keywords {
             typed = typed.add_typing(node, ty).constr;
         }

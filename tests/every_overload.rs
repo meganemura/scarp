@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 27] = [
+const CHOICES: [(&str, bool); 98] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -31,13 +31,170 @@ const CHOICES: [(&str, bool); 27] = [
     // A block gets the value of each member.
     ("box.each(c ? 1 : \"s\") { |one| one + 1 }", true),
     ("box.each(c ? 1 : \"s\") { |one| one.upcase }", true),
-    ("box.each(c ? 1 : \"s\", &:succ)", true),
+    ("box.each(c ? 1 : \"s\", &:succ)", false),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s }", false),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s; one.nope }", true),
+    (
+        "v = 1; box.each(c ? 1 : \"s\") { |one| v = one }; v.upcase",
+        true,
+    ),
+    ("box.at(%w[red blue].find { |one| one == c } || 1)", false),
+    ("/re/.match?(%w[red blue].find { |one| one == c })", false),
+    ("/re/.match?(%w[red blue].find { |one| one.nope })", true),
+    // One of the results has to fit what the code does with it.
+    ("box.at(c ? 1 : \"s\").upcase", false),
+    ("box.at(c ? 1 : \"s\").nope", true),
+    ("box.each(c ? 1 : \"s\") { |one| one.to_s }.nope", true),
+    ("v = box.at(c ? 1 : \"s\"); v.upcase; v.abs", true),
+    // The block and what is done with the result get one value.
+    ("box.each(x) { |one| one.upcase; one.abs }", true),
+    (
+        "box.each(x) { |one| one.upcase if c; one.abs if !c }",
+        false,
+    ),
+    ("box.each(x) { |one| one.upcase }.abs", true),
+    ("box.each(x) { |one| one.upcase }.upcase", false),
+    ("box.each(x) { |one| one.upcase; one.nope }", true),
+    ("v = box.at(x); v.upcase; v.abs", true),
+    ("v = box.at(x); c ? v.upcase : v.abs", false),
+    ("v = box.at(x); w = box.at(x.y); v.upcase; w.upcase", false),
+    // Each overload refuses the first call, in other words.
+    (
+        "v = box.all(x); v.first(1, 2); v.map { |one| one.upcase }",
+        true,
+    ),
     // Only one member gives the nil.
     ("box.clean(c ? \"s\" : nil).upcase", false),
     ("box.some(box.clean(c ? \"s\" : nil))", false),
     // The call in front takes another overload together with the one that is asked about.
     (
         "v = box.give(x) { |one| one }; box.give(x) { |one| v }; (c ? v : \"s\").upcase",
+        false,
+    ),
+    // What leaves the method or the block is not on the way to what follows it.
+    ("v = box.at(x); return v.upcase if c; v.abs", false),
+    ("v = box.at(x); raise v.upcase if c; v.abs", false),
+    (
+        "v = box.at(x); if c then puts(1); return v.upcase end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); case c when true then return v.upcase end; v.abs",
+        false,
+    ),
+    ("v = box.at(x); c and return v.upcase; v.abs", false),
+    ("box.each(x) { |v| next v.upcase if c; v.abs }", false),
+    ("v = box.at(x); c && v.upcase || v.abs", false),
+    ("v = box.at(x); return 1 unless v.upcase; v.abs", true),
+    // Two blocks have a variable each, and a variable written again holds another value.
+    (
+        "[1].each { v = box.at(x); v.upcase }; [1].each { v = box.at(1); v.abs }",
+        false,
+    ),
+    ("y = x; box.at(y).abs; y = x.to_s; box.at(y).upcase", false),
+    ("y = x; box.at(y).upcase + box.at(y).abs.to_s", true),
+    ("v = box.at(x); v.upcase; v -= 1; v", true),
+    ("v = box.at(x); v.upcase; v &&= v.abs; v", true),
+    // The same where the first overload is the one that leaves.
+    ("v = box.at(x); c and return v.abs; v.upcase", false),
+    ("v = box.at(x); c or return v.abs; v.upcase", false),
+    ("v = box.at(x); w = v.abs if c; w || v.upcase", false),
+    (
+        "v = box.at(x); c && puts(v.abs); !c && puts(v.upcase)",
+        false,
+    ),
+    (
+        "v = box.at(x); return 1 if c && v.upcase.empty?; return 2 if c; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); return 1 if v.upcase.empty?; return 2 if c; v.abs",
+        true,
+    ),
+    (
+        "v = box.at(x); if c then begin; return v.upcase; ensure; 1; end end; v.abs",
+        false,
+    ),
+    ("v = box.at(x); Kernel.raise(v.upcase) if c; v.abs", false),
+    // `next` leaves its block alone, and both sides of `||` run.
+    ("v = box.at(x); [1].each { next v.upcase }; v.abs", true),
+    ("box.each(x) { |v| v.upcase.empty? || v.abs }", true),
+    ("v = box.at(x); v.upcase and return; v.abs", true),
+    // `and return` leaves where it stands under a condition.
+    (
+        "v = box.at(x); puts(v.upcase) and return if c; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); puts(v.abs) and return if c; v.upcase",
+        false,
+    ),
+    (
+        "v = box.at(x); if c then w = v.upcase; w and return end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); if c then w = v.abs; w and return end; v.upcase",
+        false,
+    ),
+    ("v = box.at(x); c and v.upcase and return; v.abs", false),
+    (
+        "v = box.at(x); [1].each { v.upcase and next if c; v.abs }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs and next if c; v.upcase }",
+        false,
+    ),
+    ("v = box.at(x); v.upcase rescue v.abs", false),
+    ("v = box.at(x); v.abs rescue v.upcase", false),
+    (
+        "v = box.at(x); begin; return v.upcase; ensure; v.abs; end",
+        true,
+    ),
+    // A block asks no more than a method does.
+    (
+        "[1].each { v = box.at(x); v.upcase if c; v.abs if !c }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs if c; v.upcase if !c }",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v.abs if c; c ? v.abs : v.upcase }",
+        false,
+    ),
+    ("[1].each { v = box.at(x); v.upcase; v.abs }", true),
+    // One that always runs is wrong with each other one.
+    ("v = box.at(x); v.upcase; v.abs if c", true),
+    ("v = box.at(x); v.abs if v.upcase", true),
+    ("box.each(x) { |v| v.upcase; v.abs if c }", true),
+    ("box.each(x) { |v| v.upcase && v.abs }", true),
+    (
+        "z = c ? 1 : \"s\"; v = box.at(z); z.is_a?(String) ? v.upcase : v.abs",
+        false,
+    ),
+    (
+        "z = c ? 1 : \"s\"; v = box.at(z); return v.upcase if z.is_a?(String); v.abs",
+        false,
+    ),
+    // One behind a condition may write the variable again or leave in a way no text shows.
+    ("v = box.at(x); v = v.upcase.size if c; v.abs", false),
+    ("v = box.at(x); w = c ? v.upcase.size : v; w.abs", false),
+    ("box.at(x).then { |v| c ? v.upcase.size : v }.abs", false),
+    ("v = box.at(x); return 1 if c && v.upcase; v.abs", false),
+    ("v = box.at(x); return 1 if c && v.abs; v.upcase", false),
+    (
+        "v = box.at(x); if c then puts(v.upcase); puts(1) end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); [1].each { v = v.upcase.size if c; v.abs }",
+        false,
+    ),
+    (
+        "v = box.at(x); w = (v.upcase rescue nil); w || v.abs",
         false,
     ),
 ];
