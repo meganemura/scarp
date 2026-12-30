@@ -10,6 +10,12 @@
 
 - `scarp check --narrow-values` also takes away a refusal that the text disproves: a place of a list or a key of a hash written there holds one class (`pair = ["x", 3]; pair[1] + 1`, `[{ name: "a", size: 1 }].sum { |row| row[:size] + 1 }`), and a place of a String that is long enough is no nil (`"#{name}!"[0].upcase`, `"abc"[number.to_i % 3].upcase`). It also finds a key that none of the rows in a list holds, and one given to `values_at`
 
+### Fixed
+
+- `scarp check --every-overload` no longer loses what is refused inside the list of a splat: `mail.deliver("hello", *customer.adresses)` names the misspelled `adresses` again
+- With `--every-overload` or `--split-arguments`, a call with a block, a `&:name`, or a block among its arguments is no longer typed by each member of a union argument, since only what the block does with the first member was kept
+- `scarp check --every-overload` no longer refuses `order.note ? label.clean(order.note).upcase : ""`, where `clean` gives nil only for a nil, and finds the overload that makes code right where one call stands twice in a method
+
 ## [0.4.10] - 2026-12-30
 
 ### Added

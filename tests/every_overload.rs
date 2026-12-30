@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 16] = [
+const CHOICES: [(&str, bool); 27] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -22,15 +22,35 @@ const CHOICES: [(&str, bool); 16] = [
     ("[1].inject(0) { |sum, one| box.at(x).to_s }", true),
     ("box.all(x).each(*[1, 2]) { 1 }", true),
     ("box.at(\"s\").succ.nope", true),
+    // What is refused inside the list of a splat has nothing to do with its length.
+    ("box.some(\"a\", *box.names)", false),
+    ("box.some(\"a\", *box.nope)", true),
+    ("box.some(\"a\", *box.names.first(\"two\"))", true),
+    ("box.some(\"a\", *box.names.map { |one| one.nope })", true),
+    ("box.some(*box.nope)", true),
+    // A block gets the value of each member.
+    ("box.each(c ? 1 : \"s\") { |one| one + 1 }", true),
+    ("box.each(c ? 1 : \"s\") { |one| one.upcase }", true),
+    ("box.each(c ? 1 : \"s\", &:succ)", true),
+    // Only one member gives the nil.
+    ("box.clean(c ? \"s\" : nil).upcase", false),
+    ("box.some(box.clean(c ? \"s\" : nil))", false),
+    // The call in front takes another overload together with the one that is asked about.
+    (
+        "v = box.give(x) { |one| one }; box.give(x) { |one| v }; (c ? v : \"s\").upcase",
+        false,
+    ),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
 /// where the refusal stays.
-const PARTS: [(&str, Option<&str>); 4] = [
+const PARTS: [(&str, Option<&str>); 6] = [
     ("box.at(c ? 1 : \"s\")", Some("(::Integer | ::String)")),
     ("box.held(text: c ? \"s\" : nil)", Some("(::Integer | nil)")),
     ("box.at(c ? 1 : nil)", None),
     ("box.at(c ? 1 : :s)", None),
+    ("box.each(c ? 1 : \"s\") { |one| one }", None),
+    ("box.clean(c ? \"s\" : nil)", Some("(::String | nil)")),
 ];
 
 const TYPES: &str = "class Box
@@ -38,6 +58,11 @@ const TYPES: &str = "class Box
   def all: (Integer) -> Integer | (String) -> Array[String]
   def held: (text: String) -> Integer | (text: nil) -> nil
   def pair: (Integer, String) -> void
+  def some: (String, ?String) -> String
+  def names: () -> Array[String]
+  def each: (Integer) { (Integer) -> untyped } -> Integer | (String) { (String) -> untyped } -> String
+  def give: (Integer) { (Integer) -> Integer } -> Integer | (String) { (String) -> String } -> String
+  def clean: (String) -> String | (nil) -> nil
 end
 ";
 
@@ -110,9 +135,9 @@ fn a_call_is_typed_by_the_members_of_a_union() {
     let Some(plain) = check("split-off", &bodies, &[]) else {
         return;
     };
-    assert_eq!(refused(&plain), [0, 1, 2, 3], "{plain}");
+    assert_eq!(refused(&plain), [0, 1, 2, 3, 4, 5], "{plain}");
     let split = check("split-on", &bodies, &["--split-arguments"]).unwrap();
-    assert_eq!(refused(&split), [2, 3], "{split}");
+    assert_eq!(refused(&split), [2, 3, 4], "{split}");
     for (i, (_, ty)) in PARTS.iter().enumerate() {
         let Some(ty) = ty else { continue };
         assert!(

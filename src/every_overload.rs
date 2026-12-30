@@ -61,7 +61,7 @@ pub(crate) const MOST_PARTS: usize = 32;
 const MOST_READINGS: usize = 48;
 
 /// The overloads that a typing takes in place of the first that fits: by the text of the call
-/// and the class whose method it is, how many that fit are passed over.
+/// and the class whose method it is, how many of the first ones are passed over.
 type Choice = BTreeMap<Vec<u8>, usize>;
 
 /// A call whose overload an untyped argument chose.
@@ -69,6 +69,8 @@ type Choice = BTreeMap<Vec<u8>, usize>;
 struct Chosen {
     range: Range,
     key: Vec<u8>,
+    /// Which overload it took, counted from 0.
+    taken: usize,
 }
 
 /// One typing of a part of a file under a choice.
@@ -77,7 +79,7 @@ struct Reading {
     /// The part that is typed. A def outside it is passed over.
     scope: Option<Range>,
     choice: Choice,
-    /// A call had fewer overloads that fit than the choice passes over.
+    /// No overload behind the ones that the choice passes over fits at a call.
     exhausted: bool,
     chosen: Vec<Chosen>,
     /// The type that the overload taken asks of each untyped argument, by its range.
@@ -139,7 +141,7 @@ fn key(range: Range, method: &Entry, source: &[u8]) -> Vec<u8> {
     key
 }
 
-/// How many overloads that fit are passed over at this call.
+/// How many of the first overloads are passed over at this call.
 pub(crate) fn forced(node: &Node, method: &Entry, source: &[u8]) -> usize {
     if !enabled() {
         return 0;
@@ -158,12 +160,13 @@ pub(crate) fn exhausted() {
 }
 
 /// A call whose overload an untyped argument chose among several.
-pub(crate) fn took(node: &Node, method: &Entry, source: &[u8]) {
+pub(crate) fn took(node: &Node, method: &Entry, source: &[u8], taken: usize) {
     reading(|r| {
         if let Some(range) = call_range(node) {
             r.chosen.push(Chosen {
                 range,
                 key: key(range, method, source),
+                taken,
             });
         }
     });
@@ -567,14 +570,16 @@ pub(crate) fn leave_out(
             let mut texts: Vec<&Chosen> = Vec::new();
             for one in &outcome.chosen {
                 if reach.iter().any(|r| within(one.range, *r))
-                    && !texts.iter().any(|t| t.key == one.key)
+                    && !texts
+                        .iter()
+                        .any(|t| t.key == one.key && t.taken == one.taken)
                 {
                     texts.push(one);
                 }
             }
             for one in texts {
                 let mut other = choice.clone();
-                *other.entry(one.key.clone()).or_insert(0) += 1;
+                other.insert(one.key.clone(), one.taken + 1);
                 if seen.insert(other.clone()) {
                     waiting.push_back(other);
                 }
