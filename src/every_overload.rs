@@ -718,7 +718,8 @@ impl<'n> Refusal<'_, 'n> {
             if self.answered_for(&to) {
                 continue;
             }
-            if meets(new.0, self.around) && (self.apart(&to) || self.left_before(&to)) {
+            // What may be wrong in some runs alone says nothing of the others.
+            if !self.runs_with(&to) {
                 continue;
             }
             if meets(new.0, self.around) {
@@ -743,7 +744,6 @@ impl<'n> Refusal<'_, 'n> {
             // may be ruled out in a way that no type tells.
             if !on_nil(&e.kind)
                 && !outcome.nil_alone.contains(&new.0)
-                && self.runs_with(&to)
                 && self.shares(&to, &e.kind, outcome, choice)
             {
                 return Verdict::Wrong;
@@ -830,12 +830,15 @@ impl<'n> Refusal<'_, 'n> {
             return false;
         };
         let place = to.last().and_then(|n| n.loc.expression);
-        let first = if place.is_some_and(|p| p.start < self.own.0.start) {
-            &to[fork..]
-        } else {
-            &self.path[fork..]
-        };
+        let (mut first, mut second) = (&self.path[fork..], &to[fork..]);
+        if place.is_some_and(|p| p.start < self.own.0.start) {
+            std::mem::swap(&mut first, &mut second);
+        }
         leaves_early(first)
+            || first
+                .windows(2)
+                .any(|pair| only_sometimes(pair[0], pair[1]))
+                && left_between(first, second)
     }
 
     /// How many nodes the ways to both places share.
@@ -856,8 +859,14 @@ impl<'n> Refusal<'_, 'n> {
         let parent = to[common - 1];
         let condition = |n: &Node| parent.child_node(0).is_some_and(|c| std::ptr::eq(c, n));
         match parent.ty {
-            // The right side of `text && v.upcase || v.abs` runs where the left gave nothing.
-            "or" => true,
+            // The right side of `text && v.upcase || v.abs` runs where the left gave nothing. Both
+            // sides of `v.empty? || v.abs` run.
+            "or" => {
+                let left = if condition(a) { &self.path } else { to };
+                left[common..]
+                    .windows(2)
+                    .any(|pair| only_sometimes(pair[0], pair[1]))
+            }
             "if" | "case" | "case_match" | "rescue" => !condition(a) && !condition(b),
             _ => false,
         }
@@ -866,48 +875,94 @@ impl<'n> Refusal<'_, 'n> {
 
 /// Whether a part of a node runs in some runs of the node alone.
 fn only_sometimes(node: &Node, part: &Node) -> bool {
-    matches!(
-        node.ty,
-        "if" | "and"
-            | "or"
-            | "case"
-            | "case_match"
-            | "while"
-            | "until"
-            | "for"
-            | "rescue"
-            | "or_asgn"
-    ) && !node.child_node(0).is_some_and(|c| std::ptr::eq(c, part))
+    let first = node.child_node(0);
+    if first.is_some_and(|c| std::ptr::eq(c, part)) {
+        return false;
+    }
+    match node.ty {
+        "if" | "and" | "or" | "case" | "case_match" | "while" | "until" | "for" | "rescue"
+        | "or_asgn" => true,
+        // Nothing tells whether a lambda is called.
+        "block" | "numblock" | "itblock" => first.is_some_and(|call| {
+            call.ty == "lambda"
+                || call.child_node(0).is_none()
+                    && matches!(
+                        call.children.get(1),
+                        Some(Value::Sym(name)) if matches!(name.as_str(), "lambda" | "proc")
+                    )
+        }),
+        _ => false,
+    }
 }
 
-/// Whether a way leads through a branch that ends the method, the block, or the loop, so that
-/// what follows the branch does not run after it.
+/// Whether a way, from the node that two places share, leads through code that ends what the
+/// node stands in, so that what follows does not run after it.
 fn leaves_early(way: &[&Node]) -> bool {
-    way.windows(2)
-        .any(|pair| only_sometimes(pair[0], pair[1]) && leaves(pair[1]))
+    // `next` and `break` end the block or the loop that they stand in, and no more.
+    let mut inside = false;
+    for n in way.iter().skip(1) {
+        if leaves(n, inside) {
+            return true;
+        }
+        inside |= matches!(
+            n.ty,
+            "block"
+                | "numblock"
+                | "itblock"
+                | "while"
+                | "until"
+                | "while_post"
+                | "until_post"
+                | "for"
+        );
+    }
+    false
+}
+
+/// Whether a statement between two places of one body may leave it. What runs under a condition
+/// in front of `return found.map(&:note) if many` may never meet what follows.
+fn left_between(first: &[&Node], second: &[&Node]) -> bool {
+    let (Some(a), Some(b)) = (first.get(1), second.get(1)) else {
+        return false;
+    };
+    first[0]
+        .children
+        .iter()
+        .filter_map(Value::node)
+        .skip_while(|n| !std::ptr::eq(*n, *a))
+        .skip(1)
+        .take_while(|n| !std::ptr::eq(*n, *b))
+        .any(|n| {
+            let mut found = false;
+            walk(n, &mut |n| found |= leaves(n, false));
+            found
+        })
 }
 
 /// Whether nothing runs after a node.
-fn leaves(node: &Node) -> bool {
+fn leaves(node: &Node, inside: bool) -> bool {
     match node.ty {
-        "return" | "next" | "break" | "redo" | "retry" => true,
+        "return" => true,
+        "next" | "break" | "redo" | "retry" => !inside,
         "send" => {
-            node.child_node(0).is_none()
-                && matches!(
-                    node.children.get(1),
-                    Some(Value::Sym(name))
-                        if matches!(name.as_str(), "raise" | "fail" | "throw" | "exit" | "abort")
-                )
+            node.child_node(0).is_none_or(|on| {
+                on.ty == "const"
+                    && matches!(on.children.get(1), Some(Value::Sym(name)) if name == "Kernel")
+            }) && matches!(
+                node.children.get(1),
+                Some(Value::Sym(name))
+                    if matches!(name.as_str(), "raise" | "fail" | "throw" | "exit" | "abort")
+            )
         }
         "begin" | "kwbegin" | "when" | "in_pattern" | "resbody" => node
             .children
             .iter()
             .rev()
             .find_map(Value::node)
-            .is_some_and(leaves),
-        "and" => node.child_node(1).is_some_and(leaves),
+            .is_some_and(|n| leaves(n, inside)),
+        "rescue" | "ensure" => node.child_node(0).is_some_and(|n| leaves(n, inside)),
         "if" => {
-            let branch = |n| node.child_node(n).is_some_and(leaves);
+            let branch = |n| node.child_node(n).is_some_and(|n| leaves(n, inside));
             branch(1) && branch(2)
         }
         _ => false,

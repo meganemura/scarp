@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 59] = [
+const CHOICES: [(&str, bool); 70] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -92,6 +92,31 @@ const CHOICES: [(&str, bool); 59] = [
     ("y = x; box.at(y).upcase + box.at(y).abs.to_s", true),
     ("v = box.at(x); v.upcase; v -= 1; v", true),
     ("v = box.at(x); v.upcase; v &&= v.abs; v", true),
+    // The same where the first overload is the one that leaves.
+    ("v = box.at(x); c and return v.abs; v.upcase", false),
+    ("v = box.at(x); c or return v.abs; v.upcase", false),
+    ("v = box.at(x); w = v.abs if c; w || v.upcase", false),
+    (
+        "v = box.at(x); c && puts(v.abs); !c && puts(v.upcase)",
+        false,
+    ),
+    (
+        "v = box.at(x); return 1 if c && v.upcase.empty?; return 2 if c; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); return 1 if v.upcase.empty?; return 2 if c; v.abs",
+        true,
+    ),
+    (
+        "v = box.at(x); if c then begin; return v.upcase; ensure; 1; end end; v.abs",
+        false,
+    ),
+    ("v = box.at(x); Kernel.raise(v.upcase) if c; v.abs", false),
+    // `next` leaves its block alone, and both sides of `||` run.
+    ("v = box.at(x); [1].each { next v.upcase }; v.abs", true),
+    ("box.each(x) { |v| v.upcase.empty? || v.abs }", true),
+    ("v = box.at(x); v.upcase and return; v.abs", true),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
