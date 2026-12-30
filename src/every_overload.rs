@@ -718,7 +718,7 @@ impl<'n> Refusal<'_, 'n> {
             if self.answered_for(&to) {
                 continue;
             }
-            if meets(new.0, self.around) && self.apart(&to) {
+            if meets(new.0, self.around) && (self.apart(&to) || self.left_before(&to)) {
                 continue;
             }
             if meets(new.0, self.around) {
@@ -811,12 +811,7 @@ impl<'n> Refusal<'_, 'n> {
         if self.apart(to) {
             return false;
         }
-        // `return found.map(&:note) if many` is not on the way to what follows it.
-        let mut parts = [&self.path[fork..], &to[fork..]];
-        if to.last().map(|n| n.loc.expression.map(|e| e.start)) < Some(Some(self.around.start)) {
-            parts.reverse();
-        }
-        if leaves_early(parts[0]) {
+        if self.left_before(to) {
             return false;
         }
         let in_block = to[..common]
@@ -826,6 +821,21 @@ impl<'n> Refusal<'_, 'n> {
             || !to[fork..]
                 .windows(2)
                 .any(|pair| only_sometimes(pair[0], pair[1]))
+    }
+
+    /// Whether the first of the two places stands in a branch that leaves:
+    /// `return found.map(&:note) if many` is not on the way to what follows it.
+    fn left_before(&self, to: &[&Node]) -> bool {
+        let Some(fork) = self.common(to).checked_sub(1) else {
+            return false;
+        };
+        let place = to.last().and_then(|n| n.loc.expression);
+        let first = if place.is_some_and(|p| p.start < self.own.0.start) {
+            &to[fork..]
+        } else {
+            &self.path[fork..]
+        };
+        leaves_early(first)
     }
 
     /// How many nodes the ways to both places share.

@@ -79,11 +79,8 @@ const CHOICES: [(&str, bool); 59] = [
         "v = box.at(x); case c when true then return v.upcase end; v.abs",
         false,
     ),
-    (
-        "v = box.at(x); c and return v.upcase; v.abs",
-        false,
-    ),
-    ("box.all(x).each { |v| next v.upcase if c; v.abs }", false),
+    ("v = box.at(x); c and return v.upcase; v.abs", false),
+    ("box.each(x) { |v| next v.upcase if c; v.abs }", false),
     ("v = box.at(x); c && v.upcase || v.abs", false),
     ("v = box.at(x); return 1 unless v.upcase; v.abs", true),
     // Two blocks have a variable each, and a variable written again holds another value.
@@ -92,7 +89,7 @@ const CHOICES: [(&str, bool); 59] = [
         false,
     ),
     ("y = x; box.at(y).abs; y = x.to_s; box.at(y).upcase", false),
-    ("y = x; box.at(y).upcase; box.at(y).abs", true),
+    ("y = x; box.at(y).upcase + box.at(y).abs.to_s", true),
     ("v = box.at(x); v.upcase; v -= 1; v", true),
     ("v = box.at(x); v.upcase; v &&= v.abs; v", true),
 ];
