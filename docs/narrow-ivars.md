@@ -57,3 +57,14 @@ Scarp looks for a method by its name. Two classes that have nothing to do with e
 - A method is not called again on the same object while a block that it gave to be kept still waits.
 - Threads that write a variable are made in the project's files with `Thread`, `Ractor`, or `Concurrent`, or by a method named `async`, `post`, or `add_observer`. A thread of a class below `Thread` is not seen.
 - A mixin is written with a constant: `C.send(:include, M)` is not seen.
+
+## Known misses
+
+A sixth review found these, and they are not repaired. In each, Ruby finds nil at a read that the flag accepts.
+
+- A callback of this class that another record runs, through a method whose name Scarp does not know to save: `line.destroy!`, `line.increment!(:qty)`, or `line.shipped!` with `belongs_to :order, touch: true`, where the order has `after_touch :forget`. `line.destroy` is seen.
+- `send(:instance_variable_set, :@user, nil)`, `send(:remove_instance_variable, :@user)`, and `public_send(:update, user: nil)`. Without the `send` each is seen.
+- A block called as `@on_tick[1]`. `@on_tick.call(1)` and `@on_tick.(1)` are seen.
+- A template in a string that calls a writer: `ERB.new(TEXT).result(binding)`.
+
+Each review before it found forms of its own, so the list is not complete.
