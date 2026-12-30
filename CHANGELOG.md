@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp coverage` counts every place of the checked Ruby files that gives a value (calls, reads of locals, parameters, constants, literals and so on) and how many of them have a type, hold an `untyped`, are `untyped`, or were not checked. Literals are counted apart, and a file that could not be checked is named. `scarp check --format=json --values` lists the places. [docs/coverage.md](docs/coverage.md) says what is counted
+
 ## [0.4.10] - 2026-12-30
 
 ### Added

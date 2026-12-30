@@ -40,6 +40,10 @@ pub struct Options {
     /// `--calls`: every call of every Ruby file in the JSON document.
     pub calls: bool,
     pub results: bool,
+    /// `--values`: every place of every Ruby file that gives a value.
+    pub values: bool,
+    /// `scarp coverage`: print how many places have a type in place of the diagnostics.
+    pub coverage: bool,
     /// `fixes::FLAG`: Scarp's own fixes of Steep (`fixes`). Off by default.
     pub fixes: bool,
     /// `exact_joins::FLAG`: joins that keep untyped. Off by default.
@@ -698,10 +702,11 @@ pub fn run(options: &Options) -> Result<i32, String> {
     timing("steepfile loaded", started);
     let sources = library_sources()?;
     timing("library sources found", started);
-    crate::json_output::set_recording(options.json);
-    crate::json_facts::set_recording(options.json);
+    crate::json_output::set_recording(options.json && !options.coverage);
+    crate::json_facts::set_recording(options.json || options.coverage);
     crate::json_facts::set_call_sites(options.json && options.calls);
     crate::json_results::enable(options.json && options.results);
+    crate::json_values::enable(options.coverage || options.json && options.values);
     crate::fixes::enable(options.fixes);
     crate::exact_joins::enable(options.exact_joins);
     crate::every_overload::enable(options.every_overload, options.split_arguments);
@@ -722,6 +727,16 @@ pub fn run(options: &Options) -> Result<i32, String> {
         &options.selection,
     )?;
     timing("checked", started);
+    if options.coverage {
+        let coverage = crate::coverage::Coverage::of(&checked);
+        let text = if options.json {
+            coverage.json()
+        } else {
+            coverage.table()
+        };
+        print!("{text}");
+        return Ok(0);
+    }
     // `Drivers::Check#run` drops what the severity level does not keep before anything is
     // printed or saved.
     for c in &mut checked {

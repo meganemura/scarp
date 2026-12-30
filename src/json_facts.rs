@@ -159,6 +159,8 @@ pub struct TypingFacts {
     pub unexpected: Vec<(Option<Range>, String)>,
     pub calls: Option<Vec<CallSite>>,
     pub(crate) observations: Vec<crate::json_results::Observation>,
+    /// With `--values` or `scarp coverage`: each place that gives a value.
+    pub values: Option<Vec<crate::json_values::Place>>,
 }
 
 impl TypingFacts {
@@ -204,6 +206,8 @@ pub struct RubyFacts {
     pub stats: Option<CallStats>,
     pub calls: Option<Vec<CallSite>>,
     pub(crate) observations: Vec<crate::json_results::Observation>,
+    /// With `--values` or `scarp coverage`: each place that gives a value.
+    pub values: Option<Vec<crate::json_values::Place>>,
 }
 
 impl RubyFacts {
@@ -220,6 +224,7 @@ impl RubyFacts {
             stats: None,
             calls: None,
             observations: Vec::new(),
+            values: None,
         }
     }
 }
@@ -391,6 +396,7 @@ pub fn typing_facts<'a>(
         stats,
         unexpected,
         calls,
+        values: crate::json_values::enabled().then(|| crate::json_values::places(root, typing)),
     }
 }
 
@@ -564,6 +570,7 @@ pub fn finish_file(
             stats: None,
             calls: None,
             observations: Vec::new(),
+            values: None,
         },
         SourceFile::NoData => RubyFacts {
             status: Status::NoData,
@@ -580,6 +587,7 @@ pub fn finish_file(
             stats: None,
             calls: None,
             observations: Vec::new(),
+            values: None,
         },
         SourceFile::Typing { .. } => {
             let typing = typing.unwrap_or_default();
@@ -604,6 +612,12 @@ pub fn finish_file(
                     })
                     .collect(),
                 stats: Some(typing.stats),
+                values: typing.values.map(|mut values| {
+                    for v in &mut values {
+                        v.range = span(v.bytes);
+                    }
+                    values
+                }),
                 calls,
                 observations: typing
                     .observations
@@ -683,6 +697,9 @@ pub fn write_head(out: &mut String, facts: &RubyFacts) {
 pub fn write_calls(out: &mut String, facts: &RubyFacts) {
     crate::json_results::append(out, &facts.observations);
     use crate::json_output::{optional, string};
+    if let Some(values) = &facts.values {
+        crate::json_values::write(out, values);
+    }
     let Some(calls) = &facts.calls else { return };
     out.push_str("\n,\"calls\":[");
     for (i, c) in calls.iter().enumerate() {
