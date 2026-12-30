@@ -2,7 +2,29 @@
 use std::process::Command;
 
 /// Each method with the type its body has as Steep joins it, and with the flag.
-const CASES: [(&str, &str, &str, &str); 36] = [
+const CASES: [(&str, &str, &str, &str); 43] = [
+    (
+        "skip_or",
+        "v = x; @cached ||= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "skip_and",
+        "v = x; @cached &&= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
+    (
+        "skip_global",
+        "v = x; $shared ||= (v = 1); v",
+        "::Integer",
+        "untyped",
+    ),
+    ("cached_or", "(@cached ||= 1)", "::Integer", "untyped"),
+    ("cached_and", "(@cached &&= 1)", "::Integer", "untyped"),
+    ("shared_or", "($shared ||= 1)", "::Integer", "untyped"),
+    ("known_or", "(@known ||= 1)", "::Integer", "::Integer"),
     (
         "mapped",
         "[1].map { |_| c ? \"s\" : x }.first",
@@ -196,12 +218,7 @@ const CASES: [(&str, &str, &str, &str); 36] = [
         "::Integer",
         "::Integer",
     ),
-    (
-        "unread",
-        "x&.size && 1",
-        "untyped",
-        "untyped",
-    ),
+    ("unread", "x&.size && 1", "untyped", "untyped"),
 ];
 
 /// What `argued` calls, whose one variable two arguments solve, and what `halves` joins, each
@@ -229,7 +246,14 @@ fn untyped_stays_in_a_join_with_the_flag() {
         .map(|(name, ..)| format!("  def {name}: (untyped, untyped) -> untyped\n"))
         .collect();
     std::fs::write(dir.join("p.rb"), format!("class P\n{}{defs}end\n", BOTH.0)).unwrap();
-    std::fs::write(dir.join("p.rbs"), format!("class P\n{}{sigs}end\n", BOTH.1)).unwrap();
+    std::fs::write(
+        dir.join("p.rbs"),
+        format!(
+            "$shared: untyped\nclass P\n  @cached: untyped\n  @known: Integer\n{}{sigs}end\n",
+            BOTH.1
+        ),
+    )
+    .unwrap();
     for exact in [false, true] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_scarp"));
         cmd.args(["check", "--format=json", "--results"]);
