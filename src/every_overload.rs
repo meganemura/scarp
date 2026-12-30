@@ -24,6 +24,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
@@ -79,6 +80,7 @@ struct Reading {
     /// The part that is typed. A def outside it is passed over.
     scope: Option<Range>,
     choice: Choice,
+    versions: Rc<HashMap<Range, Vec<usize>>>,
     /// No overload behind the ones that the choice passes over fits at a call.
     exhausted: bool,
     chosen: Vec<Chosen>,
@@ -140,8 +142,17 @@ fn call_range(node: &Node) -> Option<Range> {
 
 /// What names a call in a choice. A block that several overloads try is typed with several types
 /// of its parameters, so one text may call the methods of two classes.
-fn key(range: Range, method: &Entry, source: &[u8]) -> Vec<u8> {
+fn key(
+    range: Range,
+    method: &Entry,
+    source: &[u8],
+    versions: &HashMap<Range, Vec<usize>>,
+) -> Vec<u8> {
     let mut key = source[range.start..range.end].to_vec();
+    for n in versions.get(&range).into_iter().flatten() {
+        key.push(0);
+        key.extend(n.to_string().bytes());
+    }
     if let Some(def) = method
         .overloads
         .as_ref()
@@ -161,7 +172,9 @@ pub(crate) fn forced(node: &Node, method: &Entry, source: &[u8]) -> usize {
     }
     reading(|r| {
         let range = call_range(node)?;
-        r.choice.get(&key(range, method, source)).copied()
+        r.choice
+            .get(&key(range, method, source, &r.versions))
+            .copied()
     })
     .flatten()
     .unwrap_or(0)
@@ -178,7 +191,7 @@ pub(crate) fn took(node: &Node, method: &Entry, source: &[u8], taken: usize) {
         if let Some(range) = call_range(node) {
             r.chosen.push(Chosen {
                 range,
-                key: key(range, method, source),
+                key: key(range, method, source, &r.versions),
                 taken,
             });
         }
@@ -198,7 +211,7 @@ pub(crate) fn wanted(node: &Node, ty: &Ty) {
 /// that this typing says nothing about.
 pub(crate) fn member(node: &Node, method: &Entry, source: &[u8], results: usize) -> Option<usize> {
     reading(|r| {
-        let mut key = key(call_range(node)?, method, source);
+        let mut key = key(call_range(node)?, method, source, &r.versions);
         key.push(1);
         let taken = r.choice.get(&key).map(|n| n - 1);
         r.exhausted |= taken.is_some_and(|n| n >= results);
@@ -286,27 +299,33 @@ fn place(d: &RubyDiagnostic) -> Option<Place> {
     Some((d.location?, d.diagnostic_code()))
 }
 
-/// The call that a diagnostic refuses, without its block. Another overload may refuse the same
-/// call in other words and at another of its parts.
-fn refused_call(root: &Node, error: &RubyDiagnostic) -> Option<Range> {
-    let path = path_to(root, error.location?);
+/// Where the call that a diagnostic refuses lies in the path to its place.
+fn refused_at(path: &[&Node], kind: &Kind) -> usize {
     let of_argument = matches!(
-        error.kind,
+        kind,
         Kind::ArgumentTypeMismatch { .. }
             | Kind::UnexpectedPositionalArgument
             | Kind::UnexpectedKeywordArgument
             | Kind::BlockTypeMismatch { .. }
     );
     path.iter()
+        .enumerate()
         .rev()
         .skip(usize::from(of_argument))
-        .find(|n| {
+        .find(|(_, n)| {
             matches!(
                 n.ty,
-                "send" | "csend" | "super" | "block" | "numblock" | "itblock"
+                "send" | "csend" | "super" | "block" | "numblock" | "itblock" | "op_asgn"
             )
         })
-        .and_then(|n| call_range(n))
+        .map_or(path.len() - 1, |(i, _)| i)
+}
+
+/// The call that a diagnostic refuses, without its block. Another overload may refuse the same
+/// call in other words and at another of its parts.
+fn refused_call(root: &Node, error: &RubyDiagnostic) -> Option<Range> {
+    let path = path_to(root, error.location?);
+    call_range(path[refused_at(&path, &error.kind)])
 }
 
 fn within(inner: Range, outer: Range) -> bool {
@@ -406,77 +425,198 @@ fn name_of(node: &Node) -> Option<&str> {
     }
 }
 
-/// The places whose value may reach a statement: the statement, the calls whose blocks it stands
-/// in, and each write of a local that one of these reads.
-fn sources(scope: &Node, path: &[&Node], at: usize) -> Vec<Range> {
-    let mut nodes: Vec<&Node> = vec![path[at]];
-    for pair in path[..=at].windows(2) {
-        if matches!(pair[0].ty, "block" | "numblock" | "itblock")
-            && let Some(call) = pair[0].child_node(0)
-        {
-            nodes.push(call);
+/// The locals and the instance variables of one def, or of the code outside every def: which
+/// variable a name stands for, and where each is written. Two blocks side by side may each have
+/// a variable of one name.
+#[derive(Default)]
+struct Variables<'n> {
+    of: HashMap<*const Node, usize>,
+    named: HashMap<Range, usize>,
+    /// The nodes that write a variable, in the order of the text.
+    writes: HashMap<usize, Vec<&'n Node>>,
+    /// What tells apart two calls with one text: which variables they read, and how often each
+    /// was written before.
+    versions: Rc<HashMap<Range, Vec<usize>>>,
+    count: usize,
+}
+
+impl<'n> Variables<'n> {
+    fn of(scope: &'n Node) -> Variables<'n> {
+        let mut all = Variables::default();
+        let mut open: Vec<HashMap<&'n str, usize>> = vec![HashMap::new()];
+        for child in scope.children.iter().filter_map(Value::node) {
+            all.visit(child, &mut open);
         }
+        let mut versions = HashMap::new();
+        for child in scope.children.iter().filter_map(Value::node) {
+            walk(child, &mut |n| {
+                if matches!(n.ty, "send" | "csend" | "super" | "lvar" | "ivar")
+                    && let Some(range) = n.loc.expression
+                {
+                    versions.insert(range, all.version(n, range));
+                }
+            });
+        }
+        all.versions = Rc::new(versions);
+        all
     }
-    let mut names: HashSet<&str> = HashSet::new();
-    let mut next = 0;
-    while next < nodes.len() {
-        let mut found: Vec<&str> = Vec::new();
-        walk(nodes[next], &mut |n| {
-            if n.ty == "lvar"
-                && let Some(name) = name_of(n)
-            {
-                found.push(name);
+
+    fn named(&mut self, node: &Node, name: &'n str, open: &mut [HashMap<&'n str, usize>]) -> usize {
+        let known = open.iter().rev().find_map(|names| names.get(name).copied());
+        let id = known.unwrap_or_else(|| self.declared(name, open));
+        self.of.insert(node, id);
+        if let Some(range) = node.loc.expression {
+            self.named.insert(range, id);
+        }
+        id
+    }
+
+    fn declared(&mut self, name: &'n str, open: &mut [HashMap<&'n str, usize>]) -> usize {
+        self.count += 1;
+        // An instance variable is one for every block.
+        let at = if name.starts_with('@') {
+            0
+        } else {
+            open.len() - 1
+        };
+        open[at].insert(name, self.count);
+        self.count
+    }
+
+    fn visit(&mut self, node: &'n Node, open: &mut Vec<HashMap<&'n str, usize>>) {
+        match node.ty {
+            "def" | "defs" | "class" | "module" | "sclass" => return,
+            "block" | "numblock" | "itblock" => {
+                let mut children = node.children.iter().filter_map(Value::node);
+                if let Some(call) = children.next() {
+                    self.visit(call, open);
+                }
+                open.push(HashMap::new());
+                for child in children {
+                    self.visit(child, open);
+                }
+                open.pop();
+                return;
             }
-        });
-        next += 1;
-        for name in found {
-            if !names.insert(name) {
-                continue;
+            "arg" | "optarg" | "restarg" | "kwarg" | "kwoptarg" | "kwrestarg" | "blockarg"
+            | "shadowarg" => {
+                if let Some(name) = name_of(node) {
+                    self.declared(name, open);
+                }
             }
-            walk(scope, &mut |n| {
-                let writes = match n.ty {
-                    "lvasgn" => n.children.len() > 1 && name_of(n) == Some(name),
-                    "masgn" | "op_asgn" | "or_asgn" | "and_asgn" | "for" => {
-                        let mut any = false;
-                        if let Some(target) = n.child_node(0) {
-                            walk(target, &mut |t| {
-                                any |= t.ty == "lvasgn" && name_of(t) == Some(name)
-                            });
-                        }
-                        any
+            "lvar" | "ivar" | "match_var" => {
+                if let Some(name) = name_of(node) {
+                    self.named(node, name, open);
+                }
+            }
+            "lvasgn" | "ivasgn" => {
+                if let Some(name) = name_of(node) {
+                    let id = self.named(node, name, open);
+                    if node.children.len() > 1 {
+                        self.writes.entry(id).or_default().push(node);
                     }
-                    _ => false,
-                };
-                if writes {
-                    nodes.push(n);
+                }
+            }
+            _ => {}
+        }
+        for child in node.children.iter().filter_map(Value::node) {
+            self.visit(child, open);
+        }
+        if matches!(
+            node.ty,
+            "masgn" | "op_asgn" | "or_asgn" | "and_asgn" | "for"
+        ) && let Some(target) = node.child_node(0)
+        {
+            walk(target, &mut |t| {
+                if matches!(t.ty, "lvasgn" | "ivasgn")
+                    && let Some(id) = self.of.get(&(t as *const Node))
+                {
+                    self.writes.entry(*id).or_default().push(node);
                 }
             });
         }
     }
-    nodes.iter().filter_map(|n| n.loc.expression).collect()
-}
 
-/// The text of a value, with a local that is written once, by a plain read, read as what it is
-/// written by.
-fn value_text(scope: &Node, node: Range, source: &[u8]) -> Vec<u8> {
-    let mut text = source[node.start..node.end].to_vec();
-    for _ in 0..8 {
-        let mut writes: Vec<Option<Range>> = Vec::new();
-        walk(scope, &mut |n| {
-            if n.ty == "lvasgn" && name_of(n).is_some_and(|name| name.as_bytes() == text) {
-                writes.push(
-                    n.child_node(1)
-                        .filter(|v| matches!(v.ty, "lvar" | "ivar"))
-                        .and_then(|v| v.loc.expression),
-                );
+    fn version(&self, node: &Node, range: Range) -> Vec<usize> {
+        let mut read = Vec::new();
+        walk(node, &mut |n| {
+            if matches!(n.ty, "lvar" | "ivar")
+                && let Some(id) = self.of.get(&(n as *const Node))
+            {
+                let before = self.writes.get(id).map_or(0, |writes| {
+                    writes
+                        .iter()
+                        .filter_map(|w| w.loc.expression)
+                        .filter(|w| w.end <= range.start)
+                        .count()
+                });
+                read.extend([*id, before]);
             }
         });
-        match writes.as_slice() {
-            [Some(one)] => text = source[one.start..one.end].to_vec(),
-            _ => break,
-        }
+        read
     }
-    text
+
+    /// The places whose value may reach a node of a path: the node, the calls whose blocks it
+    /// stands in, and each write of a local that one of these reads.
+    fn sources(&self, path: &[&'n Node], at: usize) -> Vec<Range> {
+        let mut nodes: Vec<&Node> = vec![path[at]];
+        for pair in path[..=at].windows(2) {
+            if matches!(pair[0].ty, "block" | "numblock" | "itblock")
+                && let Some(call) = pair[0].child_node(0)
+            {
+                nodes.push(call);
+            }
+        }
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut next = 0;
+        while next < nodes.len() {
+            let mut found: Vec<usize> = Vec::new();
+            walk(nodes[next], &mut |n| {
+                // `v -= 1` reads `v` too.
+                let read = match n.ty {
+                    "lvar" => Some(n),
+                    "op_asgn" | "or_asgn" | "and_asgn" => {
+                        n.child_node(0).filter(|t| t.ty == "lvasgn")
+                    }
+                    _ => None,
+                };
+                found.extend(read.and_then(|n| self.of.get(&(n as *const Node))));
+            });
+            next += 1;
+            for id in found {
+                if seen.insert(id)
+                    && let Some(writes) = self.writes.get(&id)
+                {
+                    nodes.extend(writes);
+                }
+            }
+        }
+        nodes.iter().filter_map(|n| n.loc.expression).collect()
+    }
+
+    /// What names a value, with a local that is written once, by a plain read, read as what it is
+    /// written by.
+    fn value(&self, node: Range, source: &[u8]) -> (Vec<u8>, Vec<usize>) {
+        let mut at = node;
+        for _ in 0..8 {
+            let writes = self.named.get(&at).and_then(|id| self.writes.get(id));
+            match writes.map(Vec::as_slice) {
+                Some([one]) if one.ty == "lvasgn" => {
+                    let from = one
+                        .child_node(1)
+                        .filter(|v| matches!(v.ty, "lvar" | "ivar"))
+                        .and_then(|v| v.loc.expression);
+                    match from {
+                        Some(from) => at = from,
+                        None => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        let version = self.versions.get(&at).cloned().unwrap_or_default();
+        (source[at.start..at.end].to_vec(), version)
+    }
 }
 
 /// Whether a test of the name around a call says that the value may answer it.
@@ -525,7 +665,7 @@ struct Outcome {
 struct Refusal<'r, 'n> {
     own: Place,
     path: Vec<&'n Node>,
-    scope: &'n Node,
+    variables: &'r Variables<'n>,
     root: &'n Node,
     source: &'r [u8],
     first: &'r HashSet<Place>,
@@ -570,12 +710,15 @@ impl<'n> Refusal<'_, 'n> {
                 continue;
             }
             if known {
-                if self.runs_with(&to) && self.shares(&to, outcome, choice) {
+                if self.runs_with(&to) && self.shares(&to, &e.kind, outcome, choice) {
                     beside.extend(call);
                 }
                 continue;
             }
             if self.answered_for(&to) {
+                continue;
+            }
+            if meets(new.0, self.around) && self.apart(&to) {
                 continue;
             }
             if meets(new.0, self.around) {
@@ -601,7 +744,7 @@ impl<'n> Refusal<'_, 'n> {
             if !on_nil(&e.kind)
                 && !outcome.nil_alone.contains(&new.0)
                 && self.runs_with(&to)
-                && self.shares(&to, outcome, choice)
+                && self.shares(&to, &e.kind, outcome, choice)
             {
                 return Verdict::Wrong;
             }
@@ -647,8 +790,8 @@ impl<'n> Refusal<'_, 'n> {
     }
 
     /// Whether one value of the choice reaches both the refused call and another place.
-    fn shares(&self, to: &[&'n Node], outcome: &Outcome, choice: &Choice) -> bool {
-        let there = sources(self.scope, to, to.len() - 1);
+    fn shares(&self, to: &[&'n Node], kind: &Kind, outcome: &Outcome, choice: &Choice) -> bool {
+        let there = self.variables.sources(to, refused_at(to, kind));
         let chosen = outcome.chosen.iter().map(|c| (&c.key, c.range));
         let parted = outcome.parted.iter().map(|p| (&p.key, p.range));
         chosen.chain(parted).any(|(key, range)| {
@@ -661,22 +804,20 @@ impl<'n> Refusal<'_, 'n> {
     /// Whether a place runs where the refused call does. In the body of one block, a place that
     /// only some runs reach counts too: the block says what it does with its values.
     fn runs_with(&self, to: &[&Node]) -> bool {
-        let common = self
-            .path
-            .iter()
-            .zip(to)
-            .take_while(|(a, b)| std::ptr::eq(**a, **b))
-            .count();
+        let common = self.common(to);
         let Some(fork) = common.checked_sub(1) else {
             return false;
         };
-        let parent = to[fork];
-        if let (Some(a), Some(b)) = (self.path.get(common), to.get(common)) {
-            let condition = |n: &Node| parent.child_node(0).is_some_and(|c| std::ptr::eq(c, n));
-            let apart = matches!(parent.ty, "if" | "case" | "case_match" | "rescue");
-            if apart && !condition(a) && !condition(b) {
-                return false;
-            }
+        if self.apart(to) {
+            return false;
+        }
+        // `return found.map(&:note) if many` is not on the way to what follows it.
+        let mut parts = [&self.path[fork..], &to[fork..]];
+        if to.last().map(|n| n.loc.expression.map(|e| e.start)) < Some(Some(self.around.start)) {
+            parts.reverse();
+        }
+        if leaves_early(parts[0]) {
+            return false;
         }
         let in_block = to[..common]
             .iter()
@@ -685,6 +826,31 @@ impl<'n> Refusal<'_, 'n> {
             || !to[fork..]
                 .windows(2)
                 .any(|pair| only_sometimes(pair[0], pair[1]))
+    }
+
+    /// How many nodes the ways to both places share.
+    fn common(&self, to: &[&Node]) -> usize {
+        self.path
+            .iter()
+            .zip(to)
+            .take_while(|(a, b)| std::ptr::eq(**a, **b))
+            .count()
+    }
+
+    /// Whether the places stand in two branches of which one runs.
+    fn apart(&self, to: &[&Node]) -> bool {
+        let common = self.common(to);
+        let (Some(a), Some(b)) = (self.path.get(common), to.get(common)) else {
+            return false;
+        };
+        let parent = to[common - 1];
+        let condition = |n: &Node| parent.child_node(0).is_some_and(|c| std::ptr::eq(c, n));
+        match parent.ty {
+            // The right side of `text && v.upcase || v.abs` runs where the left gave nothing.
+            "or" => true,
+            "if" | "case" | "case_match" | "rescue" => !condition(a) && !condition(b),
+            _ => false,
+        }
     }
 }
 
@@ -700,10 +866,42 @@ fn only_sometimes(node: &Node, part: &Node) -> bool {
             | "until"
             | "for"
             | "rescue"
-            | "csend"
             | "or_asgn"
-            | "and_asgn"
     ) && !node.child_node(0).is_some_and(|c| std::ptr::eq(c, part))
+}
+
+/// Whether a way leads through a branch that ends the method, the block, or the loop, so that
+/// what follows the branch does not run after it.
+fn leaves_early(way: &[&Node]) -> bool {
+    way.windows(2)
+        .any(|pair| only_sometimes(pair[0], pair[1]) && leaves(pair[1]))
+}
+
+/// Whether nothing runs after a node.
+fn leaves(node: &Node) -> bool {
+    match node.ty {
+        "return" | "next" | "break" | "redo" | "retry" => true,
+        "send" => {
+            node.child_node(0).is_none()
+                && matches!(
+                    node.children.get(1),
+                    Some(Value::Sym(name))
+                        if matches!(name.as_str(), "raise" | "fail" | "throw" | "exit" | "abort")
+                )
+        }
+        "begin" | "kwbegin" | "when" | "in_pattern" | "resbody" => node
+            .children
+            .iter()
+            .rev()
+            .find_map(Value::node)
+            .is_some_and(leaves),
+        "and" => node.child_node(1).is_some_and(leaves),
+        "if" => {
+            let branch = |n| node.child_node(n).is_some_and(leaves);
+            branch(1) && branch(2)
+        }
+        _ => false,
+    }
 }
 
 /// Leaves out of the errors of a file the refusals that another overload answers. `type_check`
@@ -728,6 +926,7 @@ pub(crate) fn leave_out(
         .filter_map(|e| refused_call(root, e))
         .collect();
     let mut dropped: HashSet<Place> = HashSet::new();
+    let mut known: HashMap<*const Node, Variables> = HashMap::new();
     for error in errors.iter().filter(|e| by_choice(&e.kind)) {
         let Some(own) = place(error) else { continue };
         if dropped.contains(&own) {
@@ -749,12 +948,15 @@ pub(crate) fn leave_out(
         let Some(around) = path[at].loc.expression else {
             continue;
         };
+        let variables = &*known
+            .entry(scope as *const Node)
+            .or_insert_with(|| Variables::of(scope));
         let refusal = Refusal {
-            reach: sources(scope, &path, at),
-            near: sources(scope, &path, path.len() - 1),
+            reach: variables.sources(&path, at),
+            near: variables.sources(&path, refused_at(&path, &error.kind)),
             own,
             path,
-            scope,
+            variables,
             root,
             source,
             first: &first,
@@ -783,6 +985,7 @@ pub(crate) fn leave_out(
                     *r.borrow_mut() = Some(Reading {
                         scope: Some(part),
                         choice: choice.clone(),
+                        versions: Rc::clone(&variables.versions),
                         ..Reading::default()
                     })
                 });
@@ -823,7 +1026,7 @@ pub(crate) fn leave_out(
                 refusal.verdict(outcome, &choice)
             };
             if !matches!(verdict, Verdict::Wrong)
-                && agrees(outcome, scope, &refusal.reach, source, fits)
+                && agrees(outcome, variables, &refusal.reach, source, fits)
             {
                 match verdict {
                     Verdict::Beside(places) => beside.push(places),
@@ -868,15 +1071,15 @@ pub(crate) fn leave_out(
 /// value can have.
 fn agrees(
     outcome: &Outcome,
-    scope: &Node,
+    variables: &Variables,
     reach: &[Range],
     source: &[u8],
     fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
 ) -> bool {
-    let mut held: HashMap<Vec<u8>, Vec<&Ty>> = HashMap::new();
+    let mut held: HashMap<(Vec<u8>, Vec<usize>), Vec<&Ty>> = HashMap::new();
     for (range, ty) in &outcome.wanted {
         if reach.iter().any(|r| within(*range, *r)) {
-            held.entry(value_text(scope, *range, source))
+            held.entry(variables.value(*range, source))
                 .or_default()
                 .push(ty);
         }

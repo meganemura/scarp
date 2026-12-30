@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 46] = [
+const CHOICES: [(&str, bool); 59] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -68,6 +68,33 @@ const CHOICES: [(&str, bool); 46] = [
         "v = box.give(x) { |one| one }; box.give(x) { |one| v }; (c ? v : \"s\").upcase",
         false,
     ),
+    // What leaves the method or the block is not on the way to what follows it.
+    ("v = box.at(x); return v.upcase if c; v.abs", false),
+    ("v = box.at(x); raise v.upcase if c; v.abs", false),
+    (
+        "v = box.at(x); if c then puts(1); return v.upcase end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); case c when true then return v.upcase end; v.abs",
+        false,
+    ),
+    (
+        "v = box.at(x); c and return v.upcase; v.abs",
+        false,
+    ),
+    ("box.all(x).each { |v| next v.upcase if c; v.abs }", false),
+    ("v = box.at(x); c && v.upcase || v.abs", false),
+    ("v = box.at(x); return 1 unless v.upcase; v.abs", true),
+    // Two blocks have a variable each, and a variable written again holds another value.
+    (
+        "[1].each { v = box.at(x); v.upcase }; [1].each { v = box.at(1); v.abs }",
+        false,
+    ),
+    ("y = x; box.at(y).abs; y = x.to_s; box.at(y).upcase", false),
+    ("y = x; box.at(y).upcase; box.at(y).abs", true),
+    ("v = box.at(x); v.upcase; v -= 1; v", true),
+    ("v = box.at(x); v.upcase; v &&= v.abs; v", true),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
