@@ -29,7 +29,8 @@ pub struct LogicResult<'a> {
 }
 
 impl<'a> LogicResult<'a> {
-    pub fn new(ty: Ty, env: TypeEnv<'a>, unreachable: bool) -> LogicResult<'a> {
+    pub fn new(ty: Ty, mut env: TypeEnv<'a>, unreachable: bool) -> LogicResult<'a> {
+        env.dead |= unreachable;
         LogicResult {
             env,
             ty,
@@ -58,6 +59,7 @@ impl<'a> LogicResult<'a> {
     /// `unreachable!`.
     pub fn unreachable(mut self) -> LogicResult<'a> {
         self.unreachable = true;
+        self.env.dead = true;
         self
     }
 }
@@ -609,10 +611,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         let mut falsy_types = Vec::new();
         for t in types.iter() {
             if let Some(shape) = self.hierarchy.shape(t, &self.config) {
-                let method = shape
-                    .methods
-                    .get(&call.method_name, self.hierarchy)
-                    .unwrap_or_else(|| panic!("no method {} in the shape", call.method_name));
+                let method = match shape.methods.get(&call.method_name, self.hierarchy) {
+                    Some(method) => method,
+                    // The call passed a nil by, and is never answered for it.
+                    None if crate::every_overload::in_reading() => continue,
+                    None => panic!("no method {} in the shape", call.method_name),
+                };
                 let found = method.method_types().into_iter().find(|mt| {
                     call.method_decls()
                         .iter()

@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 150] = [
+const CHOICES: [(&str, bool); 161] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -312,6 +312,38 @@ const CHOICES: [(&str, bool); 150] = [
     ("v = box.all(x); v = 1 if v.is_a?(Array); v.nope", true),
     (
         "v = box.all(x); case v when Array then 1 else v.digits.map { |one| one.nope } end",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.held(text: v).nope",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.some([v].first)",
+        true,
+    ),
+    // A test that may meet a nil has two ways too.
+    (
+        "v = c ? \"s\" : nil; if v.empty? then box.names.map { |one| one.nope } end",
+        true,
+    ),
+    ("v = c ? \"s\" : nil; v.empty? && box.nope", true),
+    // The value comes from what the other overload refuses.
+    ("v = box.all(x); n = \"s\"; n = v.succ if c; n.upcase", true),
+    ("v = box.all(x); box.some(c ? v.succ : \"s\")", true),
+    ("v = box.all(x); n = c ? v.map(&:upcase) : v.succ; n", false),
+    // The types rule out this way for each value.
+    (
+        "s = \"s\"; box.all(x).each { |one| one.upcase } if s.nil?",
+        false,
+    ),
+    ("v = box.at(x); v.is_a?(String) ? v.nope : v", true),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); s = \"s\"; s += v.succ; s",
+        true,
+    ),
+    (
+        "v = nil; box.all(x).each { |one| v = one if c }; v&.nope",
         true,
     ),
     // Each of five calls has to take another overload than its first.

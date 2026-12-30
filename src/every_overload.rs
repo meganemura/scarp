@@ -75,6 +75,16 @@ struct Chosen {
     last: bool,
 }
 
+/// What gets to a call in one typing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    /// The receiver or an argument has no value, so nothing is known of the call.
+    NoValue,
+    /// The code around stands on a way that the types rule out, as behind `text.nil?` for a String.
+    Dead,
+    Runs,
+}
+
 /// One typing of a part of a file under a choice.
 #[derive(Clone, Default)]
 struct Reading {
@@ -88,8 +98,8 @@ struct Reading {
     /// The type that the overload taken asks of each untyped argument, by its range.
     wanted: HashMap<Range, Ty>,
     met: Met,
-    /// Each call, and whether some value gets to it.
-    ran: HashMap<Range, bool>,
+    /// Each call, and what gets to it.
+    ran: HashMap<Range, Reach>,
     /// How many blocks around stand at calls that no value gets to.
     idle: usize,
     /// Where a value may be nil, and the typing goes on with what else it may be.
@@ -258,10 +268,18 @@ pub(crate) fn met(node: &Node, known: Vec<bool>) {
     }
 }
 
-/// Notes a call, and whether some value gets to it.
-pub(crate) fn ran(node: &Node, some: bool) {
+/// Notes a call, whether its receiver and arguments have values, and whether the code is `dead`.
+pub(crate) fn ran(node: &Node, some: bool, dead: bool) {
     if let Some(range) = call_range(node) {
-        reading(|r| *r.ran.entry(range).or_default() |= some && r.idle == 0);
+        reading(|r| {
+            let reach = match (some && r.idle == 0, dead) {
+                (false, _) => Reach::NoValue,
+                (true, true) => Reach::Dead,
+                (true, false) => Reach::Runs,
+            };
+            let known = r.ran.entry(range).or_insert(reach);
+            *known = reach.max(*known);
+        });
     }
 }
 
@@ -827,7 +845,7 @@ struct Outcome {
     chosen: Vec<Chosen>,
     wanted: Vec<(Range, Ty)>,
     met: Met,
-    ran: HashMap<Range, bool>,
+    ran: HashMap<Range, Reach>,
     nil_passed: HashSet<Range>,
     lacking: HashSet<Range>,
     parted: Vec<Parted>,
@@ -898,21 +916,30 @@ fn answers(root: &Node, outcome: &Outcome, error: &RubyDiagnostic, by: &Met) -> 
 }
 
 impl<'n> Refusal<'_, 'n> {
-    fn verdict(&self, outcome: &Outcome, choice: &Choice) -> Verdict {
+    fn verdict(&self, outcome: &Outcome, choice: &Choice, start: &Outcome) -> Verdict {
         // The refused call itself may still meet a nil.
         if outcome.nil_passed.contains(&self.own.0) {
             return Verdict::Wrong;
         }
         // Behind `return v.first if v.is_a?(Array)` no list is left, so one has nothing to say there.
-        if self
-            .call
-            .is_some_and(|c| outcome.ran.get(&c) == Some(&false))
+        let reach = |o: &Outcome| {
+            let at = |place: Option<Range>| place.and_then(|p| o.ran.get(&p).copied());
+            // The call of `v -= 1` has the place of its argument.
+            at(self.call).or_else(|| at(Some(self.own.0)))
+        };
+        let own = reach(outcome);
+        if own == Some(Reach::NoValue)
+            || own == Some(Reach::Dead) && reach(start) != Some(Reach::Dead)
         {
             return Verdict::Wrong;
         }
         let mut beside = Beside::default();
         for e in &outcome.errors {
             let Some(new) = place(e) else { continue };
+            // A part whose typing stopped says nothing of the rest.
+            if matches!(e.kind, Kind::UnexpectedError { .. }) && !self.first.contains(&new) {
+                return Verdict::Wrong;
+            }
             if new == self.own {
                 return Verdict::Wrong;
             }
@@ -937,7 +964,13 @@ impl<'n> Refusal<'_, 'n> {
             }
             // What may be wrong in some runs alone says nothing of the others.
             if !self.runs_with(&to) {
-                beside.apart.push(e.clone());
+                // `one(full ? v.total : "")`: here it says that this choice is not the one that
+                // gives the refused value.
+                if self.near.iter().any(|r| within(new.0, *r)) {
+                    beside.with.push(e.clone());
+                } else {
+                    beside.apart.push(e.clone());
+                }
                 continue;
             }
             // It is wrong in the statement, on the way that the value takes to it, or with the
@@ -1271,6 +1304,8 @@ pub(crate) fn leave_out(
                     tried.len() - 1
                 });
             let outcome = &tried[index].1;
+            let from = tried.iter().find(|(c, _)| *c == start);
+            let from = from.map_or(outcome, |(_, o)| o);
             if outcome.exhausted {
                 continue;
             }
@@ -1300,7 +1335,7 @@ pub(crate) fn leave_out(
             let verdict = if own.is_some_and(|p| !p.settled) {
                 Verdict::Wrong
             } else {
-                refusal.verdict(outcome, &choice)
+                refusal.verdict(outcome, &choice, from)
             };
             if let Verdict::Right(mut beside) = verdict
                 && agrees(outcome, variables, &refusal.reach, source, fits)

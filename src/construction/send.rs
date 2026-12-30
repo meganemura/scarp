@@ -374,7 +374,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
         let nowhere = matches!(receiver_type, Ty::Bot) && crate::every_overload::in_reading();
         if nowhere || matches!(receiver_type, Ty::Any) {
-            crate::every_overload::ran(node, !nowhere);
+            crate::every_overload::ran(node, !nowhere, self.type_env().dead);
             let constr = match node.ty {
                 "block" | "numblock" | "itblock" => {
                     let block_annotations = self.annotations_of(Some(node), self.nesting());
@@ -448,7 +448,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     crate::every_overload::met(node, known);
                     // No value of the choice gets to a call that is given a `bot`.
                     let bot = |a: &&Node| matches!(pair.constr.typing.type_of(a), Ok(Ty::Bot));
-                    crate::every_overload::ran(node, !arguments.iter().any(bot));
+                    crate::every_overload::ran(
+                        node,
+                        !arguments.iter().any(bot),
+                        self.type_env().dead,
+                    );
                 }
                 pair
             }
