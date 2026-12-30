@@ -463,6 +463,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         None => self.synthesize(rhs, None, false),
                     };
                     let ty = pair.ty();
+                    self.typing.bind(node, || {
+                        self.type_env().var(var).unwrap_or_else(|| ty.clone())
+                    });
                     pair.constr.add_typing(node, ty)
                 }
             }
@@ -760,6 +763,11 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 for child in each_child_node(node) {
                     self.synthesize(child, None, false);
                 }
+                self.typing.bind(node, || {
+                    sym(node, 0)
+                        .and_then(|name| self.type_env().var(name))
+                        .unwrap_or(Ty::Any)
+                });
                 self.add_typing(node, Ty::Any)
             }
 
@@ -1714,6 +1722,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 (_, Some(v), _) => assignments.push((v.clone(), Ty::Any)),
                 _ => {}
             }
+            if let (Some(node), Some((_, ty))) = (assignment, assignments.first()) {
+                self.typing.bind(node, || ty.clone());
+            }
             let env = branch.type_env().assign_local_variables(&assignments);
             let resbody_construction = branch.update_type_env(env);
             let pair = match rbody {
@@ -1823,6 +1834,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
         match var_type {
             Some(var_type) => {
+                self.typing.bind(asgn, || var_type.clone());
                 let constr = match body {
                     Some(body) => {
                         let env = constr

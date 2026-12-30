@@ -14,6 +14,7 @@ use super::helpers::literal_of;
 use super::{Pair, TypeConstruction};
 use crate::diagnostic::ruby::{Kind, RubyDiagnostic};
 use crate::method_name::MethodName;
+use crate::narrow_values::Class;
 use crate::rbs::ast::{Member, MethodKind};
 use crate::ruby::ast::Map;
 use crate::ruby::ast::{Node, TypeComment, Value};
@@ -22,7 +23,7 @@ use crate::type_inference::block_params::{AnyParam, BlockParams};
 use crate::type_inference::context::{ForwardArgType, TypeVariableContext};
 use crate::type_inference::method_call::{CallKind, MethodCall, MethodDecl};
 use crate::type_inference::send_args::{ArgItem, SendArgs};
-use crate::types::builtin::{ARRAY, HASH, INTEGER};
+use crate::types::builtin::{ARRAY, HASH, INTEGER, STRING, SYMBOL};
 use crate::types::subtyping::relation::Relation;
 use crate::types::subtyping::{Constraints, VariableVariance};
 use crate::types::{
@@ -136,6 +137,22 @@ fn param_variable(method_type: &MethodType, var: &str) -> bool {
         })
 }
 
+/// The class alone, where the type is a union that names it.
+fn only(ty: &Ty, class: Class) -> Option<Ty> {
+    let class = match class {
+        Class::Integer => &INTEGER,
+        Class::String => &STRING,
+        Class::Symbol => &SYMBOL,
+    };
+    match ty {
+        Ty::Union(all) => all
+            .iter()
+            .find(|one| class.instance_type_of(one).is_some())
+            .cloned(),
+        _ => None,
+    }
+}
+
 /// Whether every value of the type is an Integer.
 fn integer(ty: &Ty) -> bool {
     match ty {
@@ -163,6 +180,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
         if crate::narrow_values::gives_nil(node) {
             return pair.constr.add_typing(node, Ty::Nil);
+        }
+        if let Some(class) = crate::narrow_values::gives(node)
+            && let Ok(now) = self.typing.type_of(node)
+            && let Some(ty) = only(&now, class)
+        {
+            return pair.constr.add_typing(node, ty);
         }
         pair
     }
@@ -775,8 +798,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         hint: Option<&Ty>,
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         let mut fails: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
-        let mut passed = crate::every_overload::forced(node, method, &self.source().text);
-        for overload in method.overloads.iter().flat_map(|os| os.iter()) {
+        let passed = crate::every_overload::forced(node, method, &self.source().text);
+        for (index, overload) in method
+            .overloads
+            .iter()
+            .flat_map(|os| os.iter())
+            .enumerate()
+            .skip(passed)
+        {
             let (call, constr) = self.try_overload(
                 node,
                 method_name,
@@ -789,12 +818,8 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 hint,
             );
             if call.is_typed() {
-                if passed > 0 {
-                    passed -= 1;
-                    continue;
-                }
                 if crate::every_overload::in_reading() {
-                    constr.note_choice(node, method, arguments);
+                    constr.note_choice(node, method, arguments, index);
                 }
                 constr.save();
                 let env = constr.type_env().clone();
@@ -865,14 +890,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// Tells `every_overload` of a call whose overload an untyped argument chose. `Array(x)` is
     /// left out: its first overload is the empty list of a nil, and what the others give says
     /// nothing of the values that code puts into the list.
-    fn note_choice(&self, node: &'a Node, method: &Entry, arguments: &[&'a Node]) {
+    fn note_choice(&self, node: &'a Node, method: &Entry, arguments: &[&'a Node], index: usize) {
         let several = method.overloads.as_ref().is_some_and(|os| os.len() > 1);
         let open = arguments
             .iter()
             .any(|a| crate::json_results::untyped_argument(&self.typing, a));
         let wraps = method.method_name == "Array" && method.private_method;
         if several && open && !wraps {
-            crate::every_overload::took(node, method, &self.source().text);
+            crate::every_overload::took(node, method, &self.source().text, index);
         }
     }
 
@@ -893,13 +918,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         hint: Option<&Ty>,
     ) -> Option<(MethodCall<'a>, TypeConstruction<'c, 'a>)> {
         use crate::every_overload::{ELEMENT, MOST_PARTS, assumed, assuming, in_reading};
+        // Each member hands a block other values, and one typing keeps what the block does with
+        // the values of one member alone: its refusals, its writes, and its locals.
+        let several = block_params.is_none()
+            && block_body.is_none()
+            && !arguments.iter().any(|a| holds_block(a));
         // The union members of each value that the call passes, and the elements of a splat.
         let read = self.with_child_typing();
         let mut parts: Vec<(&'a Node, Vec<Ty>)> = Vec::new();
         let mut list: Option<(usize, Ty)> = None;
+        // The typing of the list of a splat, which holds what is refused in it.
+        let mut listed = self.clone();
         for (i, argument) in arguments.iter().copied().enumerate() {
             let values: Vec<&'a Node> = match argument.ty {
-                "hash" | "kwargs" => argument
+                "kwargs" => argument
                     .children
                     .iter()
                     .filter_map(Value::node)
@@ -938,7 +970,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 (call, self.update_type_env(env))
                             });
                     }
-                    let ty = self.expand_alias(&read.synthesize(value, None, false).ty());
+                    let pair = self.with_child_typing().synthesize(value, None, false);
+                    let ty = self.expand_alias(&pair.ty());
+                    listed = pair.constr;
                     list = match &ty {
                         Ty::Any => Some((i, Ty::Any)),
                         _ => ARRAY.instance_type_of(&ty).and_then(|t| match t {
@@ -992,7 +1026,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 whole.extend(&made);
                 whole.extend(&arguments[at + 1..]);
                 let types: Vec<(&Node, Ty)> = made.iter().map(|n| (*n, element.clone())).collect();
-                let constr = self.with_child_typing();
+                let constr = listed.with_child_typing();
                 let found = assuming(&types, || {
                     constr.type_method_call(
                         node,
@@ -1010,6 +1044,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                     && call.is_typed()
                 {
                     typed.save();
+                    listed.save();
                     let env = typed.type_env().clone();
                     return Some((call, self.update_type_env(env)));
                 }
@@ -1018,7 +1053,7 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
 
         let ways = parts.iter().map(|(_, m)| m.len()).product::<usize>();
-        if parts.is_empty() || ways > MOST_PARTS {
+        if !several || parts.is_empty() || ways > MOST_PARTS {
             return None;
         }
         let mut found: Vec<(MethodCall<'a>, TypeConstruction<'c, 'a>)> = Vec::new();
@@ -1052,7 +1087,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             found.push((call, typed));
         }
         let returns: Vec<Ty> = found.iter().map(|(c, _)| c.return_type.clone()).collect();
-        let ty = if returns.iter().any(|t| matches!(t, Ty::Any)) {
+        // One value of one member comes back. Where only a refusal is asked about, a type that
+        // one member alone gives brings no refusal of its own.
+        let open = in_reading() && returns.windows(2).any(|pair| pair[0] != pair[1]);
+        let ty = if open || returns.iter().any(|t| matches!(t, Ty::Any)) {
             Ty::Any
         } else {
             Self::union_type(returns)
@@ -1065,7 +1103,22 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
             }
         }
-        let (mut call, typed) = found.swap_remove(0);
+        // The keywords as one value have the types of every member.
+        let keywords: Vec<(&'a Node, Ty)> = arguments
+            .iter()
+            .filter(|a| a.ty == "kwargs")
+            .filter_map(|a| {
+                let types: Option<Vec<Ty>> = found
+                    .iter()
+                    .map(|(_, t)| t.typing.type_of(a).ok())
+                    .collect();
+                Some((*a, Self::union_type(types?)))
+            })
+            .collect();
+        let (mut call, mut typed) = found.swap_remove(0);
+        for (node, ty) in keywords {
+            typed = typed.add_typing(node, ty).constr;
+        }
         if let CallKind::Typed { method_decls, .. } | CallKind::Special { method_decls, .. } =
             &mut call.kind
         {
@@ -2148,4 +2201,16 @@ fn setter_name(name: &str) -> bool {
         let c = b[b.len() - 2];
         c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
     }
+}
+
+/// Whether a block, or a method in the place of one, stands in an argument.
+fn holds_block(node: &Node) -> bool {
+    matches!(
+        node.ty,
+        "block" | "numblock" | "itblock" | "block_pass" | "forwarded_args"
+    ) || node
+        .children
+        .iter()
+        .filter_map(Value::node)
+        .any(holds_block)
 }

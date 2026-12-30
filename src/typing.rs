@@ -234,6 +234,8 @@ struct Inner<'a> {
     typing: RefCell<IdMap<'a, NodeType<'a>>>,
     root_context: Option<Rc<Context<'a>>>,
     observations: RefCell<Vec<crate::json_results::Observation>>,
+    /// With `json_values`: the type of a name where Steep gives its node another type or none.
+    bound: RefCell<IdMap<'a, Ty>>,
     method_calls: RefCell<IdMap<'a, MethodCall<'a>>>,
     cursor_context: RefCell<CursorContext<'a>>,
 }
@@ -290,6 +292,7 @@ impl<'a> Typing<'a> {
             typing: RefCell::new(IdMap::new()),
             root_context,
             observations: RefCell::default(),
+            bound: RefCell::new(IdMap::new()),
             method_calls: RefCell::new(IdMap::new()),
             cursor_context: RefCell::new(cursor_context),
         }))
@@ -409,6 +412,18 @@ impl<'a> Typing<'a> {
             .collect()
     }
 
+    /// Keeps the type a name has from `node` on. Steep gives `b = nil` in a parameter list the type
+    /// of its default and `rescue => e` none, so the type of the node does not say it.
+    pub fn bind(&self, node: &'a Node, ty: impl FnOnce() -> Ty) {
+        if crate::json_values::enabled() {
+            self.0.bound.borrow_mut().insert(node, ty());
+        }
+    }
+
+    pub fn bound_type(&self, node: &Node) -> Option<Ty> {
+        self.0.bound.borrow().get(node).cloned()
+    }
+
     /// `new_child`.
     pub fn new_child(&self) -> Typing<'a> {
         let indexes = self.0.cursor_context.borrow().indexes();
@@ -444,6 +459,9 @@ impl<'a> Typing<'a> {
         parent
             .observations()
             .extend(self.observations().iter().cloned());
+        for (node, ty) in self.0.bound.borrow().iter() {
+            parent.0.bound.borrow_mut().insert(node, ty.clone());
+        }
         for (node, ty) in self.each_typing() {
             parent.add_node_type(node, ty);
         }

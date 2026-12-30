@@ -5,6 +5,17 @@
 ### Added
 
 - `scarp check --narrow-ivars` narrows an instance variable from a test or a write of it, as Steep narrows a local: `@user.name` is not refused behind `return unless @user`, `if @user`, or `@user ||= User.new`. The variable has its declared type again behind a call, a block, a `yield`, or a thread that may write it, which Scarp reads from the project's Ruby files. Steep has no such rule, so a check with the flag reports less than Steep. Without the flag nothing changes. [docs/narrow-ivars.md](docs/narrow-ivars.md) says what the flag takes for granted.
+- `scarp coverage` counts every place of the checked Ruby files that gives a value (calls, reads of locals, parameters, constants, literals and so on) and how many of them have a type, hold an `untyped`, are `untyped`, or were not checked. Literals are counted apart, and a file that could not be checked is named. `scarp check --format=json --values` lists the places. [docs/coverage.md](docs/coverage.md) says what is counted
+
+### Changed
+
+- `scarp check --narrow-values` also takes away a refusal that the text disproves: a place of a list or a key of a hash written there holds one class (`pair = ["x", 3]; pair[1] + 1`, `[{ name: "a", size: 1 }].sum { |row| row[:size] + 1 }`), and a place of a String that is long enough is no nil (`"#{name}!"[0].upcase`, `"abc"[number.to_i % 3].upcase`). It also finds a key that none of the rows in a list holds, and one given to `values_at`
+
+### Fixed
+
+- `scarp check --every-overload` no longer loses what is refused inside the list of a splat: `mail.deliver("hello", *customer.adresses)` names the misspelled `adresses` again
+- With `--every-overload` or `--split-arguments`, a call with a block, a `&:name`, or a block among its arguments is no longer typed by each member of a union argument, since only what the block does with the first member was kept
+- `scarp check --every-overload` no longer refuses `order.note ? label.clean(order.note).upcase : ""`, where `clean` gives nil only for a nil, and finds the overload that makes code right where one call stands twice in a method
 
 ## [0.4.10] - 2026-12-30
 
