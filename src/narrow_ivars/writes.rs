@@ -21,6 +21,8 @@ const CALLED_BLOCK: &str = "<called block>";
 const SUPER: &str = "<super>";
 const IMPLICIT: &str = "<implicit>";
 const ANY_METHOD: &str = "<any method>";
+/// A call with no block of its own on another value, which may run a block that it kept.
+const NO_BLOCK: &str = "<no block>";
 /// In front of the name of a call that is handed `self`.
 const HANDED: &str = "<handed>";
 
@@ -30,7 +32,10 @@ static RUNS_NOTHING_SET: Names = Names::new(|| RUNS_NOTHING.split_whitespace().c
 static HOOKS_SET: Names = Names::new(|| HOOKS.split_whitespace().collect());
 
 fn is_marker(name: &str) -> bool {
-    matches!(name, CALLED_BLOCK | SUPER | IMPLICIT | ANY_METHOD) || name.starts_with(HANDED)
+    matches!(
+        name,
+        CALLED_BLOCK | SUPER | IMPLICIT | ANY_METHOD | NO_BLOCK
+    ) || name.starts_with(HANDED)
 }
 
 /// Code that runs under no name: which bodies a call reaches there depends on the class of `self`,
@@ -73,11 +78,12 @@ const RUNS_AT_ONCE: &str = " all? any? blank? catch collect collect_concat count
     transform_values! transform_keys! mktmpdir chdir gsub gsub! sub scan open instrument \
     benchmark with_index_by \
     respond_to content_tag form_with form_for form_tag link_to button_to capture fields_for \
-    label content_for cache turbo_frame_tag turbo_stream_from provide ";
+    label content_for cache turbo_frame_tag turbo_stream_from provide \
+    html json turbo_stream xml js csv ";
 
 /// Methods of Ruby's own that run no other method of the object they are called on. Any other
 /// method that the project does not define may run a callback of the object.
-const RUNS_NOTHING: &str = " puts print p pp warn raise fail sleep require require_relative load \
+const RUNS_NOTHING: &str = " puts print p pp warn raise fail sleep require require_relative \
     format sprintf printf rand srand loop catch throw abort exit lambda proc caller \
     caller_locations block_given? gets system spawn fork Integer Float String Array Hash \
     Rational Complex freeze frozen? class object_id is_a? kind_of? instance_of? nil? \
@@ -86,6 +92,47 @@ const RUNS_NOTHING: &str = " puts print p pp warn raise fail sleep require requi
 
 fn runs_nothing(name: &str) -> bool {
     RUNS_NOTHING_SET.contains(name)
+}
+
+/// Whether the method runs no method of its receiver, whatever object that is: `load` and `print`
+/// are Ruby's own on self alone.
+fn only_asks(name: &str) -> bool {
+    matches!(
+        name,
+        "freeze"
+            | "frozen?"
+            | "class"
+            | "object_id"
+            | "is_a?"
+            | "kind_of?"
+            | "instance_of?"
+            | "nil?"
+            | "itself"
+            | "then"
+            | "tap"
+            | "yield_self"
+            | "instance_variable_get"
+            | "instance_variables"
+            | "instance_variable_defined?"
+    )
+}
+
+/// Whether the method gives what its call holds to the setters of the object.
+fn sets_attributes(name: &str) -> bool {
+    matches!(
+        name,
+        "assign_attributes" | "update" | "update!" | "attributes=" | "update_attribute" | "with"
+    )
+}
+
+/// Whether a chain of calls starts at a constant of `Concurrent`.
+fn concurrent(node: &Node) -> bool {
+    match node.ty {
+        "send" | "csend" | "block" | "numblock" | "itblock" => {
+            node.child_node(0).is_some_and(concurrent)
+        }
+        _ => constant_path(node).is_some_and(|(_, p)| p.starts_with("Concurrent")),
+    }
 }
 
 /// Calls on a list that may be an association, whose `after_add:` names a method of its owner.
@@ -102,6 +149,14 @@ fn changes_a_list(name: &str) -> bool {
             | "create"
             | "create!"
             | "replace"
+            | "unshift"
+            | "prepend"
+            | "insert"
+            | "find_or_create_by"
+            | "find_or_create_by!"
+            | "find_or_initialize_by"
+            | "create_or_find_by"
+            | "create_or_find_by!"
             | "delete_all"
             | "destroy_all"
     )
@@ -137,7 +192,16 @@ pub fn hands_self(node: &Node) -> bool {
                 n.ty == "self"
                     || matches!(
                         n.ty,
-                        "begin" | "splat" | "kwsplat" | "array" | "hash" | "pair" | "block_pass"
+                        "begin"
+                            | "splat"
+                            | "kwsplat"
+                            | "array"
+                            | "hash"
+                            | "pair"
+                            | "block_pass"
+                            | "or"
+                            | "and"
+                            | "if"
                     ) && hands_self(n)
             })
     })
@@ -265,9 +329,32 @@ impl Code {
             _ => {}
         }
         self.step(node, def_name);
-        for child in each_child_node(node) {
-            self.read(child, def_name);
+        for (i, child) in each_child_node(node).enumerate() {
+            if i == 0 && matches!(node.ty, "block" | "numblock" | "itblock") {
+                let mut call = Code::default();
+                call.step(child, def_name);
+                call.has_block();
+                self.append(call);
+                for part in each_child_node(child) {
+                    self.read(part, def_name);
+                }
+            } else {
+                self.read(child, def_name);
+            }
         }
+    }
+
+    fn append(&mut self, mut other: Code) {
+        self.writes.append(&mut other.writes);
+        self.others.append(&mut other.others);
+        self.own_calls.append(&mut other.own_calls);
+        self.calls.append(&mut other.calls);
+        self.yields |= other.yields;
+    }
+
+    /// The call that `step` read stands in front of a block.
+    pub fn has_block(&mut self) {
+        self.calls.retain(|c| c != NO_BLOCK);
     }
 
     /// What `node` does, without the code inside it.
@@ -296,6 +383,9 @@ impl Code {
             "super" | "zsuper" => {
                 self.own_calls.push(def_name.to_string());
                 self.own_calls.push(SUPER.to_string());
+                if sets_attributes(def_name) {
+                    self.own_calls.push(ANY_METHOD.to_string());
+                }
                 self.handed_block(node);
             }
             "op_asgn" | "or_asgn" | "and_asgn" => {
@@ -352,7 +442,37 @@ impl Code {
         let name = sym(node, 1).unwrap_or("");
         let first = node.child_node(2);
         self.handed_block(node);
+        let kept_nothing = node.child_node(0).is_some_and(|r| {
+            matches!(
+                r.ty,
+                "str" | "dstr" | "sym" | "int" | "float" | "array" | "hash" | "regexp" | "irange"
+            )
+        });
+        if !own
+            && !kept_nothing
+            && !only_asks(name)
+            && !each_child_node(node).any(|c| c.ty == "block_pass")
+        {
+            self.calls.push(NO_BLOCK.to_string());
+        }
+        // An association's `new` calls `after_add:`, and that of a class does not.
+        if name == "new" && !own && node.child_node(0).and_then(constant_path).is_none() {
+            self.calls.push("build".to_string());
+        }
         match name {
+            // It runs what `rescue_from` names.
+            "rescue_with_handler" => {
+                self.call(ANY_METHOD.to_string(), own);
+                self.call(name.to_string(), own);
+            }
+            // `block[x]` is `block.call(x)`.
+            "[]" if node.child_node(0).is_some_and(|r| {
+                r.ty == "lvar" && matches!(sym(r, 0), Some("block" | "blk" | "callback" | "proc"))
+            }) =>
+            {
+                self.own_calls.push(CALLED_BLOCK.to_string());
+                self.calls.push("call".to_string());
+            }
             _ if SENDS.contains(&name) => match first.map(|a| (a, spelled(a))) {
                 Some((_, Some(called))) => self.call(called, own),
                 Some((a, None)) if a.ty != "block_pass" && MAKES_CALLABLE.contains(&name) => {
@@ -410,21 +530,19 @@ impl Code {
                     self.call("==".to_string(), own);
                 }
                 // Active Model hands each value to the setter of its key.
-                if matches!(
-                    name,
-                    "assign_attributes"
-                        | "update"
-                        | "update!"
-                        | "attributes="
-                        | "update_attribute"
-                        | "with"
-                ) {
+                if sets_attributes(name) {
+                    if let Some(key) = first.and_then(spelled) {
+                        self.call(format!("{key}="), own);
+                    }
                     for pair in first.into_iter().flat_map(each_child_node) {
                         if let Some(key) = pair.child_node(0).and_then(spelled) {
                             self.call(format!("{key}="), own);
                         }
                     }
-                    if first.is_some_and(|a| !matches!(a.ty, "hash" | "kwargs" | "sym" | "str")) {
+                    if first.is_some_and(|a| {
+                        !matches!(a.ty, "hash" | "kwargs" | "sym" | "str")
+                            || each_child_node(a).any(|c| c.ty == "kwsplat")
+                    }) {
                         self.call(ANY_METHOD.to_string(), own);
                     }
                 }
@@ -518,6 +636,8 @@ struct Reader {
     around: HashSet<String>,
     runs_on_self: HashSet<String>,
     mixed: HashSet<(String, String)>,
+    /// Modules whose object is a class or the module itself.
+    class_state: HashSet<String>,
     /// The class that comes next has one object that any code reaches.
     reached: bool,
 }
@@ -588,6 +708,9 @@ impl Reader {
                     None => String::new(),
                 };
                 self.classes.insert(name.clone());
+                if name.ends_with("ClassMethods") {
+                    self.class_state.insert(name.clone());
+                }
                 if std::mem::take(&mut self.reached) {
                     self.leaks.insert(name.clone());
                 }
@@ -744,14 +867,15 @@ impl Reader {
         }
         self.unnamed(Group::Block, class, code.clone());
         self.unnamed(Group::Kept, class, code.clone());
-        if runs_at_once(name) {
+        // `promise.then { }` keeps its block.
+        if runs_at_once(name) && name != "then" {
             let kept = self.bodies.last_mut().expect("the block");
             kept.given = Some(name.to_string());
         }
         let receiver = send.child_node(0).and_then(constant_path);
-        if receiver.is_some_and(|(_, path)| {
-            path == "Thread" || path == "Ractor" || path.starts_with("Concurrent::")
-        }) || matches!(name, "async" | "Async" | "post")
+        if receiver.is_some_and(|(_, path)| path == "Thread" || path == "Ractor")
+            || send.child_node(0).is_some_and(concurrent)
+            || matches!(name, "async" | "Async" | "post" | "add_observer")
         {
             self.unnamed(Group::Thread, class, code.clone());
         }
@@ -768,9 +892,15 @@ impl Reader {
             let on = made_on(node, class);
             for module in node.children.iter().skip(2).filter_map(Value::node) {
                 if let Some((_, path)) = constant_path(module) {
+                    if name == "extend" {
+                        self.class_state.insert(path.clone());
+                    }
                     self.mixed.insert((on.clone(), path));
                 }
             }
+        }
+        if name == "module_function" && on_self(node) {
+            self.class_state.insert(class.to_string());
         }
         if name.starts_with("around_") && def_name.is_none() {
             self.around.insert(class.to_string());
@@ -974,6 +1104,13 @@ impl Program {
             ..Program::default()
         };
         program.classes.sort();
+        // Any code reaches a class by its name.
+        for module in &reader.class_state {
+            let end = format!("::{module}");
+            let named = program.classes.iter();
+            let named = named.filter(|c| *c == module || c.ends_with(&end));
+            program.leaks.extend(named.cloned());
+        }
         for class in &program.classes {
             let mut rest = class.as_str();
             program.class_ends.insert(rest.to_string());
@@ -1080,7 +1217,7 @@ impl Program {
             {
                 row.near.push(KEPT);
             }
-            if body.code.calls.iter().any(|c| !runs_nothing(c)) {
+            if body.code.calls.iter().any(|c| !only_asks(c)) {
                 row.far.push(HOOK);
             }
             if body.code.calls.iter().any(|c| changes_a_list(c)) {
@@ -1206,9 +1343,10 @@ impl Program {
 
     /// Whether the call on another object may run a block that it was given before.
     fn may_run_kept(&self, name: &str) -> bool {
-        !is_marker(name)
+        name == NO_BLOCK
+            || !is_marker(name)
             // Subscribers run in it.
-            && (name == "instrument" || !runs_at_once(name) && !runs_nothing(name) || self.names.contains(name))
+            && (name == "instrument" || !runs_at_once(name) && !only_asks(name) || self.names.contains(name))
     }
 
     /// `apart` without the modules that a text mixes into a class that is not in it, whatever the
@@ -1385,7 +1523,7 @@ impl Program {
         }
         if reach.leaks {
             out.extend(code.others.iter().cloned());
-            if code.calls.iter().any(|c| !runs_nothing(c)) {
+            if code.calls.iter().any(|c| !only_asks(c)) {
                 set[0] |= 1 << HOOK;
             }
             for name in &code.calls {

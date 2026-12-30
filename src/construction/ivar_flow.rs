@@ -170,7 +170,12 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
             _ => flow::hands_self(node).then_some(node),
         };
         if let Some(call) = called {
-            let written = flow::by_call(&self.hierarchy().definitions, self.self_type(), call);
+            let written = flow::by_call(
+                &self.hierarchy().definitions,
+                self.self_type(),
+                call,
+                !std::ptr::eq(call, node),
+            );
             written.iter().for_each(|n| flow::touch(n));
             names.extend(written);
         }
@@ -425,6 +430,33 @@ pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
                 && call
                     .child_node(0)
                     .is_some_and(|r| may_be_unsaid_nil(typing, r))
+            {
+                return true;
+            }
+            let name = call.children.get(1).and_then(Value::sym).unwrap_or("");
+            // `lists.map(&:first)`, where the block decides more than the order.
+            if !matches!(
+                name,
+                "sort_by" | "min_by" | "max_by" | "each" | "select" | "reject"
+            ) && each_child_node(call).any(|c| c.ty == "block_pass" && may_hold_unsaid_nil(c))
+            {
+                return true;
+            }
+            // `firsts.fetch(0)` behind `firsts = lists.map(&:first)`.
+            if matches!(
+                name,
+                "fetch"
+                    | "find"
+                    | "values"
+                    | "to_a"
+                    | "reverse"
+                    | "sort"
+                    | "sort_by"
+                    | "uniq"
+                    | "sum"
+            ) && call
+                .child_node(0)
+                .is_some_and(|r| r.ty == "lvar" && flow::doubted(name_of(r)))
             {
                 return true;
             }

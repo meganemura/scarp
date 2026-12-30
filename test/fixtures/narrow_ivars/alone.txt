@@ -1,4 +1,5 @@
 Each part is a project of its own: its name, its Ruby, and after a line of dashes its signatures.
+`---lib` is Ruby that no check reads, as that of a gem.
 Its class C runs. `# nil` marks a read that the run finds nil, `# there` one that no run does.
 In one project, a write in one part would keep the reads of another part from narrowing.
 === lazy
@@ -2121,6 +2122,814 @@ class C < Case
   def show: () -> untyped
   def wrap: () { () -> untyped } -> untyped
 end
+=== update_attribute_sym
+class C < Base
+  def email=(value)
+    @user = nil
+    @email = value
+  end
+  def run
+    return unless @user
+    update_attribute(:email, "x")
+    @user.name # nil
+  end
+end
+---
+class Base < Case
+  def update_attribute: (Symbol, untyped) -> bool
+end
+class C < Base
+  @email: String?
+  def email=: (String?) -> void
+  def run: () -> untyped
+end
+---lib
+class Base < Case
+  def update_attribute(k, v) = (public_send("#{k}=", v); true)
+end
+=== update_kwsplat
+class C < Base
+  attr_writer :user
+  def run = change(user: nil)
+  def change(**attrs)
+    return unless @user
+    assign_attributes(count: 1, **attrs)
+    @user.name # nil
+  end
+end
+---
+class Base < Case
+  def assign_attributes: (?Hash[Symbol, untyped]) -> void
+end
+class C < Base
+  attr_writer user: User?
+  def run: () -> untyped
+  def change: (**untyped) -> untyped
+end
+---lib
+class Base < Case
+  attr_writer :count
+  def assign_attributes(h) = h.each { |k, v| public_send("#{k}=", v) }
+end
+=== rescuable
+class C < Base
+  rescue_from ArgumentError, with: :drop
+  def run
+    @user ||= User.new
+    begin
+      push
+    rescue => e
+      rescue_with_handler(e) || raise
+    end
+    @user.name # nil
+  end
+  def push = raise(ArgumentError)
+  def drop(_) = @user = nil
+end
+---
+class Base < Case
+  def self.rescue_from: (Class, with: Symbol) -> void
+  def rescue_with_handler: (Exception) -> boolish
+end
+class C < Base
+  def run: () -> untyped
+  def push: () -> untyped
+  def drop: (untyped) -> void
+end
+---lib
+class Base < Case
+  def self.rescue_from(_, with:) = @@w = with
+  def rescue_with_handler(e) = (send(@@w, e); true)
+end
+=== promise_then
+class C < Case
+  def run
+    promise = Loader.for(User).load(1).then { |u| @user = u }
+    @user ||= User.new
+    promise.sync
+    @user.name # nil
+  end
+end
+---
+class Loader
+  def self.for: (untyped) -> Loader
+  def load: (Integer) -> Prom
+end
+class Prom
+  def then: () { (User?) -> untyped } -> Prom
+  def sync: () -> untyped
+end
+class C < Case
+  def run: () -> untyped
+end
+---lib
+class Prom
+  def then(&b) = (@b = b; self)
+  def sync = @b.call(nil)
+end
+class Loader
+  def self.for(_) = new
+  def load(_) = Prom.new
+end
+=== conc_then
+class C < Case
+  def run
+    refresh
+    return unless @user
+    sleep 0.2
+    @user.name # nil
+  end
+  def refresh
+    Concurrent::Promises.future(1) { |x| x + 1 }.then { |v| @user = nil }
+  end
+end
+---
+module Concurrent
+  module Promises
+    def self.future: (*untyped) { (untyped) -> untyped } -> Future
+  end
+  class Future
+    def then: () { (untyped) -> untyped } -> Future
+  end
+end
+class C < Case
+  def run: () -> untyped
+  def refresh: () -> untyped
+end
+---lib
+module Concurrent
+  module Promises
+    def self.future(*a, &b) = Future.new(Thread.new { sleep 0.05; b.call(*a) })
+  end
+  class Future
+    def initialize(t) = @t = t
+    def then(&b) = Future.new(Thread.new { b.call(@t.value) })
+  end
+end
+=== fetch_kept
+class C < Case
+  def initialize
+    super
+    @client = Client.new
+    @client.on_unauthorized { @user = nil }
+  end
+  def run
+    return unless @user
+    @client.fetch("/me")
+    @user.name # nil
+  end
+end
+---
+class Client
+  def on_unauthorized: () { () -> untyped } -> void
+  def fetch: (String) -> untyped
+end
+class C < Case
+  @client: Client
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Client
+  def on_unauthorized(&b) = @b = b
+  def fetch(_) = @b.call
+end
+=== open_kept
+class C < Case
+  def initialize
+    super
+    @socket = Socket2.new
+    @socket.on(:close) { |r| @user = nil }
+  end
+  def run
+    @user ||= User.new
+    @socket.open
+    @user.name # nil
+  end
+end
+---
+class Socket2
+  def on: (Symbol) { (untyped) -> untyped } -> void
+  def open: () -> untyped
+end
+class C < Case
+  @socket: Socket2
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Socket2
+  def on(_, &b) = @b = b
+  def open = @b.call(1)
+end
+=== mapfirst_local
+class C < Case
+  def run = go([[User.new], []])
+  def go(teams)
+    leads = teams.map(&:first)
+    leads.each do |lead|
+      @other = lead
+      @other.name # nil
+    end
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Array[User]]) -> untyped
+end
+=== mapfirst_fetch
+class C < Case
+  def run = go({ "a" => [] })
+  def go(teams)
+    leads = teams.transform_values(&:first)
+    @other = leads.fetch("a")
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Hash[String, Array[User]]) -> untyped
+end
+=== modfunc_loader
+module Settings
+  module_function
+  def reset = @cur = nil
+  def load
+    @cur = User.new
+    Plugins.load_all
+    @cur.name # nil
+  end
+end
+module Plugins
+  def self.load_all = Settings.reset
+end
+class C
+  def run = Settings.load
+end
+---
+module Settings
+  @cur: User?
+  self.@cur: User?
+  def self?.reset: () -> untyped
+  def self?.load: () -> untyped
+end
+module Plugins
+  def self.load_all: () -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== classmethods_state
+module Tenanted
+  def self.included(base) = base.extend(ClassMethods)
+  module ClassMethods
+    def as(user)
+      @tenant = user
+      Audit.log
+      @tenant.name # nil
+    end
+    def leave = @tenant = nil
+  end
+end
+class Order
+  include Tenanted
+end
+class Audit
+  def self.log = Order.leave
+end
+class C
+  def run = Order.as(User.new)
+end
+---
+module Tenanted
+  def self.included: (untyped) -> void
+  module ClassMethods
+    @tenant: User?
+    def as: (User) -> untyped
+    def leave: () -> untyped
+  end
+end
+class Order
+  include Tenanted
+  extend Tenanted::ClassMethods
+end
+class Audit
+  def self.log: () -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== loader_load
+class C < Case
+  def initialize
+    super
+    @loader = PluginLoader.new(self)
+  end
+  def user=(u)
+    @user = u
+  end
+  def run
+    @user ||= User.new
+    @loader.load("plugins")
+    @user.name # nil
+  end
+end
+---
+class PluginLoader
+  def initialize: (untyped) -> void
+  def load: (String) -> untyped
+end
+class C < Case
+  @loader: PluginLoader
+  def initialize: () -> void
+  def user=: (User?) -> void
+  def run: () -> untyped
+end
+---lib
+class PluginLoader
+  def initialize(o) = @o = o
+  def load(_) = @o.user = nil
+end
+=== player_load
+class C < Case
+  def initialize
+    super
+    @player = Player.new
+    @player.on(:loaded) { |x| @user = nil }
+  end
+  def run
+    return unless @user
+    @player.load("a.mp3")
+    @user.name # nil
+  end
+end
+---
+class Player
+  def on: (Symbol) { (untyped) -> untyped } -> void
+  def load: (String) -> untyped
+end
+class C < Case
+  @player: Player
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Player
+  def on(_, &b) = @b = b
+  def load(_) = @b.call(1)
+end
+=== own_lib_load
+class C < Importer
+  before_load :forget
+  def run
+    return unless @user
+    load("x")
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Importer < Case
+  def self.before_load: (Symbol) -> void
+  def load: (String) -> untyped
+end
+class C < Importer
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Importer < Case
+  def self.before_load(n) = @@n = n
+  def load(_) = send(@@n)
+end
+=== self_or
+class C < Case
+  def reset = @user = nil
+  def run(owner = nil)
+    return unless @user
+    LibReg.add(owner || self)
+    @user.name # nil
+  end
+end
+---
+class LibReg
+  def self.add: (untyped) -> void
+end
+class C < Case
+  def reset: () -> untyped
+  def run: (?untyped) -> untyped
+end
+---lib
+class LibReg
+  def self.add(o) = o.reset
+end
+=== block_index_caller
+class C
+  def run
+    f = Form.new
+    f.submit { |x| f.reset }
+  end
+end
+class Form
+  def initialize = @user = User.new
+  def reset = @user = nil
+  def submit(&block)
+    return unless @user
+    block[@user]
+    @user.name # nil
+  end
+end
+---
+class Form
+  @user: User?
+  def initialize: () -> void
+  def reset: () -> untyped
+  def submit: () { (User) -> untyped } -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== override_update
+class C < Base
+  def email=(v)
+    @user = nil
+    @email = v
+  end
+  def update(attrs)
+    return unless @user
+    super
+    @user.name # nil
+  end
+  def run = update(email: "x")
+end
+---
+class Base < Case
+  def update: (Hash[Symbol, untyped]) -> untyped
+end
+class C < Base
+  @email: String?
+  def email=: (String) -> void
+  def run: () -> untyped
+end
+---lib
+class Base < Case
+  def update(h) = h.each { |k, v| public_send("#{k}=", v) }
+end
+=== conc_callback
+class C < Case
+  def run
+    f = Concurrent::Future2.execute { 1 }
+    f.add_observer { |_, v, _| @user = v }
+    @user ||= User.new
+    sleep 0.1
+    @user.name # nil
+  end
+end
+---
+module Concurrent
+  class Future2
+    def self.execute: () { () -> untyped } -> Future2
+    def add_observer: () { (untyped, User?, untyped) -> untyped } -> void
+  end
+end
+class C < Case
+  def run: () -> untyped
+end
+---lib
+module Concurrent
+  class Future2
+    def self.execute(&b) = new
+    def add_observer(&b) = Thread.new { sleep 0.03; b.call(1, nil, 1) }
+  end
+end
+=== modfunc_plain
+module Settings
+  module_function
+  def user = @cur ||= User.new
+  def clear = @cur = nil
+  def boot
+    @cur = User.new
+    Boot.run
+    @cur.name # nil
+  end
+end
+class Boot
+  def self.run = Settings.clear
+end
+class C
+  def run = Settings.boot
+end
+---
+module Settings
+  self.@cur: User?
+  @cur: User?
+  def self?.user: () -> User
+  def self?.clear: () -> untyped
+  def self?.boot: () -> untyped
+end
+class Boot
+  def self.run: () -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== order_after_add_param
+class C < AppRecord
+  has_many :lines, after_add: :forget
+  def run = import(lines)
+  def import(list)
+    @total ||= User.new
+    list.new(1)
+    @total.name # nil
+    @total ||= User.new
+    list.find_or_create_by(2)
+    @total.name # nil
+  end
+  def import_direct
+    @total ||= User.new
+  end
+  def forget(_) = @total = nil
+end
+---
+class Lines
+  def new: (untyped) -> untyped
+  def find_or_create_by: (untyped) -> untyped
+end
+class AppRecord < Case
+  def self.has_many: (Symbol, after_add: Symbol) -> void
+  def lines: () -> Lines
+end
+class C < AppRecord
+  @total: User?
+  def run: () -> untyped
+  def import: (Lines) -> untyped
+  def import_direct: () -> untyped
+  def forget: (untyped) -> untyped
+end
+---lib
+class Lines
+  def initialize(o, m) = (@o = o; @m = m)
+  def new(x) = @o.send(@m, x)
+  def find_or_create_by(x) = new(x)
+end
+class AppRecord < Case
+  def self.has_many(n, after_add:) = define_method(n) { Lines.new(self, after_add) }
+end
+=== order_after_add_block
+class C < AppRecord
+  has_many :lines, after_add: :forget
+  def run = import([1, 2])
+  def import(rows)
+    all = lines
+    @total = User.new
+    rows.each do |r|
+      all.new(r)
+    end
+    @total.name # nil
+  end
+  def forget(_) = @total = nil
+end
+---
+class Lines
+  def new: (untyped) -> untyped
+end
+class AppRecord < Case
+  def self.has_many: (Symbol, after_add: Symbol) -> void
+  def lines: () -> Lines
+end
+class C < AppRecord
+  @total: User?
+  def run: () -> untyped
+  def import: (Array[Integer]) -> untyped
+  def forget: (untyped) -> untyped
+end
+---lib
+class Lines
+  def initialize(o, m) = (@o = o; @m = m)
+  def new(x) = @o.send(@m, x)
+end
+class AppRecord < Case
+  def self.has_many(n, after_add:) = define_method(n) { Lines.new(self, after_add) }
+end
+=== ws_client
+class C
+  def initialize
+    @session = nil
+    @ws = WebSock.new
+    @ws.on(:open) { |e| @session = User.new }
+    @ws.on(:close) { |e| @session = nil }
+  end
+  def run
+    @ws.open
+    reconnect
+  end
+  def reconnect
+    return unless @session
+    @ws.close
+    @ws.open if @session
+    greet
+  end
+  def greet
+    @session ||= User.new
+    @ws.puts("hi")
+    @session.name # nil
+  end
+end
+---
+class WebSock
+  def on: (Symbol) { (untyped) -> untyped } -> void
+  def open: () -> void
+  def close: () -> void
+  def puts: (String) -> void
+end
+class C
+  @session: User?
+  @ws: WebSock
+  def initialize: () -> void
+  def run: () -> untyped
+  def reconnect: () -> untyped
+  def greet: () -> untyped
+end
+---lib
+class WebSock
+  def initialize = @h = {}
+  def on(n, &b) = @h[n] = b
+  def open = @h[:open].call(1)
+  def close = @h[:close].call(1)
+  def puts(_) = @h[:close].call(1)
+end
+=== open_runs_a_kept_block
+class C < Case
+  def run
+    @em = Emitter.new
+    @em.on(:x) { @user = nil }
+    return unless @user
+    @em.open(1)
+    @user.name # nil
+  end
+end
+---
+class Emitter
+  def on: (Symbol) { () -> untyped } -> void
+  def open: (untyped) -> untyped
+end
+class C < Case
+  @em: Emitter
+  def run: () -> untyped
+end
+---lib
+class Emitter
+  def on(_, &b) = @b = b
+  def open(_) = @b.call
+end
+=== fetch_runs_a_kept_block
+class C < Case
+  def run
+    @em = Emitter.new
+    @em.on(:x) { @user = nil }
+    return unless @user
+    @em.fetch(1)
+    @user.name # nil
+  end
+end
+---
+class Emitter
+  def on: (Symbol) { () -> untyped } -> void
+  def fetch: (untyped) -> untyped
+end
+class C < Case
+  @em: Emitter
+  def run: () -> untyped
+end
+---lib
+class Emitter
+  def on(_, &b) = @b = b
+  def fetch(_) = @b.call
+end
+=== load_runs_a_kept_block
+class C < Case
+  def run
+    @em = Emitter.new
+    @em.on(:x) { @user = nil }
+    return unless @user
+    @em.load(1)
+    @user.name # nil
+  end
+end
+---
+class Emitter
+  def on: (Symbol) { () -> untyped } -> void
+  def load: (untyped) -> untyped
+end
+class C < Case
+  @em: Emitter
+  def run: () -> untyped
+end
+---lib
+class Emitter
+  def on(_, &b) = @b = b
+  def load(_) = @b.call
+end
+=== puts_runs_a_kept_block
+class C < Case
+  def run
+    @em = Emitter.new
+    @em.on(:x) { @user = nil }
+    return unless @user
+    @em.puts(1)
+    @user.name # nil
+  end
+end
+---
+class Emitter
+  def on: (Symbol) { () -> untyped } -> void
+  def puts: (untyped) -> untyped
+end
+class C < Case
+  @em: Emitter
+  def run: () -> untyped
+end
+---lib
+class Emitter
+  def on(_, &b) = @b = b
+  def puts(_) = @b.call
+end
+=== kept_block_and_a_listed_name_2
+class C < Case
+  def initialize
+    super
+    @http = Http.new { |f| f.on_unauthorized { @user = nil } }
+  end
+  def run
+    return unless @user
+    @http.fetch("/me")
+    @user.name # nil
+  end
+end
+---
+class Http
+  def initialize: () { (Http) -> untyped } -> void
+  def on_unauthorized: () { () -> untyped } -> void
+  def fetch: (String) -> untyped
+end
+class C < Case
+  @http: Http
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Http
+  def initialize = yield(self)
+  def on_unauthorized(&b) = @b = b
+  def fetch(_) = @b.call
+end
+=== kept_block_and_a_listed_name_4
+class C < Case
+  def initialize
+    super
+    @http = Http.new
+    @http.on_unauthorized { @user = nil }
+  end
+  def login = @user = User.new
+  def run
+    login unless @user
+    raise "x" unless @user
+    @http.fetch("/me")
+    @user.name # nil
+  end
+end
+---
+class Http
+  def on_unauthorized: () { () -> untyped } -> void
+  def fetch: (String) -> untyped
+end
+class C < Case
+  @http: Http
+  def initialize: () -> void
+  def login: () -> untyped
+  def run: () -> untyped
+end
+---lib
+class Http
+  def on_unauthorized(&b) = @b = b
+  def fetch(_) = @b.call
+end
+=== firstsym_min
+class C < Case
+  def run = go([[]])
+  def go(lists)
+    firsts = lists.map(&:first)
+    @other = firsts.fetch(0)
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Array[User]]) -> untyped
+end
 === there_condition_of_a_case_is_a_literal
 class C < Case
   def run
@@ -2283,4 +3092,64 @@ class V < Prism::Visitor
 end
 class C
   def run: () -> untyped
+end
+=== there_a_respond_to_block
+class C < Lib
+  before_action :find
+  def find = @user = User.find(1)
+  def run
+    find
+    show
+  end
+  def show
+    if @user
+      respond_to do |format|
+        format.html { @user.name } # there
+        format.json { @user.name } # there
+      end
+    end
+  end
+end
+---
+class User
+  def self.find: (Integer) -> User?
+end
+class Formats
+  def html: () { () -> untyped } -> void
+  def json: () { () -> untyped } -> void
+end
+class Lib < Case
+  def self.before_action: (Symbol) -> void
+  def respond_to: () { (Formats) -> untyped } -> void
+end
+class C < Lib
+  def find: () -> untyped
+  def run: () -> untyped
+  def show: () -> untyped
+end
+---lib
+class User
+  def self.find(_) = new
+end
+class Formats
+  def html = yield
+  def json = yield
+end
+class Lib < Case
+  def self.before_action(_) = nil
+  def respond_to = yield(Formats.new)
+end
+=== there_a_sum_of_a_literal_beside_a_kept_block
+class C < Case
+  def run
+    return unless @user
+    count = [1, 2].sum
+    @user.name # there
+  end
+  def later(bus) = bus.on { @user = nil }
+end
+---
+class C < Case
+  def run: () -> untyped
+  def later: (untyped) -> untyped
 end

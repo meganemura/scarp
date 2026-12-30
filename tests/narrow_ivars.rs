@@ -155,9 +155,11 @@ fn parts() -> Vec<(String, std::path::PathBuf, String)> {
         .map(|part| {
             let (name, body) = part.split_once('\n').unwrap();
             let (ruby, rbs) = body.split_once("\n---\n").unwrap_or((body, ""));
+            let (rbs, library) = rbs.split_once("\n---lib\n").unwrap_or((rbs, ""));
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("a.rb"), ruby).unwrap();
+            std::fs::write(folder.join("library.rb"), library).unwrap();
             std::fs::copy(format!("{FIXTURE}/alone_base.rb"), folder.join("base.rb")).unwrap();
             std::fs::write(folder.join("a.rbs"), format!("{signatures}{rbs}\n")).unwrap();
             std::fs::write(

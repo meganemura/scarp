@@ -6,6 +6,7 @@ class NilClass
 end
 
 require_relative "alone_base"
+require File.join(File.dirname(ARGV.fetch(0)), "library.rb")
 require ARGV.fetch(0)
 C.new.run
 puts $found.uniq.sort.join(" ")

@@ -452,12 +452,16 @@ pub(crate) fn by_call(
     definitions: &DefinitionBuilder<'_>,
     self_type: &Ty,
     node: &Node,
+    has_block: bool,
 ) -> Vec<String> {
     let mut code = Code::default();
     code.step(node, &def_name());
     // A write is counted where it is typed.
     if matches!(node.ty, "ivasgn" | "op_asgn" | "or_asgn" | "and_asgn") {
         return Vec::new();
+    }
+    if has_block {
+        code.has_block();
     }
     written(definitions, self_type, code)
 }
