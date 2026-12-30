@@ -199,6 +199,26 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 ));
             }
         }
+        // Steep takes no nil from `users.first` into account, and drops what the way it calls
+        // unreachable writes.
+        if matches!(node.ty, "if" | "and" | "or")
+            && !pair.constr.type_env().narrowed_ivars.is_empty()
+            && node.child_node(0).is_some_and(|condition| {
+                may_hold_unsaid_nil(condition)
+                    || may_be_unsaid_nil(&pair.constr.typing, condition)
+                    || each_descendant_node(condition)
+                        .iter()
+                        .any(|n| may_be_unsaid_nil(&pair.constr.typing, n))
+            })
+        {
+            for part in each_child_node(node).skip(1) {
+                names.extend(flow::inside(
+                    &self.hierarchy().definitions,
+                    self.self_type(),
+                    part,
+                ));
+            }
+        }
         for (name, ty, count) in before {
             if flow::count(&name) != count
                 && !targets.contains(&name.as_str())
@@ -507,7 +527,9 @@ pub(super) fn may_be_unsaid_nil(typing: &Typing<'_>, node: &Node) -> bool {
             .is_some_and(|n| may_be_unsaid_nil(typing, n)),
         "if" => of(1) || of(2),
         // The value on the left goes on only where it is there.
-        "and" | "or" => of(1),
+        "or" => of(1),
+        // `nil && x` is nil.
+        "and" => of(0) || of(1),
         "lvasgn" | "ivasgn" | "or_asgn" | "and_asgn" => of(1),
         "rescue" => each_child_node(node).any(|n| may_be_unsaid_nil(typing, n)),
         "resbody" => of(2),

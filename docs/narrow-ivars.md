@@ -29,7 +29,7 @@ The variable has its declared type again behind code that may write it:
 - another write, on any way through a branch, a loop, a `rescue`, an `ensure`, or the right side of an `||=`
 - a call on self of a method that writes it, itself or through the methods it calls, with `super`, `send`, setters, and `instance_variable_set`
 - a call on self of a method that no class of `self` defines in the project's files, where the class has a callback, a kept or lazy block, or a method that Ruby calls by itself (`to_s`, `==`, `method_missing`, `initialize_copy`) or that a library's class above it declares (`visit_module_node` of a `Prism::Visitor`) that writes it
-- a call that hands `self` to a library, which may call any method of the object, also as `Reader.new(handler: self)`
+- a call that hands `self` to a library, or to a value whose class the text does not show, which may call any method of the object, also as `Reader.new(handler: self)`
 - a call on another object of a method whose name is one of the project's that writes it, itself or through the methods it calls: that object may hold this one
 - a call on another object of a method that Scarp does not know to run no block, where the class gave a block that writes the variable to something that may keep it: `@socket.puts("hi")` may run the block of `@socket.on(:close) { @user = nil }`
 - a call of a block that the method was given, or a `yield`. In a class with an `around_*` callback it may run any method of the object
@@ -49,7 +49,7 @@ Scarp looks for a method by its name. Two classes that have nothing to do with e
 - The Ruby files that the Steepfile checks hold every write of the variables. Code in a file that no target checks, or in a gem, counts for nothing.
 - A signature that says a method or a variable holds no nil is right, but for the methods of Ruby that RBS marks with `%a{implicitly-returns-nil}`.
 - An argument is what the signature of the parameter says. `assign(users.first)` may hand a nil to a parameter of type `User`, and the checker does not say so for a local either.
-- A library calls a method of a class of the project by itself only where the library's signatures declare the method, or a macro of the class names it, or Ruby itself calls it.
+- A library calls a method of a class of the project by itself only where the library's signatures declare the method, or a macro of the class names it, or Ruby itself calls it. So `validates_with OwnerValidator` is not seen, where the validator writes on the record.
 - Code that a library or a thread runs by itself, in a class that has nothing to do with this one, writes on this object only where a class of this one hands `self` on, or gives a block. `ObjectSpace` finds none.
 - `self` that a call hands on stands in the call, also in a list, a hash, or a keyword of it. `options = { order: self }`, then `export(**options)`, is not seen.
 - `initialize` of a library's class that is handed `self`, through a class of the project below it, writes nothing on it.

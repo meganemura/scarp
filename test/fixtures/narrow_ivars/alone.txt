@@ -3718,6 +3718,804 @@ end
 class C
   def run: () -> untyped
 end
+=== included_base_macro
+module Memo
+  def self.included(base)
+    base.after_save :forget
+  end
+  def forget = @user = nil
+end
+class C < Record
+  include Memo
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+module Memo : Record
+  @user: User?
+  def self.included: (untyped) -> void
+  def forget: () -> untyped
+end
+class C < Record
+  include Memo
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== acts_as
+class App < Record
+  def self.memoizes_user
+    after_save :forget
+  end
+end
+class C < App
+  memoizes_user
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class App < Record
+  def self.memoizes_user: () -> void
+end
+class C < App
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== loop_macro
+class C < Record
+  %i[forget].each { |m| after_save m }
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class C < Record
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== assoc_save
+class Customer < Record
+  after_save :refresh
+  def initialize(order) = @order = order
+  def refresh = @order.forget
+end
+class C
+  def initialize
+    @user = User.new
+    @customer = Customer.new(self)
+  end
+  def run
+    return unless @user
+    @customer.save
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class Customer < Record
+  @order: C
+  def initialize: (C) -> void
+  def refresh: () -> untyped
+end
+class C
+  @user: User?
+  @customer: Customer
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== handed_parse
+class C
+  def initialize = @user = User.new
+  def run = parse("x")
+  def parse(io)
+    return unless @user
+    XmlLib.parse(io, self)
+    @user.name # nil
+  end
+  def end_element = @user = nil
+end
+---
+module XmlLib
+  def self.parse: (String, untyped) -> void
+end
+class C
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def parse: (String) -> untyped
+  def end_element: () -> untyped
+end
+---lib
+module XmlLib
+  def self.parse(io, h) = h.end_element
+end
+=== handed_register
+class Desk
+  def register(x) = x
+end
+class C
+  def initialize
+    @user = User.new
+    @bus = Bus.new
+    @bus.register(self)
+  end
+  def run
+    return unless @user
+    @bus.flush
+    @user.name # nil
+  end
+  def on_flush = @user = nil
+end
+---
+class Desk
+  def register: (untyped) -> untyped
+end
+class Bus
+  def register: (untyped) -> void
+  def flush: () -> void
+end
+class C
+  @user: User?
+  @bus: Bus
+  def initialize: () -> void
+  def run: () -> untyped
+  def on_flush: () -> untyped
+end
+---lib
+class Bus
+  def register(x) = (@l ||= []) << x
+  def flush = @l.each(&:on_flush)
+end
+=== handed_format
+class C
+  def initialize
+    @user = User.new
+    @formatter = Formatter.new
+  end
+  def run
+    return unless @user
+    @formatter.format(self)
+    @user.name # nil
+  end
+  def finish = @user = nil
+end
+---
+class Formatter
+  def format: (untyped) -> void
+end
+class C
+  @user: User?
+  @formatter: Formatter
+  def initialize: () -> void
+  def run: () -> untyped
+  def finish: () -> untyped
+end
+---lib
+class Formatter
+  def format(x) = x.finish
+end
+=== handed_super
+class C < Base
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    super(self)
+    @user.name # nil
+  end
+  def finish = @user = nil
+end
+---
+class Base
+  def run: (untyped) -> void
+end
+class C < Base
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def finish: () -> untyped
+end
+---lib
+class Base
+  def run(x) = x.finish
+end
+=== handed_twice
+class Publisher
+  def publish(order) = Lib.deliver(order)
+end
+class C
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    Publisher.new.publish(self)
+    @user.name # nil
+  end
+  def delivered = @user = nil
+end
+---
+module Lib
+  def self.deliver: (untyped) -> void
+end
+class Publisher
+  def publish: (C) -> void
+end
+class C
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def delivered: () -> untyped
+end
+---lib
+module Lib
+  def self.deliver(x) = x.delivered
+end
+=== fn_index
+class Order
+  def initialize = @user = User.new
+  def each_line(fn)
+    return unless @user
+    fn[1]
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+class C
+  def run
+    o = Order.new
+    o.each_line(->(x) { o.forget })
+  end
+end
+---
+class Order
+  @user: User?
+  def initialize: () -> void
+  def each_line: (^(Integer) -> untyped) -> untyped
+  def forget: () -> untyped
+end
+class C
+  def run: () -> untyped
+end
+=== delegate_prefix
+class Cart
+  delegate :forget, to: :order, prefix: true
+  attr_reader :order
+  def initialize(order) = @order = order
+end
+class C
+  def initialize
+    @user = User.new
+    @cart = Cart.new(self)
+  end
+  def run
+    return unless @user
+    @cart.order_forget
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Module
+  def delegate: (*Symbol, to: Symbol, ?prefix: bool) -> void
+end
+class Cart
+  attr_reader order: C
+  def initialize: (C) -> void
+  def order_forget: () -> untyped
+end
+class C
+  @user: User?
+  @cart: Cart
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Module
+  def delegate(m, to:, prefix: false) = define_method("#{to}_#{m}") { send(to).send(m) }
+end
+=== unless_first2
+class C
+  def run
+    @user = User.new
+    u = @users[0]
+    @user = nil unless u
+    @user.name # nil
+  end
+  def initialize = @users = []
+end
+---
+class C
+  @user: User?
+  @count: Integer?
+  def clear: () -> untyped
+  @users: Array[User]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+=== hash_else2
+class C
+  def run
+    @user = User.new
+    if @users[:a]
+      @count = 1
+    else
+      @user = nil
+    end
+    @user.name # nil
+  end
+  def initialize = @users = {}
+end
+---
+class C
+  @user: User?
+  @count: Integer?
+  def clear: () -> untyped
+  @users: Hash[Symbol, User]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+=== hash_else_call2
+class C
+  def run
+    return unless @user
+    if @users[:a]
+      @count = 1
+    else
+      clear
+    end
+    @user.name # nil
+  end
+  def initialize
+    @users = {}
+    @user = User.new
+  end
+  def clear = @user = nil
+end
+---
+class C
+  @user: User?
+  @count: Integer?
+  def clear: () -> untyped
+  @users: Hash[Symbol, User]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+=== nilq_first2
+class C
+  def run
+    return unless @user
+    u = @users.first
+    clear if u.nil?
+    @user.name # nil
+  end
+  def initialize
+    @users = []
+    @user = User.new
+  end
+  def clear = @user = nil
+end
+---
+class C
+  @user: User?
+  @count: Integer?
+  def clear: () -> untyped
+  @users: Array[User]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+=== or_clear_first2
+class C
+  def run
+    return unless @user
+    @users.first || clear
+    @user.name # nil
+  end
+  def initialize
+    @users = []
+    @user = User.new
+  end
+  def clear = @user = nil
+end
+---
+class C
+  @user: User?
+  @count: Integer?
+  def clear: () -> untyped
+  @users: Array[User]
+  def initialize: () -> void
+  def run: () -> untyped
+end
+=== else_drops_setter
+class C < Case
+  def initialize = super
+  def run = pick([], {})
+  def pick(users, opts)
+    @user = User.new
+    lead = users.first
+    if lead
+      @count = 1
+    else
+      @user = nil
+    end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def pick: (Array[User], Hash[Symbol, User]) -> untyped
+end
+=== base_send_macro
+module Memo
+  def self.included(base)
+    base.extend(ClassMethods)
+    base.send(:after_save, :forget)
+  end
+  module ClassMethods
+  end
+  def forget = @user = nil
+end
+class C < Record
+  include Memo
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+module Memo : Record
+  @user: User?
+  def self.included: (untyped) -> void
+  def forget: () -> untyped
+  module ClassMethods
+  end
+end
+class C < Record
+  include Memo
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== concern_acts_as
+module Totals
+  extend Concern
+  class_methods do
+    def memoizes_total
+      after_save :forget
+    end
+  end
+  def forget = @user = nil
+end
+class C < Record
+  include Totals
+  memoizes_total
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+end
+---
+module Concern
+  def class_methods: () { () [self: untyped] -> void } -> void
+end
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+module Totals : Record
+  extend Concern
+  @user: User?
+  def forget: () -> untyped
+end
+class C < Record
+  include Totals
+  def self.memoizes_total: () -> void
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+module Concern
+  def class_methods(&b)
+    const_set(:ClassMethods, Module.new(&b))
+  end
+  def included(base) = base.extend(const_get(:ClassMethods))
+end
+=== inherited_macro
+class App < Record
+  def self.inherited(sub)
+    super
+    sub.after_save :forget
+  end
+  def forget = @user = nil
+end
+class C < App
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class App < Record
+  @user: User?
+  def self.inherited: (untyped) -> void
+  def forget: () -> untyped
+end
+class C < App
+  def initialize: () -> void
+  def run: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== outside_macro
+class C < Record
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+C.after_save :forget
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class C < Record
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== sclass_macro
+class C < Record
+  class << self
+    def track = after_save(:forget)
+  end
+  track
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    save
+    @user.name # nil
+  end
+  def forget = @user = nil
+end
+---
+class Record
+  def self.after_save: (*Symbol) -> void
+  def save: () -> bool
+end
+class C < Record
+  def self.track: () -> void
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def forget: () -> untyped
+end
+---lib
+class Record
+  def self.after_save(*n) = (@cbs ||= []).concat(n)
+  def self.cbs = @cbs || []
+  def save = (self.class.cbs.each { |c| send(c) }; true)
+end
+=== handed_call
+class Step
+  def call(x) = x
+end
+class C
+  def initialize = @user = User.new
+  def run
+    return unless @user
+    Pipeline.call(self)
+    @user.name # nil
+  end
+  def finish = @user = nil
+end
+---
+class Step
+  def call: (untyped) -> untyped
+end
+module Pipeline
+  def self.call: (untyped) -> void
+end
+class C
+  @user: User?
+  def initialize: () -> void
+  def run: () -> untyped
+  def finish: () -> untyped
+end
+---lib
+module Pipeline
+  def self.call(x) = x.finish
+end
+=== unsaid_guard_expr
+class C < Case
+  def run = go([])
+  def go(list)
+    x = list.first
+    @other = x.nil? ? nil : User.new
+    @other.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Integer]) -> untyped
+end
+=== unsaid_elsif
+class C < Case
+  def run = go([])
+  def go(list)
+    @user = User.new
+    x = list.first
+    if @other
+      2
+    elsif x
+      1
+    else
+      @user = nil
+    end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Integer]) -> untyped
+end
+=== unsaid_nested_if
+class C < Case
+  def run = go([])
+  def go(list)
+    @user = User.new
+    x = list.first
+    if @user
+      if x
+        1
+      else
+        clear
+      end
+    end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Integer]) -> untyped
+end
+=== unsaid_while
+class C < Case
+  def run = go([])
+  def go(list)
+    @user = User.new
+    while (x = list.first).nil?
+      @user = nil
+      break
+    end
+    @user.name # nil
+  end
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[Integer]) -> untyped
+end
+=== and_of_an_unsaid_nil
+class C < Case
+  def run = go([])
+  def go(list)
+    first = list.first
+    @other = first && first.twin
+    @other.name # nil
+  end
+end
+class User
+  def twin = self
+end
+---
+class C < Case
+  def run: () -> untyped
+  def go: (Array[User]) -> untyped
+end
+class User
+  def twin: () -> User
+end
 === there_condition_of_a_case_is_a_literal
 class C < Case
   def run

@@ -56,13 +56,22 @@ enum Group {
 }
 
 /// The groups that a set can hold, each at its place.
-const GROUPS: [&str; 5] = ["<caller>", "<kept>", "<callbacks>", "<hooks>", "<methods>"];
+const GROUPS: [&str; 6] = [
+    "<caller>",
+    "<kept>",
+    "<callbacks>",
+    "<hooks>",
+    "<methods>",
+    "<callbacks of others>",
+];
 const CALLER: usize = 0;
 const KEPT: usize = 1;
 const CALLBACKS: usize = 2;
 const HOOK: usize = 3;
 /// Every method of the object.
 const EVERY: usize = 4;
+/// The callbacks of other classes, as `line.save!` runs one that calls `invoice.reset`.
+const OTHERS: usize = 5;
 
 /// Methods that run their block before they return and do not keep it. A method that is not here
 /// may keep its block and run it once the variable is nil again.
@@ -164,6 +173,13 @@ fn changes_a_list(name: &str) -> bool {
             | "find_or_initialize_by"
             | "create_or_find_by"
             | "create_or_find_by!"
+            | "save"
+            | "save!"
+            | "update"
+            | "update!"
+            | "touch"
+            | "valid?"
+            | "validate"
             | "delete_all"
             | "destroy_all"
     )
@@ -383,13 +399,13 @@ impl Code {
         if hands_self(node) {
             self.own_calls.push(IMPLICIT.to_string());
             if matches!(node.ty, "send" | "csend") {
-                // `Row.new(self)` runs a method of the project where Row is a class of it.
-                let made = node.child_node(0).and_then(constant_path);
-                let name = match (sym(node, 1).unwrap_or(""), made) {
-                    ("new", Some((_, path))) => path,
-                    (name, _) => name.to_string(),
+                let name = sym(node, 1).unwrap_or("");
+                let on = match node.child_node(0) {
+                    None => "self".to_string(),
+                    Some(on) if on.ty == "self" => "self".to_string(),
+                    Some(on) => constant_path(on).map_or(String::new(), |(_, path)| path),
                 };
-                self.own_calls.push(format!("{HANDED}{name}"));
+                self.own_calls.push(format!("{HANDED}{on}.{name}"));
             }
         }
         match node.ty {
@@ -404,6 +420,9 @@ impl Code {
             "super" | "zsuper" => {
                 self.own_calls.push(def_name.to_string());
                 self.own_calls.push(SUPER.to_string());
+                if hands_self(node) {
+                    self.own_calls.push(format!("{HANDED}super.{def_name}"));
+                }
                 if sets_attributes(def_name) {
                     self.own_calls.push(ANY_METHOD.to_string());
                 }
@@ -490,7 +509,11 @@ impl Code {
             }
             // `block[x]` is `block.call(x)`.
             "[]" if node.child_node(0).is_some_and(|r| {
-                r.ty == "lvar" && matches!(sym(r, 0), Some("block" | "blk" | "callback" | "proc"))
+                r.ty == "lvar"
+                    && matches!(
+                        sym(r, 0),
+                        Some("block" | "blk" | "callback" | "proc" | "fn" | "cb" | "handler")
+                    )
             }) =>
             {
                 self.own_calls.push(CALLED_BLOCK.to_string());
@@ -639,7 +662,7 @@ pub struct Reach {
     /// Its classes make lazy enumerators, so any block may run later.
     pub lazy: bool,
     /// What the bodies of each of `GROUPS` write.
-    groups: [Set; 5],
+    groups: [Set; 6],
     /// The elements of its own classes.
     own: Set,
     /// The places in `Program::written_in` of its own classes.
@@ -659,6 +682,10 @@ struct Reader {
     mixed: HashSet<(String, String)>,
     /// Modules whose object is a class or the module itself.
     class_state: HashSet<String>,
+    /// The code around is one of a class: a macro called there names methods of its objects.
+    in_macro: bool,
+    /// The methods around are those of a class.
+    class_side: bool,
     /// The class that comes next has one object that any code reaches.
     reached: bool,
 }
@@ -736,13 +763,15 @@ impl Reader {
                     self.leaks.insert(name.clone());
                 }
                 if let Some(body) = body {
-                    self.walk(body, &name, None);
+                    let side = name.ends_with("ClassMethods");
+                    self.on_side(side, |r| r.walk(body, &name, None));
                 }
             }
             "sclass" => {
                 if let Some(body) = node.children.last().and_then(Value::node) {
                     let own = node.child_node(0).is_some_and(|n| n.ty == "self");
-                    self.walk(body, if own { class } else { "" }, None);
+                    let class = if own { class } else { "" };
+                    self.on_side(true, |r| r.walk(body, class, None));
                 }
             }
             "def" | "defs" => {
@@ -754,10 +783,13 @@ impl Reader {
                     _ => class,
                 };
                 let mut code = Code::default();
+                let around = self.in_macro;
+                self.in_macro = node.ty == "defs" || self.class_side;
                 for part in node.children.iter().skip(at + 1).filter_map(Value::node) {
                     code.read(part, &name);
                     self.walk(part, class, Some(&name));
                 }
+                self.in_macro = around;
                 self.push(class, &name, code);
             }
             "self" => {
@@ -788,6 +820,12 @@ impl Reader {
             }
             _ => self.inner(node, class, def_name),
         }
+    }
+
+    fn on_side(&mut self, class_side: bool, walk: impl FnOnce(&mut Self)) {
+        let around = std::mem::replace(&mut self.class_side, class_side);
+        walk(self);
+        self.class_side = around;
     }
 
     /// `INSTANCE = new` and `@instance ||= new`: any code reaches the object.
@@ -878,8 +916,8 @@ impl Reader {
         }
         if def_name.is_none() && CLASS_BODIES.contains(&name) {
             // `Struct.new(:a) do` and `Other.class_eval do` open a class the text does not name.
-            let same = on_self(send);
-            return self.walk(body, if same { class } else { "" }, None);
+            let class = if on_self(send) { class } else { "" };
+            return self.on_side(name == "class_methods", |r| r.walk(body, class, None));
         }
         let mut code = Code::of(body, def_name.unwrap_or(""));
         if let Some(parameters) = node.child_node(1) {
@@ -902,8 +940,10 @@ impl Reader {
         {
             self.unnamed(Group::Thread, class, code.clone());
         }
-        if def_name.is_none() && !runs_no_method(name) {
-            self.unnamed(Group::Callback, class, code);
+        if (def_name.is_none() || self.in_macro) && !runs_no_method(name) {
+            // `base.after_save { }`: the text does not name the class.
+            let same = def_name.is_none() && on_self(send);
+            self.unnamed(Group::Callback, if same { class } else { "" }, code);
         }
         self.walk(body, class, def_name);
     }
@@ -991,6 +1031,23 @@ impl Reader {
                 code.read(part, def_name.unwrap_or(""));
             }
             self.unnamed(Group::Thread, class, code);
+        }
+        // `base.after_save :forget`, or a macro of the project's own that calls `after_save`.
+        if (self.in_macro || def_name.is_none() && !on_self(node)) && !runs_no_method(name) {
+            let mut named = Vec::new();
+            // `%i[forget].each { |name| after_save name }`.
+            let listed = node.child_node(0).filter(|r| r.ty == "array");
+            let arguments = node.children.iter().skip(2).filter_map(Value::node);
+            for a in listed.into_iter().chain(arguments) {
+                names_in(a, &mut named);
+            }
+            if !named.is_empty() {
+                let code = Code {
+                    own_calls: named,
+                    ..Code::default()
+                };
+                self.unnamed(Group::Callback, "", code);
+            }
         }
         if !on_self(node) && !matches!(name, "alias_method" | "define_method") {
             return;
@@ -1242,6 +1299,7 @@ impl Program {
             }
             if body.code.calls.iter().any(|c| !only_asks(c)) {
                 row.far.push(HOOK);
+                row.far.push(OTHERS);
             }
             if body.code.calls.iter().any(|c| changes_a_list(c)) {
                 row.near.push(CALLBACKS);
@@ -1341,9 +1399,17 @@ impl Program {
     /// Whether the call, as `Code::step` notes it, hands `self` to a method of a library, which may
     /// call any method of it.
     fn to_a_library(&self, called: &str) -> bool {
-        called.strip_prefix(HANDED).is_some_and(|name| {
-            !runs_nothing(name) && !self.names.contains(name) && !self.class_ends.contains(name)
-        })
+        let handed = called.strip_prefix(HANDED);
+        let Some((on, name)) = handed.and_then(|c| c.split_once('.')) else {
+            return false;
+        };
+        // `Row.new(self)` runs a method of the project where Row is a class of it. The text does
+        // not say which class another value has.
+        let project = match on {
+            "self" => runs_nothing(name) || self.names.contains(name),
+            _ => self.class_ends.contains(on) && (name == "new" || self.names.contains(name)),
+        };
+        !project && !only_asks(name)
     }
 
     /// Whether `initialize` may go on after the method.
@@ -1427,6 +1493,12 @@ impl Program {
             }
             out
         };
+        let mut others = empty();
+        for (group, class, name) in &self.groups {
+            if leaks && *group == Group::Callback && apart.contains(class) {
+                add(&mut others, &self.far[name]);
+            }
+        }
         // The caller of a method holds the object, so its block may do anything to it.
         let mut groups = [
             gather(Group::Block, true),
@@ -1434,6 +1506,7 @@ impl Program {
             gather(Group::Callback, leaks),
             gather(Group::Hook, leaks),
             empty(),
+            others,
         ];
         for (class, names) in &self.defined {
             if apart.contains(class) {
@@ -1545,7 +1618,7 @@ impl Program {
         }
         out.extend(code.others.iter().cloned());
         if code.calls.iter().any(|c| !only_asks(c)) {
-            set[0] |= 1 << HOOK;
+            set[0] |= 1 << HOOK | 1 << OTHERS;
         }
         for name in &code.calls {
             match self.far.get(name) {
