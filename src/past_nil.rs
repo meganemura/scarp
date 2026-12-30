@@ -9,7 +9,9 @@
 //! method too, the call stays untyped, as without the flag.
 //!
 //! The call is typed as the ordinary rule types it on the other classes, so an argument that their
-//! method does not take is reported beside the nil.
+//! method does not take is reported beside the nil. The rest of the code then reads the type as it
+//! reads any other: `(user.die if name.nil?; name.size)` is no longer refused for the nil of `name`
+//! where `die` never returns. So the diagnostics with the flag do not hold all the ones without it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
