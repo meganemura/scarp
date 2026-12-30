@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `scarp check --past-nil` gives a call that is refused for a nil the type of the other classes, so what follows it is checked: `user.name.upcsae` with `User?` names the nil and the misspelled method. Without the flag nothing changes
+
 ## [0.4.12] - 2026-12-30
 
 ### Fixed
