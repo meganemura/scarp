@@ -758,9 +758,6 @@ impl<'n> Refusal<'_, 'n> {
         for e in &outcome.errors {
             let Some(new) = place(e) else { continue };
             if new == self.own {
-                if outcome.nil_alone.contains(&new.0) {
-                    continue;
-                }
                 return Verdict::Wrong;
             }
             if !against(&e.kind) {
@@ -802,9 +799,11 @@ impl<'n> Refusal<'_, 'n> {
                             .and_then(|b| b.loc.expression)
                             .is_some_and(|b| within(new.0, b) && !within(self.own.0, b))
                 });
-                // A tool that knows more than the types may see that a nil does not come, as in
-                // `rows.reject(&:nil?)`, and the refusal would keep it from asking.
-                if outcome.nil_alone.contains(&new.0) || nested && on_nil(&e.kind) {
+                // The refused call is right. That a later one may meet a nil is another refusal, and
+                // this one would keep a tool that sees no nil there from saying so, as in
+                // `at(x).map(&:note).reject(&:nil?).map(&:upcase)`.
+                let later = call != self.call && outcome.nil_alone.contains(&new.0);
+                if later || nested && on_nil(&e.kind) {
                     continue;
                 }
                 return Verdict::Wrong;

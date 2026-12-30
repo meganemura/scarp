@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 120] = [
+const CHOICES: [(&str, bool); 121] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -197,10 +197,10 @@ const CHOICES: [(&str, bool); 120] = [
         "v = box.at(x); w = (v.upcase rescue nil); w || v.abs",
         false,
     ),
-    // A tool that knows more than the types may rule a nil out, so it says nothing here.
+    // The refused call is right, and a nil that a later one may meet is another matter.
     ("box.all(x).first.upcase", false),
     ("box.all(x).first.nope", true),
-    ("box.all(x)[0, 2].map(&:upcase)", false),
+    ("box.all(x)[0, 2].map(&:upcase)", true),
     (
         "box.all(x).map { |one| c ? one : nil }.compact.map(&:upcase)",
         false,
@@ -213,12 +213,13 @@ const CHOICES: [(&str, bool); 120] = [
         "v = box.all(x); return if v.empty?; v.max_by(&:size).upcase",
         false,
     ),
-    ("box.maybe(x).upcase", false),
-    ("box.some(box.maybe(x))", false),
+    ("box.maybe(x).upcase", true),
+    ("box.maybe(x).upcase.nope", true),
+    ("box.some(box.maybe(x))", true),
     ("box.maybe(x).nope", true),
     ("v = box.all(x); v.max_by(&:size).nope", true),
     ("box.all(x).map { |one| c ? one : nil }.map(&:nope)", true),
-    ("box.pair(1, box.maybe(x))", false),
+    ("box.pair(1, box.maybe(x))", true),
     ("box.held(text: box.all(x).max_by(&:size)).abs", false),
     // Here a nil is all that comes.
     ("box.none(x).upcase", true),

@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `scarp check --every-overload` leaves a refusal out where another overload is right but for a nil among the values, as in `rows_at(x).map(&:note).reject(&:nil?).map(&:upcase)`: a tool that knows more than the types may rule the nil out. A method that the other values lack too is still refused
+- `scarp check --every-overload` leaves a refusal out where another overload makes the refused call right and a later call in the chain may only meet a nil, as in `rows_at(x).map(&:note).reject(&:nil?).map(&:upcase)`. A method that the other values lack too is still refused
 - `scarp check --every-overload` takes two arguments for one value only where they read the same local or are the same literal. A call may give another value each time: `at(rows.shift).abs; at(rows.shift).upcase` is no longer refused
 - `scarp check --every-overload` weighs the overloads of `Array(x)` too, so an element of it is as untyped as `x`
 
