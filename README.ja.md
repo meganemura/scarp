@@ -79,6 +79,8 @@ Steep と同様に、ファイルを明示すると `--group`、`--no-type-check
 
 `--format=json` は、Steep を自分のプロセスで動かしている道具のための出力です。
 形式は [docs/json-output.md](docs/json-output.md) にあります。
+Steep と違う結果を出すフラグの一覧は [docs/extensions.md](docs/extensions.md) にあります。
+どのフラグも、付けない限り働きません。
 
 core と stdlib のシグネチャは、プロジェクトのロックファイルで指定した rbs gem (4.2.0、4.3.0、4.4.0 のいずれか) から読みます。
 rbs の指定がなければ 4.3.0 を使います。

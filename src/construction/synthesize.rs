@@ -69,6 +69,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
     /// and `StandardError` there. A panic of the port itself is reported
     /// the same way, as a `RuntimeError`, rather than ending the check.
     pub fn synthesize(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
+        match crate::every_overload::assumed(node) {
+            Some(ty) if node.ty == crate::every_overload::ELEMENT => Pair::new(ty, self.clone()),
+            Some(ty) => self.synthesize_any(node, None, condition).with_type(ty),
+            None => self.synthesize_any(node, hint, condition),
+        }
+    }
+
+    fn synthesize_any(&self, node: &'a Node, hint: Option<&Ty>, condition: bool) -> Pair<'c, 'a> {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.synthesize_node(node, hint, condition)
         }));
@@ -225,6 +233,9 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
             "super" => self.synthesize_super(node, hint),
 
+            "def" | "defs" if crate::every_overload::passes_over(node) => {
+                self.add_typing(node, Ty::Any)
+            }
             "def" => self.synthesize_def(node),
 
             "defs" => self.synthesize_defs(node),
