@@ -44,13 +44,20 @@ fn scope(root: &Node, found: &mut Writes) {
             "def" | "args" | "arg" | "begin" | "lvar" | "lvasgn" | "ivar" | "self" | "int"
             | "float" | "str" | "sym" | "true" | "false" | "nil" | "const" | "cbase" | "array"
             | "hash" | "pair" | "return" => {}
+            // Passing arguments can write the local indirectly, even through
+            // an alias or a reflective call such as send(:eval, code).
             "send"
-                if !matches!(
-                    node.children[1].sym(),
-                    Some(
-                        "binding" | "eval" | "instance_eval" | "class_eval" | "local_variable_set"
-                    )
-                ) => {}
+                if node.children.len() == 2
+                    && !matches!(
+                        node.children[1].sym(),
+                        Some(
+                            "binding"
+                                | "eval"
+                                | "instance_eval"
+                                | "class_eval"
+                                | "local_variable_set"
+                        )
+                    ) => {}
             // A call such as ["x", 1].first can carry the union of all elements.
             // Only bind values whose class is known from the literal itself.
             "match_pattern"
