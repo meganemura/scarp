@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.13] - 2026-12-31
 
 ### Added
 
@@ -19,6 +19,7 @@
 - Below a `respond_to?` or a `defined?`, `scarp check --every-overload` leaves out a refusal only of the name that the test asks for. `rows_at(x).map { |row| row.nmae } if x.respond_to?(:each)` is refused
 - `scarp check --every-overload` follows code that tells one value from a list by its class: `x.is_a?(Integer) ? find(x).name : find(x).map(&:name)` is no longer refused, and a mistake behind `return rows.map(&:name) if rows.is_a?(Array)` is found
 - `scarp check --every-overload` finds the overloads of five and more calls joined in one expression
+- `scarp check --every-overload` continues typing past a union receiver that some members do not answer, without treating speculative calls as evidence for another choice, so mistakes past a branch-wrapped list (`v = [v] unless ids.is_a?(Array); v.map { |o| o.names.frist }`) are reported at the mistake
 
 ## [0.4.12] - 2026-12-30
 
