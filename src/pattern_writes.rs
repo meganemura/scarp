@@ -51,7 +51,17 @@ fn scope(root: &Node, found: &mut Writes) {
                         "binding" | "eval" | "instance_eval" | "class_eval" | "local_variable_set"
                     )
                 ) => {}
-            "match_pattern" if node.child_node(1).is_some_and(|p| p.ty == "match_var") => {
+            // A call such as ["x", 1].first can carry the union of all elements.
+            // Only bind values whose class is known from the literal itself.
+            "match_pattern"
+                if node.child_node(1).is_some_and(|p| p.ty == "match_var")
+                    && node.child_node(0).is_some_and(|v| {
+                        matches!(
+                            v.ty,
+                            "int" | "float" | "str" | "sym" | "true" | "false" | "nil"
+                        )
+                    }) =>
+            {
                 direct.push(std::ptr::from_ref(node));
                 pending.extend(node.child_node(0));
                 continue;
