@@ -17,6 +17,10 @@ fn a_local_takes_the_type_of_the_matched_value() {
         r#"v = 1; "xyz" in v; v.upcase"#,
         r#"v = 1; "xyz" => v; v = 1; v.upcase"#,
         r#"v = 1; /(?<v>.+)/ =~ "xyz"; v.upcase"#,
+        r#"1 => v; ["s"] => [v]; v.upcase"#,
+        r#"1 => v; "s" in v; v.upcase"#,
+        r#"1 => v; /(?<v>.+)/ =~ "s"; v.upcase"#,
+        r#"1 => v; "s" => v; v.upcase"#,
     ];
     let source: String = cases
         .iter()
@@ -55,7 +59,11 @@ fn a_local_takes_the_type_of_the_matched_value() {
                     format!("p.rb:{}:", i + 1)
                 };
                 let reported = text.lines().any(|line| line.starts_with(&place));
-                assert_eq!(reported, i >= 2 || (i == 1) == enabled, "{text}");
+                assert_eq!(
+                    reported,
+                    (2..6).contains(&i) || i == usize::from(enabled),
+                    "{text}"
+                );
             }
         }
     }

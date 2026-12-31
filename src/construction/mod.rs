@@ -87,6 +87,7 @@ pub struct Shared<'a> {
     pub sub: &'a Subtyping<'a>,
     pub check: RefCell<Check<'a>>,
     pub source: &'a Source,
+    pattern_writes: std::cell::OnceCell<crate::pattern_writes::Writes>,
     pub constant_resolver: &'a ConstantResolver<'a>,
 }
 
@@ -205,6 +206,7 @@ pub fn type_check_with_cursors<'a>(
     let shared = Shared {
         sub,
         check: RefCell::new(check),
+        pattern_writes: std::cell::OnceCell::new(),
         source,
         constant_resolver,
     };

@@ -224,7 +224,13 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
 
             "match_pattern"
                 if crate::pattern_writes::enabled()
-                    && node.child_node(1).is_some_and(|p| p.ty == "match_var") =>
+                    && self
+                        .shared
+                        .pattern_writes
+                        .get_or_init(|| {
+                            crate::pattern_writes::writes(self.source().node.as_deref())
+                        })
+                        .contains(&std::ptr::from_ref(node)) =>
             {
                 let value = node.child_node(0).expect("rightward value");
                 let target = node.child_node(1).expect("rightward target");
