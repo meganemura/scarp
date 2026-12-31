@@ -21,63 +21,48 @@ pub(crate) type Writes = HashSet<*const Node>;
 
 pub(crate) fn writes(root: Option<&Node>) -> Writes {
     let mut found = Writes::new();
-    if let Some(node) = root {
-        scope(node, &mut found);
+    let Some(root) = root else { return found };
+    if let Some(write) = before_final_call(root) {
+        found.insert(std::ptr::from_ref(write));
+    }
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if node.ty == "def"
+            && let Some(write) = node.child_node(2).and_then(before_final_call)
+        {
+            found.insert(std::ptr::from_ref(write));
+        }
+        pending.extend(each_child_node(node));
     }
     found
 }
 
-// Only straight-line code has one path from a write to a read. In particular,
-// a block may write a captured local, and the receiver of a singleton method
-// definition runs in the surrounding scope. Keep Steep's rules for either.
-// Ordinary method bodies start their own scope even in a class or a block.
-fn scope(root: &Node, found: &mut Writes) {
-    let mut pending = vec![root];
-    let mut direct = Vec::new();
-    let mut simple = true;
-    while let Some(node) = pending.pop() {
-        match node.ty {
-            "def" if !std::ptr::eq(node, root) => {
-                scope(node, found);
-                continue;
-            }
-            "def" | "args" | "arg" | "begin" | "lvar" | "lvasgn" | "ivar" | "self" | "int"
-            | "float" | "str" | "sym" | "true" | "false" | "nil" | "const" | "cbase" | "array"
-            | "hash" | "pair" | "return" => {}
-            // Passing arguments can write the local indirectly, even through
-            // an alias or a reflective call such as send(:eval, code).
-            "send"
-                if node.children.len() == 2
-                    && !matches!(
-                        node.children[1].sym(),
-                        Some(
-                            "binding"
-                                | "eval"
-                                | "instance_eval"
-                                | "class_eval"
-                                | "local_variable_set"
-                        )
-                    ) => {}
-            // A call such as ["x", 1].first can carry the union of all elements.
-            // Only bind values whose class is known from the literal itself.
-            "match_pattern"
-                if node.child_node(1).is_some_and(|p| p.ty == "match_var")
-                    && node.child_node(0).is_some_and(|v| {
-                        matches!(
-                            v.ty,
-                            "int" | "float" | "str" | "sym" | "true" | "false" | "nil"
-                        )
-                    }) =>
-            {
-                direct.push(std::ptr::from_ref(node));
-                pending.extend(node.child_node(0));
-                continue;
-            }
-            _ => simple = false,
-        }
-        pending.extend(each_child_node(node));
+// Keep the new type local to the call it explains. An intervening statement
+// can rebind the name, even indirectly. Passing it through an array or call
+// can also widen a different value, as in ["s", x].first.
+fn before_final_call(body: &Node) -> Option<&Node> {
+    if body.ty != "begin" {
+        return None;
     }
-    if simple {
-        found.extend(direct);
+    let [.., write, call] = body.children.as_slice() else {
+        return None;
+    };
+    let write = write.node()?;
+    let call = call.node()?;
+    if write.ty != "match_pattern" || call.ty != "send" || call.children.len() != 2 {
+        return None;
     }
+    let target = write.child_node(1)?;
+    let receiver = call.child_node(0)?;
+    if target.ty != "match_var"
+        || receiver.ty != "lvar"
+        || target.children[0].sym()? != receiver.children[0].sym()?
+    {
+        return None;
+    }
+    matches!(
+        write.child_node(0)?.ty,
+        "int" | "float" | "str" | "sym" | "true" | "false" | "nil"
+    )
+    .then_some(write)
 }

@@ -29,6 +29,9 @@ fn a_local_takes_the_type_of_the_matched_value() {
         r#"v = "s"; 1 => v; send(:eval, "v='s'"); v.upcase"#,
         r#"v = "s"; 1 => v; __send__(:eval, "v='s'"); v.upcase"#,
         r#"v = "s"; 1 => v; method(:eval).call("v='s'"); v.upcase"#,
+        r#"1 => v; ["s", v].first.upcase"#,
+        r#"1 => v; y = ["s", v].first; y.upcase"#,
+        r#"1 => v; v = ["s", v].first; v.upcase"#,
     ];
     let source: String = cases
         .iter()
