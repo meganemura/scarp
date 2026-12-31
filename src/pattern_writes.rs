@@ -27,41 +27,40 @@ pub(crate) fn writes(root: Option<&Node>) -> Writes {
     found
 }
 
-// A later pattern may replace the local with a different type. Its write
-// is invisible to Steep. Do not leave an earlier type behind in that case.
-// Blocks can share locals with their enclosing method.
+// Only straight-line code has one path from a write to a read. In particular,
+// a block may write a captured local, and the receiver of a singleton method
+// definition runs in the surrounding scope. Keep Steep's rules for either.
+// Ordinary method bodies start their own scope even in a class or a block.
 fn scope(root: &Node, found: &mut Writes) {
     let mut pending = vec![root];
     let mut direct = Vec::new();
-    let mut other = HashSet::new();
-    let mut captures = false;
+    let mut simple = true;
     while let Some(node) = pending.pop() {
         match node.ty {
-            "def" | "defs" | "class" | "module" | "sclass" if !std::ptr::eq(node, root) => {
+            "def" if !std::ptr::eq(node, root) => {
                 scope(node, found);
                 continue;
             }
-            "match_pattern" => {
-                if let Some(target) = node.child_node(1).filter(|p| p.ty == "match_var") {
-                    direct.push((node, target.children[0].sym()));
-                    pending.extend(node.child_node(0));
-                    continue;
-                }
+            "def" | "args" | "arg" | "begin" | "lvar" | "lvasgn" | "ivar" | "self" | "int"
+            | "float" | "str" | "sym" | "true" | "false" | "nil" | "const" | "cbase" | "array"
+            | "hash" | "pair" | "return" => {}
+            "send"
+                if !matches!(
+                    node.children[1].sym(),
+                    Some(
+                        "binding" | "eval" | "instance_eval" | "class_eval" | "local_variable_set"
+                    )
+                ) => {}
+            "match_pattern" if node.child_node(1).is_some_and(|p| p.ty == "match_var") => {
+                direct.push(std::ptr::from_ref(node));
+                pending.extend(node.child_node(0));
+                continue;
             }
-            "match_var" => {
-                other.insert(node.children[0].sym());
-            }
-            // The parser keeps the regexp but no list of capture names.
-            "match_with_lvasgn" => captures = true,
-            _ => {}
+            _ => simple = false,
         }
         pending.extend(each_child_node(node));
     }
-    if !captures {
-        for (node, name) in direct {
-            if !other.contains(&name) {
-                found.insert(std::ptr::from_ref(node));
-            }
-        }
+    if simple {
+        found.extend(direct);
     }
 }

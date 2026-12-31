@@ -21,6 +21,9 @@ fn a_local_takes_the_type_of_the_matched_value() {
         r#"1 => v; "s" in v; v.upcase"#,
         r#"1 => v; /(?<v>.+)/ =~ "s"; v.upcase"#,
         r#"1 => v; "s" => v; v.upcase"#,
+        r#"1 => v; 1.times { v = "s"; v.upcase }"#,
+        r#"1 => v; ["s"].each { |s| v = s; v.upcase }"#,
+        r#"1 => v; def (begin; ["s"] => [v]; Object; end).foo; end; v.upcase"#,
     ];
     let source: String = cases
         .iter()
