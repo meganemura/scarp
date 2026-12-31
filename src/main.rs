@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results] [--values]] [--with-fixes] [--exact-joins] [--every-overload] [--split-arguments] [--narrow-values] [--past-nil] [--untyped-answers=NAME:TYPE,...] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp coverage [--format=code|json] [OPTION OF check]... [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
+const USAGE: &str = "usage: scarp check [--steepfile=PATH] [--group=TARGET[.GROUP]] [--[no-]type-check] [--validate=skip|group|project|library] [--with-expectations[=PATH]] [--save-expectations[=PATH]] [--severity-level=LEVEL] [--jobs=N] [--format=code|github] [--format=json [--output=PATH] [--calls] [--results] [--values]] [--with-fixes] [--exact-joins] [--every-overload] [--split-arguments] [--narrow-values] [--past-nil] [--pattern-writes] [--untyped-answers=NAME:TYPE,...] [FILE...]\n       scarp check [--severity-level=LEVEL] [--format=code|github] -e EXPRESSION [-e EXPRESSION]...\n       scarp coverage [--format=code|json] [OPTION OF check]... [FILE...]\n       scarp stats [--steepfile=PATH] [--format=csv] [--jobs=N]\n       scarp serve [--steepfile=PATH]\n       scarp rbs-dump FILE...\n       scarp rbs-definitions --rbs-dir DIR [--lib NAME[:VERSION]]... [--sig PATH]... [--errors]\n       scarp ruby-dump FILE...\n       scarp steep-types CORE_DIR CASES\n       scarp steep-subtyping --rbs-dir DIR [--sig PATH]... --cases FILE\n       scarp steep-shapes --rbs-dir DIR [--sig PATH]... [--cases FILE] [--time]\n       scarp steep-annotations CORE_DIR FILE...\n       scarp steep-diagnostics SIGNATURE CASES\n       scarp steep-typecheck --rbs-dir DIR [--sig PATH]... [--lib NAME]... FILE...";
 
 /// A check makes and drops small values all the time, and glibc's allocator was about 30% of its
 /// instructions. The library leaves the choice to the program that links it.
@@ -51,6 +51,7 @@ fn main() -> ExitCode {
                 split_arguments: false,
                 narrow_values: false,
                 past_nil: false,
+                pattern_writes: false,
                 untyped_answers: Default::default(),
                 selection: scarp::check::FileSelection::default(),
             };
@@ -147,6 +148,8 @@ fn main() -> ExitCode {
                     options.narrow_values = true;
                 } else if arg == scarp::past_nil::FLAG {
                     options.past_nil = true;
+                } else if arg == scarp::pattern_writes::FLAG {
+                    options.pattern_writes = true;
                 } else if let Some(v) = arg.strip_prefix(scarp::untyped_answers::FLAG) {
                     match scarp::untyped_answers::parse(v) {
                         Some(answers) => options.untyped_answers = answers,

@@ -222,6 +222,17 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                 }
             }
 
+            "match_pattern"
+                if crate::pattern_writes::enabled()
+                    && node.child_node(1).is_some_and(|p| p.ty == "match_var") =>
+            {
+                let value = node.child_node(0).expect("rightward value");
+                let target = node.child_node(1).expect("rightward target");
+                let pair = self.synthesize(value, None, false);
+                let write = pair.constr.lvasgn(target, pair.ty());
+                write.constr.add_typing(node, Ty::Nil)
+            }
+
             "match_with_lvasgn" => {
                 for child in each_child_node(node) {
                     self.synthesize(child, None, false);
