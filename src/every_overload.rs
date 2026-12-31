@@ -1410,7 +1410,11 @@ pub(crate) fn leave_out(
                         || c.beside
                             .with
                             .iter()
-                            .any(|e| sure(e, outcome, fits) && is_answered(root, tried, e, met))
+                            .any(|e| {
+                                (!matches!(e.kind, Kind::NoMethod { .. })
+                                    || sure(e, outcome, fits))
+                                    && is_answered(root, tried, e, met)
+                            })
                     {
                         return None;
                     }
