@@ -130,6 +130,7 @@ const NO_DEF: Range = Range {
 
 thread_local! {
     static PASSING_NIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PASSING_UNSURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SETTLED: RefCell<Option<Rc<Settled>>> = const { RefCell::new(None) };
     static READING: RefCell<Option<Reading>> = const { RefCell::new(None) };
     static ASSUMED: RefCell<HashMap<usize, Ty>> = RefCell::new(HashMap::new());
@@ -263,6 +264,9 @@ pub(crate) fn member(node: &Node, method: &Entry, source: &[u8], results: usize)
 
 /// A call on a receiver of a known type, and which of its arguments have one.
 pub(crate) fn met(node: &Node, known: Vec<bool>) {
+    if PASSING_UNSURE.with(std::cell::Cell::get) {
+        return;
+    }
     if let Some(range) = call_range(node) {
         reading(|r| r.met.insert(range, known));
     }
@@ -326,6 +330,20 @@ pub(crate) fn passing_nil<T>(f: impl FnOnce() -> T) -> T {
 
 pub(crate) fn passes_nil() -> bool {
     PASSING_NIL.with(std::cell::Cell::get)
+}
+
+/// Runs `f` while typing past a refusal that some members of a union receiver do not answer.
+/// Calls typed inside are speculative continuations, not evidence that another choice answered
+/// them.
+pub(crate) fn passing_unsure<T>(f: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            PASSING_UNSURE.with(|p| p.set(self.0));
+        }
+    }
+    let _before = Before(PASSING_UNSURE.with(|p| p.replace(true)));
+    f()
 }
 
 /// Notes a place where nothing that a value may be answers a method.
@@ -916,7 +934,13 @@ fn answers(root: &Node, outcome: &Outcome, error: &RubyDiagnostic, by: &Met) -> 
 }
 
 impl<'n> Refusal<'_, 'n> {
-    fn verdict(&self, outcome: &Outcome, choice: &Choice, start: &Outcome) -> Verdict {
+    fn verdict(
+        &self,
+        outcome: &Outcome,
+        choice: &Choice,
+        start: &Outcome,
+        fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
+    ) -> Verdict {
         // The refused call itself may still meet a nil.
         if outcome.nil_passed.contains(&self.own.0) {
             return Verdict::Wrong;
@@ -981,7 +1005,7 @@ impl<'n> Refusal<'_, 'n> {
                 || self.runs_first(&to, new.0)
                 || self.shares(&to, &e.kind, outcome, choice)
             {
-                if call == self.call {
+                if call == self.call && sure(e, outcome, fits) {
                     return Verdict::Wrong;
                 }
                 beside.with.push(e.clone());
@@ -1335,7 +1359,7 @@ pub(crate) fn leave_out(
             let verdict = if own.is_some_and(|p| !p.settled) {
                 Verdict::Wrong
             } else {
-                refusal.verdict(outcome, &choice, from)
+                refusal.verdict(outcome, &choice, from, fits)
             };
             if let Verdict::Right(mut beside) = verdict
                 && agrees(outcome, variables, &refusal.reach, source, fits)
@@ -1380,12 +1404,13 @@ pub(crate) fn leave_out(
             candidates
                 .into_iter()
                 .filter_map(|mut c| {
-                    let met = &tried.iter().find(|(t, _)| *t == c.choice)?.1.met;
+                    let outcome = &tried.iter().find(|(t, _)| *t == c.choice)?.1;
+                    let met = &outcome.met;
                     if c.beside.known.iter().any(|p| answered.contains(p))
                         || c.beside
                             .with
                             .iter()
-                            .any(|e| is_answered(root, tried, e, met))
+                            .any(|e| sure(e, outcome, fits) && is_answered(root, tried, e, met))
                     {
                         return None;
                     }

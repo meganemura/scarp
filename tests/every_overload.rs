@@ -516,3 +516,36 @@ fn a_refusal_stands_at_the_call_that_no_overload_makes_right() {
         "{document}"
     );
 }
+
+/// A value wrapped into a list in one branch keeps its refusal for a mistake past the unsure
+/// member lookup, while the right use stays silent.
+#[test]
+fn a_refusal_past_an_unsure_union_receiver_stays() {
+    let bodies = [
+        // Right use stays silent.
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| one.chars.first }",
+        // Misspelled call past the unsure union receiver (`Integer | Array[Integer]` lacks `chars`).
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| one.chars.frist }",
+        // Wrong argument past the unsure union receiver.
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| box.some(one.size) }",
+        // Direct read through `first` past the wrap.
+        "v = box.all(x); v = [v] unless x.is_a?(String); one = v.first; return unless one; one.chars.frist",
+    ];
+    let Some(document) = check(
+        "every-overload-wrap",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    assert_eq!(refused(&document), [1, 2, 3], "{document}");
+    assert!(
+        document.contains("Type `::Array[::String]` does not have method `frist`"),
+        "{document}"
+    );
+    assert!(
+        document
+            .contains("Cannot pass a value of type `::Integer` as an argument of type `::String`"),
+        "{document}"
+    );
+}

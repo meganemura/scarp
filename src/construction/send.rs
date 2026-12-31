@@ -536,6 +536,78 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         Some(pair)
     }
 
+    /// The call on the members of a union receiver that answer the method, where some do not and
+    /// `every_overload` leaves the refusal out as unsure. Without this, the rest of the chain has
+    /// no type and a mistake behind it goes unread.
+    #[allow(clippy::too_many_arguments)]
+    fn past_unsure(
+        &self,
+        node: &'a Node,
+        interface: &crate::types::shape::Shape,
+        receiver: Option<&'a Node>,
+        receiver_type: &Ty,
+        method_name: &str,
+        arguments: &[&'a Node],
+        block_params: Option<&'a Node>,
+        block_body: Option<&'a Node>,
+        tapp: Option<(&'a TypeComment, &'a Node)>,
+        hint: Option<&Ty>,
+    ) -> Option<Pair<'c, 'a>> {
+        if !crate::every_overload::in_reading() {
+            return None;
+        }
+        let Ty::Union(members) = receiver_type else {
+            return None;
+        };
+        let private = receiver.is_none_or(|r| r.ty == "self");
+        let answering: Vec<Ty> = members
+            .iter()
+            .filter(|m| {
+                self.calculate_interface(m, private)
+                    .is_some_and(|i| i.methods.get(method_name, self.hierarchy()).is_some())
+            })
+            .cloned()
+            .collect();
+        if answering.is_empty() || answering.len() == members.len() {
+            return None;
+        }
+        let rest = Self::union_type(answering);
+        let known = self.calculate_interface(&rest, private)?;
+        known.methods.get(method_name, self.hierarchy())?;
+        let pair = crate::every_overload::passing_unsure(|| {
+            self.type_send_interface(
+                node,
+                &known,
+                receiver,
+                &rest,
+                method_name,
+                arguments,
+                block_params,
+                block_body,
+                tapp,
+                hint,
+            )
+        });
+        let error = RubyDiagnostic::new(
+            node,
+            Kind::NoMethod {
+                ty: interface.ty.clone(),
+                method: method_name.to_string(),
+            },
+        );
+        self.add_error(error.clone());
+        let mut call = MethodCall::no_method(
+            node,
+            self.context.call_context.clone(),
+            method_name,
+            receiver_type.clone(),
+            error,
+        );
+        call.return_type = pair.ty();
+        self.typing.add_call(node, call);
+        Some(pair)
+    }
+
     /// `type_send_interface(node, interface:, receiver:, receiver_type:,
     /// method_name:, arguments:, block_params:, block_body:, tapp:, hint:)`.
     #[allow(clippy::too_many_arguments)]
@@ -576,6 +648,20 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let Some(method) = chosen.or_else(|| interface.methods.get(method_name, self.hierarchy()))
         else {
             if let Some(pair) = self.past_nil(
+                node,
+                interface,
+                receiver,
+                receiver_type,
+                method_name,
+                arguments,
+                block_params,
+                block_body,
+                tapp,
+                hint,
+            ) {
+                return pair;
+            }
+            if let Some(pair) = self.past_unsure(
                 node,
                 interface,
                 receiver,
