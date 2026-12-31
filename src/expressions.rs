@@ -25,6 +25,7 @@ pub fn run(project: &Steepfile, options: &Options) -> Result<i32, String> {
     crate::every_overload::enable(options.every_overload, options.split_arguments);
     crate::narrow_values::enable(options.narrow_values);
     crate::past_nil::enable(options.past_nil);
+    crate::pattern_writes::enable(options.pattern_writes);
     crate::untyped_answers::enable(&options.untyped_answers);
     let TargetLoad::Loaded(env) = load_target(&project, 0, &crate::check::library_sources()?)?
     else {

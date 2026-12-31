@@ -56,6 +56,8 @@ pub struct Options {
     pub narrow_values: bool,
     /// `past_nil::FLAG`: the type of a call that is refused for a nil alone. Off by default.
     pub past_nil: bool,
+    /// Track a rightward assignment to one local variable. Off by default.
+    pub pattern_writes: bool,
     /// `untyped_answers::FLAG`: what a call by a name on an untyped value gives. None by default.
     pub untyped_answers: crate::untyped_answers::Answers,
     pub selection: FileSelection,
@@ -714,6 +716,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     crate::every_overload::enable(options.every_overload, options.split_arguments);
     crate::narrow_values::enable(options.narrow_values);
     crate::past_nil::enable(options.past_nil);
+    crate::pattern_writes::enable(options.pattern_writes);
     if options.narrow_values {
         crate::narrow_values::count_writes(
             ruby_paths(&project)
