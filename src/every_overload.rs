@@ -858,12 +858,15 @@ fn asked_first(path: &[&Node], kind: &Kind, source: &[u8]) -> bool {
 
 /// What one typing under a choice gives.
 struct Outcome {
+    // A single typing can be tried for every refusal in a large literal.
+    // Resolve its refused calls once, not by walking the tree for each try.
+    calls: HashSet<Range>,
     errors: Vec<RubyDiagnostic>,
     exhausted: bool,
     chosen: Vec<Chosen>,
     wanted: Vec<(Range, Ty)>,
-    met: Met,
-    ran: HashMap<Range, Reach>,
+    met: Rc<Met>,
+    ran: Rc<HashMap<Range, Reach>>,
     nil_passed: HashSet<Range>,
     lacking: HashSet<Range>,
     parted: Vec<Parted>,
@@ -941,8 +944,14 @@ impl<'n> Refusal<'_, 'n> {
         start: &Outcome,
         fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
     ) -> Verdict {
-        // The refused call itself may still meet a nil.
-        if outcome.nil_passed.contains(&self.own.0) {
+        // The refused call itself may still meet a nil. The nil is noted at the
+        // argument or the receiver, and an unresolved overload is noted at the
+        // whole call, so a nil inside the refused place counts as well.
+        if outcome
+            .nil_passed
+            .iter()
+            .any(|passed| within(*passed, self.own.0))
+        {
             return Verdict::Wrong;
         }
         // Behind `return v.first if v.is_a?(Array)` no list is left, so one has nothing to say there.
@@ -957,14 +966,18 @@ impl<'n> Refusal<'_, 'n> {
         {
             return Verdict::Wrong;
         }
+        // If this refusal remains, no other diagnostic can rescue the
+        // choice. Check that before tracing the paths of earlier errors.
+        if outcome.errors.iter().any(|e| {
+            e.location == Some(self.own.0) && e.diagnostic_code() == self.own.1
+        }) {
+            return Verdict::Wrong;
+        }
         let mut beside = Beside::default();
         for e in &outcome.errors {
             let Some(new) = place(e) else { continue };
             // A part whose typing stopped says nothing of the rest.
             if matches!(e.kind, Kind::UnexpectedError { .. }) && !self.first.contains(&new) {
-                return Verdict::Wrong;
-            }
-            if new == self.own {
                 return Verdict::Wrong;
             }
             if !against(&e.kind) {
@@ -1323,7 +1336,8 @@ pub(crate) fn leave_out(
                 .iter()
                 .position(|(c, _)| *c == choice)
                 .unwrap_or_else(|| {
-                    let outcome = read(part, &choice, variables, type_check);
+                    let first = tried.first().map(|(_, outcome)| outcome);
+                    let outcome = read(root, part, &choice, variables, first, type_check);
                     tried.push((choice.clone(), outcome));
                     tried.len() - 1
                 });
@@ -1333,13 +1347,8 @@ pub(crate) fn leave_out(
             if outcome.exhausted {
                 continue;
             }
-            let here: HashSet<Range> = outcome
-                .errors
-                .iter()
-                .filter(|e| against(&e.kind))
-                .filter_map(|e| refused_call(root, e))
-                .collect();
-            answered.extend(calls.difference(&here));
+            let here = &outcome.calls;
+            answered.extend(calls.difference(here));
             let reached = here
                 .iter()
                 .filter(|c| meets(**c, refusal.around))
@@ -1486,11 +1495,23 @@ fn is_answered(root: &Node, tried: &[(Choice, Outcome)], error: &RubyDiagnostic,
 
 /// Types a part of the file under a choice.
 fn read(
+    root: &Node,
     part: Range,
     choice: &Choice,
     variables: &Variables,
+    first: Option<&Outcome>,
     type_check: &mut dyn FnMut() -> Vec<RubyDiagnostic>,
 ) -> Outcome {
+    // An overload can change the type of a call without changing which
+    // calls are reachable or which arguments have a known type. Share each
+    // unchanged map with the first reading of this part of the file.
+    fn shared<T: Eq>(value: T, first: Option<&Rc<T>>) -> Rc<T> {
+        match first {
+            Some(map) if **map == value => Rc::clone(map),
+            _ => Rc::new(value),
+        }
+    }
+
     READING.with(|r| {
         *r.borrow_mut() = Some(Reading {
             scope: Some(part),
@@ -1502,12 +1523,17 @@ fn read(
     let errors = type_check();
     let r = READING.with(|r| r.borrow_mut().take()).unwrap_or_default();
     Outcome {
+        calls: errors
+            .iter()
+            .filter(|e| against(&e.kind))
+            .filter_map(|e| refused_call(root, e))
+            .collect(),
         errors,
         exhausted: r.exhausted,
         chosen: r.chosen,
         wanted: r.wanted.into_iter().collect(),
-        met: r.met,
-        ran: r.ran,
+        met: shared(r.met, first.map(|o| &o.met)),
+        ran: shared(r.ran, first.map(|o| &o.ran)),
         nil_passed: r.nil_passed,
         lacking: r.lacking,
         parted: r.parted,
@@ -1583,6 +1609,11 @@ fn agrees(
         }
     }
     held.values().all(|types| {
+        // Repeating the same demand only needs one comparison. Still ask
+        // fits for the pair, even if both types have the same spelling.
+        if types.len() > 2 && types[1..].iter().all(|ty| *ty == types[0]) {
+            return fits(types[0], types[1]);
+        }
         types
             .iter()
             .enumerate()

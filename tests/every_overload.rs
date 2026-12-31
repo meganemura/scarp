@@ -4,8 +4,11 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 161] = [
+const CHOICES: [(&str, bool); 164] = [
     ("box.at(x).upcase", false),
+    ("box.at(*x).upcase", false),
+    ("box.at(*x).nope", true),
+    ("box.at(*[1]).upcase", true),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
     ("v = box.at(x); v.upcase", false),
@@ -548,4 +551,104 @@ fn a_refusal_past_an_unsure_union_receiver_stays() {
             .contains("Cannot pass a value of type `::Integer` as an argument of type `::String`"),
         "{document}"
     );
+}
+
+/// A block pass that is not a symbol stays refused, and a call that no overload
+/// takes stays refused when an argument may be nil. A call that one overload
+/// takes for nil stays silent. A symbol can forward the index to mark or
+/// to the second overload of maybe, but not to id.
+#[test]
+fn a_sure_refusal_stays_when_a_block_or_a_nil_cannot_fit() {
+    let dir = std::env::temp_dir().join(format!("scarp-every-sure-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    write(
+        "Steepfile",
+        "target :app do\n  check \"p.rb\"\n  signature \"p.rbs\"\nend\n",
+    );
+    write(
+        "p.rbs",
+        "class Pair\n  def mixed: (String, String) -> String | (nil, nil) -> nil\nend\nclass Box\n  def find: (untyped) -> (Order | Array[Order])\n  def pick: (untyped) -> Order | (untyped) -> Array[Order]\nend\nclass Order\n  def id: () -> Integer\n  def mark: (Integer) -> Integer\n  def maybe: () -> Integer | (Integer) -> Integer\nend\nclass P\n  def number: (Integer? size) -> untyped\n  def one_pair: (String? text, String? other) -> untyped\n  def question: (String? text) -> untyped\n  def calls: (untyped ids) -> untyped\n  def picks: (untyped ids) -> untyped\nend\n",
+    );
+    write(
+        "p.rb",
+        "class P\n  def number(size)\n    1 + size\n  end\n\n  def one_pair(text, other)\n    Pair.new.mixed(text, other)\n  end\n\n  def question(text)\n    /a/.match?(text)\n  end\n\n  def calls(ids)\n    wanted = Box.new.find(ids)\n    wanted.map(&42)\n    wanted.map(&:nmae)\n    wanted.each_with_index(&:id)\n  end\n\n  def picks(ids)\n    wanted = Box.new.pick(ids)\n    wanted.each_with_index(&:id)\n    wanted.map(&:id)\n    wanted.each_with_index(&:mark)\n    wanted.each_with_index(&:maybe)\n  end\nend\n",
+    );
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
+            .args(["check", "--format=json"])
+            .args(flags)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let plain = run(&[]);
+    if plain.contains("is not installed") {
+        eprintln!("skipped: {plain}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let weighed = run(&["--every-overload"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let lines = |document: &str| {
+        let mut found: Vec<usize> = document
+            .lines()
+            .filter(|l| l.contains("{\"code\":\"Ruby::"))
+            .filter_map(|l| {
+                let line = l.split("\"start\":{\"line\":").nth(1)?;
+                line.split(',').next()?.parse().ok()
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    assert_eq!(lines(&plain), [3, 7, 11, 16, 17, 18, 23, 24, 25, 26], "{plain}");
+    assert_eq!(lines(&weighed), [3, 7, 16, 17, 18, 23], "{weighed}");
+}
+
+/// An unconditional break leaves no elements from the original array.
+/// A conditional break can leave some, and the break value can itself
+/// depend on the element that the chosen overload supplies.
+#[test]
+fn a_direct_break_gives_the_only_elements_of_the_filtered_list() {
+    let bodies = [
+        "Array(x).select { break [1] }.each { |n| n.upcase }",
+        "Array(x).select { break ['a'] }.each { |s| s.upcase }",
+        "Array(x).select { |s| break [s] }.each { |s| s.upcase }",
+        "Array(x).select { break [1] if c; true }.each { |s| s.upcase }",
+        "Array(x).select { break [1] }.each { |n| n.abs }",
+        "Array(x).select { break [1] }.map(&:upcase)",
+        "Array(x).filter { break [1] }.each { |n| n.upcase }",
+        "Array(x).reject { break [1] }.each { |n| n.upcase }",
+        "Array(x).take_while { break [1] }.each { |n| n.upcase }",
+        "Array(x).drop_while { break [1] }.each { |n| n.upcase }",
+    ];
+    let Some(weighed) = check("direct-break", &bodies, &["--every-overload"]) else {
+        return;
+    };
+    assert_eq!(refused(&weighed), [0, 5, 6, 7, 8, 9], "{weighed}");
+    let messages = weighed.lines().filter(|line| {
+        line.contains("Type `::Integer` does not have method `upcase`")
+            && line.contains("Ruby::NoMethod")
+    });
+    assert_eq!(messages.count(), 5, "{weighed}");
+}
+
+/// Repeated calls in one literal share the choice of overload. One
+/// incompatible use still rules the choice out, wherever it occurs.
+#[test]
+fn repeated_arguments_still_have_to_agree() {
+    let many = ["box.at(x).upcase"; 100].join(", ");
+    let same = format!("[{many}]");
+    let last = format!("[{many}, box.at(x).abs]");
+    let first = format!("[box.at(x).abs, {many}]");
+    let bodies = [same.as_str(), last.as_str(), first.as_str()];
+    let Some(plain) = check("repeated-off", &bodies, &[]) else {
+        return;
+    };
+    assert_eq!(refused(&plain), [0, 1, 2]);
+    let weighed = check("repeated-on", &bodies, &["--every-overload"]).unwrap();
+    assert_eq!(refused(&weighed), [1, 2]);
 }

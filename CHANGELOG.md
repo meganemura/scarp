@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `scarp check --every-overload` spends less time checking repeated calls in a large array literal. It looks up the refused calls once per typing and compares identical argument requirements once per value.
+
+### Fixed
+
+- `scarp check --every-overload` keeps errors on elements returned by an immediate `break` from an array filter. In `Array(x).select { break [1] }.each { |n| n.upcase }` it reports `upcase` on an Integer even when the type of `x` is unknown. Without the flag nothing changes
+- `scarp check --every-overload` keeps a refusal of a block pass that no overload takes, as in `rows.map(&42)` and `rows.each_with_index(&:id)`, including where `find` has one overload for a row and one for a list. A call that no overload takes stays refused when an argument may be nil, as in `1 + size` with `size: Integer?`. A call that one overload takes for nil, as in `/a/.match?(text)` with `text: String?`, stays silent. Without the flag nothing changes
+
 ## [0.4.13] - 2026-12-31
 
 ### Added
