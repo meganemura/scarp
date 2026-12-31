@@ -1165,11 +1165,42 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         }
     }
 
+    /// A symbol sends the remaining yielded arguments to the first value.
+    /// With each_with_index, &:id takes no index but &:mark may have an
+    /// overload that takes one. Only rule it out if every arity is too small.
+    fn too_many_for_symbol(&self, ty: &Ty, name: &str, expected: &Ty) -> bool {
+        let Ty::Proc(proc) = expected else {
+            return false;
+        };
+        let Some(params) = &proc.ty.params else {
+            return false;
+        };
+        let forwarded = params.required().len().saturating_sub(1);
+        forwarded > 0
+            && self
+                .calculate_method(ty, name, false)
+                .is_some_and(|method| {
+                    let types = method.method_types();
+                    !types.is_empty()
+                        && types.iter().all(|mt| {
+                            mt.ty.params.as_ref().is_some_and(|p| {
+                                p.rest().is_none() && p.positional.len() < forwarded
+                            })
+                        })
+                })
+    }
+
     /// Whether an argument is untyped.
     fn open(&self, arguments: &[&'a Node]) -> bool {
-        arguments
-            .iter()
-            .any(|a| crate::json_results::untyped_argument(&self.typing, a))
+        arguments.iter().any(|a| {
+            // A splat element exists only while trying a length. Its type
+            // comes from the list, not from an entry in the file's typing.
+            if a.ty == crate::every_overload::ELEMENT {
+                matches!(crate::every_overload::assumed(a), Some(Ty::Any))
+            } else {
+                crate::json_results::untyped_argument(&self.typing, a)
+            }
+        })
     }
 
     /// Tells `every_overload` of a call whose overload an untyped argument chose.
@@ -2284,7 +2315,35 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                         }
                         // A `break` gives the call its value: the annotated type, or the type of
                         // each value with the variables solved.
-                        let mut types = vec![method_type.ty.return_type.clone()];
+                        // When a filter immediately breaks with a list, the
+                        // only normal return is the empty list (no yield).
+                        // Retrying with unknown input must not let an unknown
+                        // element hide a refusal on the list from the break.
+                        let normal = if crate::every_overload::in_reading()
+                            && block_body.is_some_and(|body| {
+                                body.ty == "break"
+                                    && body.child_node(0).is_some_and(|value| {
+                                        value.ty == "array"
+                                            && crate::ruby::node_helper::value_node(value)
+                                    })
+                            })
+                            && !decls.is_empty()
+                            && decls.iter().all(|d| {
+                                matches!(
+                                    d.method_name.to_string().as_str(),
+                                    "::Array#select"
+                                        | "::Array#filter"
+                                        | "::Array#reject"
+                                        | "::Array#take_while"
+                                        | "::Array#drop_while"
+                                )
+                            })
+                        {
+                            ARRAY.instance_type(vec![Ty::Bot])
+                        } else {
+                            method_type.ty.return_type.clone()
+                        };
+                        let mut types = vec![normal];
                         match block_annotations.break_type() {
                             Some(break_type) => types.push(break_type),
                             None => {
@@ -2418,6 +2477,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 }
                                 _ => None,
                             };
+                            let too_many = crate::every_overload::in_reading()
+                                && refused.as_ref().is_some_and(|(ty, name)| {
+                                    constr.too_many_for_symbol(ty, name, &expected)
+                                });
                             let error = RubyDiagnostic::new(
                                 arg_node,
                                 Kind::BlockTypeMismatch {
@@ -2428,6 +2491,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                             );
                             if let Some((ty, name)) = &refused {
                                 constr.note_lacking(ty, name, error.location);
+                                if too_many {
+                                    crate::every_overload::lacking(error.location);
+                                }
+                            } else if crate::every_overload::in_reading() {
+                                // A block pass that is not a symbol names no method to
+                                // look up. The mismatch stays: the value is not a block
+                                // any overload takes.
+                                crate::every_overload::lacking(error.location);
                             }
                             if refused
                                 .is_some_and(|(ty, name)| constr.without_nil(&ty, name).is_some())
