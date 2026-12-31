@@ -2418,6 +2418,10 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                                 }
                                 _ => None,
                             };
+                            // A symbol becomes a one-argument proc. A block of
+                            // another shape refuses it even where the element
+                            // answers the name, as in `rows.each_with_index(&:id)`.
+                            let other_shape = matches!(&expected, Ty::Proc(proc) if proc.ty.params.is_some() && !Ty::proc_one_arg(proc));
                             let error = RubyDiagnostic::new(
                                 arg_node,
                                 Kind::BlockTypeMismatch {
@@ -2428,6 +2432,14 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
                             );
                             if let Some((ty, name)) = &refused {
                                 constr.note_lacking(ty, name, error.location);
+                                if other_shape && crate::every_overload::in_reading() {
+                                    crate::every_overload::lacking(error.location);
+                                }
+                            } else if crate::every_overload::in_reading() {
+                                // A block pass that is not a symbol names no method to
+                                // look up. The mismatch stays: the value is not a block
+                                // any overload takes.
+                                crate::every_overload::lacking(error.location);
                             }
                             if refused
                                 .is_some_and(|(ty, name)| constr.without_nil(&ty, name).is_some())

@@ -549,3 +549,57 @@ fn a_refusal_past_an_unsure_union_receiver_stays() {
         "{document}"
     );
 }
+
+/// A block pass that is not a symbol stays refused, and a call that no overload
+/// takes stays refused when an argument may be nil. A call that one overload
+/// takes for nil stays silent.
+#[test]
+fn a_sure_refusal_stays_when_a_block_or_a_nil_cannot_fit() {
+    let dir = std::env::temp_dir().join(format!("scarp-every-sure-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    write(
+        "Steepfile",
+        "target :app do\n  check \"p.rb\"\n  signature \"p.rbs\"\nend\n",
+    );
+    write(
+        "p.rbs",
+        "class Pair\n  def mixed: (String, String) -> String | (nil, nil) -> nil\nend\nclass Box\n  def find: (untyped) -> (Order | Array[Order])\n  def pick: (untyped) -> Order | (untyped) -> Array[Order]\nend\nclass Order\n  def id: () -> Integer\nend\nclass P\n  def number: (Integer? size) -> untyped\n  def one_pair: (String? text, String? other) -> untyped\n  def question: (String? text) -> untyped\n  def calls: (untyped ids) -> untyped\n  def picks: (untyped ids) -> untyped\nend\n",
+    );
+    write(
+        "p.rb",
+        "class P\n  def number(size)\n    1 + size\n  end\n\n  def one_pair(text, other)\n    Pair.new.mixed(text, other)\n  end\n\n  def question(text)\n    /a/.match?(text)\n  end\n\n  def calls(ids)\n    wanted = Box.new.find(ids)\n    wanted.map(&42)\n    wanted.map(&:nmae)\n    wanted.each_with_index(&:id)\n  end\n\n  def picks(ids)\n    wanted = Box.new.pick(ids)\n    wanted.each_with_index(&:id)\n    wanted.map(&:id)\n  end\nend\n",
+    );
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
+            .args(["check", "--format=json"])
+            .args(flags)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let plain = run(&[]);
+    if plain.contains("is not installed") {
+        eprintln!("skipped: {plain}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        return;
+    }
+    let weighed = run(&["--every-overload"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let lines = |document: &str| {
+        let mut found: Vec<usize> = document
+            .lines()
+            .filter(|l| l.contains("{\"code\":\"Ruby::"))
+            .filter_map(|l| {
+                let line = l.split("\"start\":{\"line\":").nth(1)?;
+                line.split(',').next()?.parse().ok()
+            })
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    assert_eq!(lines(&plain), [3, 7, 11, 16, 17, 18, 23, 24], "{plain}");
+    assert_eq!(lines(&weighed), [3, 7, 16, 17, 18, 23], "{weighed}");
+}

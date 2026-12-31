@@ -941,8 +941,14 @@ impl<'n> Refusal<'_, 'n> {
         start: &Outcome,
         fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
     ) -> Verdict {
-        // The refused call itself may still meet a nil.
-        if outcome.nil_passed.contains(&self.own.0) {
+        // The refused call itself may still meet a nil. The nil is noted at the
+        // argument or the receiver, and an unresolved overload is noted at the
+        // whole call, so a nil inside the refused place counts as well.
+        if outcome
+            .nil_passed
+            .iter()
+            .any(|passed| within(*passed, self.own.0))
+        {
             return Verdict::Wrong;
         }
         // Behind `return v.first if v.is_a?(Array)` no list is left, so one has nothing to say there.

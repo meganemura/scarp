@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `scarp check --every-overload` keeps a refusal of a block pass that no overload takes, as in `rows.map(&42)` and `rows.each_with_index(&:id)`, including where `find` has one overload for a row and one for a list. A call that no overload takes stays refused when an argument may be nil, as in `1 + size` with `size: Integer?`. A call that one overload takes for nil, as in `/a/.match?(text)` with `text: String?`, stays silent. Without the flag nothing changes
+
 ## [0.4.13] - 2026-12-31
 
 ### Added
