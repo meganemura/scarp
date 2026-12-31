@@ -29,7 +29,8 @@ pub struct LogicResult<'a> {
 }
 
 impl<'a> LogicResult<'a> {
-    pub fn new(ty: Ty, env: TypeEnv<'a>, unreachable: bool) -> LogicResult<'a> {
+    pub fn new(ty: Ty, mut env: TypeEnv<'a>, unreachable: bool) -> LogicResult<'a> {
+        env.dead |= unreachable;
         LogicResult {
             env,
             ty,
@@ -58,6 +59,7 @@ impl<'a> LogicResult<'a> {
     /// `unreachable!`.
     pub fn unreachable(mut self) -> LogicResult<'a> {
         self.unreachable = true;
+        self.env.dead = true;
         self
     }
 }
@@ -496,12 +498,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                 }) = &arg_type
                 {
                     let (t, f) = self.type_case_select(&receiver_type, name);
+                    let (none, rest) = self.where_none(name);
                     let (te, fe) = self.refine_node_type(
                         env,
                         receiver,
-                        &t.clone()
-                            .unwrap_or_else(|| self.factory.instance_type(name, None)),
-                        &f.clone().unwrap_or(Ty::Any),
+                        &t.clone().unwrap_or(none),
+                        &f.clone().unwrap_or(rest),
                     );
                     Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
                 } else {
@@ -528,12 +530,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
                     return None;
                 };
                 let (t, f) = self.type_case_select(&arg_type, name);
+                let (none, rest) = self.where_none(name);
                 let (te, fe) = self.refine_node_type(
                     env,
                     arg,
-                    &t.clone()
-                        .unwrap_or_else(|| self.factory.instance_type(name, None)),
-                    &f.clone().unwrap_or(Ty::Any),
+                    &t.clone().unwrap_or(none),
+                    &f.clone().unwrap_or(rest),
                 );
                 Some(self.bool_results(te, fe, t.is_none(), f.is_none()))
             }
@@ -578,6 +580,17 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         }
     }
 
+    /// The types of a value on the ways of a test for a class that no value gets to. Steep goes on
+    /// with an instance of the class and with an untyped value. `every_overload` asks what a value
+    /// does there, and none does anything.
+    fn where_none(&self, name: &crate::rbs::ast::TypeName) -> (Ty, Ty) {
+        if crate::every_overload::in_reading() {
+            (Ty::Bot, Ty::Bot)
+        } else {
+            (self.factory.instance_type(name, None), Ty::Any)
+        }
+    }
+
     /// `evaluate_union_method_call(node:, type:, env:, receiver:, receiver_type:)`.
     fn evaluate_union_method_call(
         &self,
@@ -598,10 +611,12 @@ impl<'c, 'a> LogicTypeInterpreter<'c, 'a> {
         let mut falsy_types = Vec::new();
         for t in types.iter() {
             if let Some(shape) = self.hierarchy.shape(t, &self.config) {
-                let method = shape
-                    .methods
-                    .get(&call.method_name, self.hierarchy)
-                    .unwrap_or_else(|| panic!("no method {} in the shape", call.method_name));
+                let method = match shape.methods.get(&call.method_name, self.hierarchy) {
+                    Some(method) => method,
+                    // The call passed a nil by, and is never answered for it.
+                    None if crate::every_overload::in_reading() => continue,
+                    None => panic!("no method {} in the shape", call.method_name),
+                };
                 let found = method.method_types().into_iter().find(|mt| {
                     call.method_decls()
                         .iter()

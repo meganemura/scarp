@@ -91,6 +91,8 @@ pub struct TypeEnv<'a> {
     pub global_types: Table<Ty>,
     pub constant_types: Vec<(TypeName, Ty)>,
     pub pure_method_calls: StructMap<'a, PureEntry<'a>>,
+    /// Whether no value gets here: the way of a test that its types rule out, and what follows it.
+    pub dead: bool,
     /// `@pure_node_descendants`, a cache that each new env starts empty.
     pure_node_descendants: RefCell<HashMap<usize, Rc<Vec<&'a Node>>>>,
 }
@@ -104,6 +106,7 @@ impl<'a> TypeEnv<'a> {
             global_types: Table::default(),
             constant_types: Vec::new(),
             pure_method_calls: StructMap::new(),
+            dead: false,
             pure_node_descendants: RefCell::new(HashMap::default()),
         }
     }
@@ -123,6 +126,7 @@ impl<'a> TypeEnv<'a> {
             global_types,
             constant_types,
             pure_method_calls,
+            dead: self.dead,
             pure_node_descendants: RefCell::new(HashMap::default()),
         }
     }
@@ -454,8 +458,11 @@ impl<'a> TypeEnv<'a> {
                 .clone();
             pure.insert(node, (call, Some(Ty::union(types))));
         }
-        self.assign_local_variables(&assignments)
-            .merge_pure_calls(&pure)
+        let mut env = self
+            .assign_local_variables(&assignments)
+            .merge_pure_calls(&pure);
+        env.dead = self.dead || envs.iter().all(|e| e.dead);
+        env
     }
 
     /// `add_pure_call(node, call, type)`.

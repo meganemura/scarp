@@ -4,7 +4,7 @@
 use std::process::Command;
 
 /// A body, and whether its refusal stays with `--every-overload`.
-const CHOICES: [(&str, bool); 98] = [
+const CHOICES: [(&str, bool); 161] = [
     ("box.at(x).upcase", false),
     ("box.at(1).upcase", true),
     ("box.at(x).nope", true),
@@ -197,6 +197,164 @@ const CHOICES: [(&str, bool); 98] = [
         "v = box.at(x); w = (v.upcase rescue nil); w || v.abs",
         false,
     ),
+    // The refused call is right, and a nil that a later one may meet is another matter.
+    ("box.all(x).first.upcase", false),
+    ("box.all(x).first.nope", true),
+    ("box.all(x)[0, 2].map(&:upcase)", true),
+    (
+        "box.all(x).map { |one| c ? one : nil }.compact.map(&:upcase)",
+        false,
+    ),
+    (
+        "box.all(x).map { |one| c ? one : nil }.reject(&:nil?).map(&:upcase)",
+        false,
+    ),
+    (
+        "v = box.all(x); return if v.empty?; v.max_by(&:size).upcase",
+        false,
+    ),
+    ("box.maybe(x).upcase", true),
+    ("box.maybe(x).upcase.nope", true),
+    ("box.some(box.maybe(x))", true),
+    ("box.maybe(x).nope", true),
+    ("v = box.all(x); v.max_by(&:size).nope", true),
+    ("box.all(x).map { |one| c ? one : nil }.map(&:nope)", true),
+    ("box.pair(1, box.maybe(x))", true),
+    ("box.held(text: box.all(x).max_by(&:size)).abs", false),
+    // Here a nil is all that comes.
+    ("box.none(x).upcase", true),
+    // A call may give another value each time.
+    ("v = box.at(x.shift).abs; w = box.at(x.shift).upcase", false),
+    ("v = box.at([x.pop]).abs; w = box.at(x.pop).upcase", true),
+    (
+        "v = box.at(@x).abs; box.names; w = box.at(@x).upcase",
+        false,
+    ),
+    ("v = box.at(x).abs; w = box.at(x).upcase", true),
+    (
+        "v = box.at(x).abs; x = x.shift; w = box.at(x).upcase",
+        false,
+    ),
+    // The elements of a list that wraps an untyped value are untyped.
+    ("box.at(Array(x).first).upcase", false),
+    ("Array(x).each { |one| box.at(one).upcase }", false),
+    ("Array(x).nope", true),
+    // What is wrong behind the refused call is wrong for a loop and a local too.
+    ("for one in box.all(x) do one.nope end", true),
+    ("for one in box.all(x) do one.upcase end", false),
+    (
+        "last = nil; box.all(x).each { |one| last = one }; last.nope",
+        true,
+    ),
+    (
+        "best = 0; box.all(x).each { |one| best = one.size }; best.nope",
+        true,
+    ),
+    ("v = box.all(x); v += box.names if c; v.map(&:nope)", true),
+    (
+        "v = box.all(x); v += box.names if c; v.map(&:upcase)",
+        false,
+    ),
+    // A nil in the way does not hide what is wrong behind it.
+    ("box.all(x).max_by(&:size).upcase.nope", true),
+    ("box.some(box.all(x).max_by(&:size)).nope", true),
+    ("box.some(box.all(x).max_by(&:size)).upcase", false),
+    // Where a value is one of several, the code around may know which.
+    ("box.all(x).each_with_index.map { |one| one.upcase }", false),
+    (
+        "box.all(x).flat_map { |one| [one, 1] }.grep(String).map(&:upcase)",
+        false,
+    ),
+    ("box.all(x).flat_map { |one| [one, 1] }.first(\"s\")", true),
+    ("box.all(x).each_with_index.map { |one| one.nope }", true),
+    ("box.all(x).flat_map { |one| [one, 1] }.first.nope", true),
+    // A test says that the value may answer the name that it asks for, and no other one.
+    (
+        "box.all(x).map { |one| one.nope } if x.respond_to?(:each)",
+        true,
+    ),
+    ("box.all(x).map(&:nope) if x.respond_to?(:map)", true),
+    ("box.all(x).map { |one| one.nope } if defined?(Rails)", true),
+    (
+        "box.all(x).map { |one| one.nope if one.respond_to?(:nope) }",
+        false,
+    ),
+    // The code tells one value from the other by the class of the argument.
+    (
+        "x.is_a?(Integer) ? box.all(x).abs : box.all(x).map { |one| one.upcase }",
+        false,
+    ),
+    (
+        "return box.all(x).abs if x.is_a?(Integer); box.all(x).map(&:upcase)",
+        false,
+    ),
+    (
+        "x.is_a?(Integer) ? box.all(x).abs : box.all(x).map { |one| one.nope }",
+        true,
+    ),
+    (
+        "x.is_a?(Integer) ? box.all(x).nope : box.all(x).map { |one| one.upcase }",
+        true,
+    ),
+    // Or by the class of the result: no list gets behind the test.
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); v.nope",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.at(v).upcase",
+        true,
+    ),
+    (
+        "v = box.all(x); case v when Array then v.first else v.nope end",
+        true,
+    ),
+    ("v = box.all(x); v = 1 if v.is_a?(Array); v.nope", true),
+    (
+        "v = box.all(x); case v when Array then 1 else v.digits.map { |one| one.nope } end",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.held(text: v).nope",
+        true,
+    ),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); box.some([v].first)",
+        true,
+    ),
+    // A test that may meet a nil has two ways too.
+    (
+        "v = c ? \"s\" : nil; if v.empty? then box.names.map { |one| one.nope } end",
+        true,
+    ),
+    ("v = c ? \"s\" : nil; v.empty? && box.nope", true),
+    // The value comes from what the other overload refuses.
+    ("v = box.all(x); n = \"s\"; n = v.succ if c; n.upcase", true),
+    ("v = box.all(x); box.some(c ? v.succ : \"s\")", true),
+    ("v = box.all(x); n = c ? v.map(&:upcase) : v.succ; n", false),
+    // The types rule out this way for each value.
+    (
+        "s = \"s\"; box.all(x).each { |one| one.upcase } if s.nil?",
+        false,
+    ),
+    ("v = box.at(x); v.is_a?(String) ? v.nope : v", true),
+    (
+        "v = box.all(x); return v.first if v.is_a?(Array); s = \"s\"; s += v.succ; s",
+        true,
+    ),
+    (
+        "v = nil; box.all(x).each { |one| v = one if c }; v&.nope",
+        true,
+    ),
+    // Each of five calls has to take another overload than its first.
+    (
+        "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(x.e) + \"-\"",
+        false,
+    ),
+    (
+        "box.at(x.a) + box.at(x.b) + box.at(x.c) + box.at(x.d) + box.at(1) + \"-\"",
+        true,
+    ),
 ];
 
 /// A call that Steep refuses for a union, and the type that `--split-arguments` gives, or none
@@ -219,6 +377,8 @@ const TYPES: &str = "class Box
   def names: () -> Array[String]
   def each: (Integer) { (Integer) -> untyped } -> Integer | (String) { (String) -> untyped } -> String
   def give: (Integer) { (Integer) -> Integer } -> Integer | (String) { (String) -> String } -> String
+  def maybe: (Integer) -> Integer | (String) -> String?
+  def none: (Integer) -> Integer | (String) -> nil
   def clean: (String) -> String | (nil) -> nil
 end
 ";
@@ -305,4 +465,87 @@ fn a_call_is_typed_by_the_members_of_a_union() {
             "{split}"
         );
     }
+}
+
+/// A call keeps the types that go with a refusal of its def. `box.at(x)` gives a String on the one
+/// path and an Integer on the other, where `nope` is refused.
+#[test]
+fn a_call_has_the_types_that_go_with_its_refusal() {
+    let bodies = [
+        "y = x; return box.at(y).upcase if c; v = box.at(y); v.nope",
+        // One value on both paths.
+        "v = box.at(x); return v.upcase if c; v.abs; v.succ.nope",
+    ];
+    let Some(document) = check(
+        "every-overload-paths",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    assert_eq!(refused(&document), [0, 1], "{document}");
+    assert!(
+        document.contains("Type `::Integer` does not have method `nope`"),
+        "{document}"
+    );
+}
+
+/// The refusal names the call that is wrong whatever the value is, and the calls of the document
+/// have the types that go with it.
+#[test]
+fn a_refusal_stands_at_the_call_that_no_overload_makes_right() {
+    let bodies = ["box.all(x).map { |one| one.size }.first.nope"];
+    let Some(document) = check(
+        "every-overload-place",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    let said: Vec<&str> = document
+        .lines()
+        .filter(|l| l.contains("{\"code\":\"Ruby::NoMethod"))
+        .collect();
+    assert_eq!(said.len(), 1, "{document}");
+    assert!(
+        said[0].contains("Type `::Integer` does not have method `nope`"),
+        "{document}"
+    );
+    assert!(
+        document.contains("\"receiver_type\":\"::String\""),
+        "{document}"
+    );
+}
+
+/// A value wrapped into a list in one branch keeps its refusal for a mistake past the unsure
+/// member lookup, while the right use stays silent.
+#[test]
+fn a_refusal_past_an_unsure_union_receiver_stays() {
+    let bodies = [
+        // Right use stays silent.
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| one.chars.first }",
+        // Misspelled call past the unsure union receiver (`Integer | Array[Integer]` lacks `chars`).
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| one.chars.frist }",
+        // Wrong argument past the unsure union receiver.
+        "v = box.all(x); v = [v] unless x.is_a?(String); v.map { |one| box.some(one.size) }",
+        // Direct read through `first` past the wrap.
+        "v = box.all(x); v = [v] unless x.is_a?(String); one = v.first; return unless one; one.chars.frist",
+    ];
+    let Some(document) = check(
+        "every-overload-wrap",
+        &bodies,
+        &["--every-overload", "--calls"],
+    ) else {
+        return;
+    };
+    assert_eq!(refused(&document), [1, 2, 3], "{document}");
+    assert!(
+        document.contains("Type `::Array[::String]` does not have method `frist`"),
+        "{document}"
+    );
+    assert!(
+        document
+            .contains("Cannot pass a value of type `::Integer` as an argument of type `::String`"),
+        "{document}"
+    );
 }

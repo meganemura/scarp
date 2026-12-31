@@ -33,9 +33,11 @@ impl RubyChecker for Checker {
                 let counter = crate::types::Ty::swap_fresh_counter(0);
                 crate::types::Ty::swap_fresh_counter(counter);
                 crate::narrow_values::read(source.node.as_deref(), &source.text);
-                let typing = type_check_with_cache(source, &sub, constant_resolver, None, cache);
+                let mut typing =
+                    type_check_with_cache(source, &sub, constant_resolver, None, cache);
                 let mut errors = typing.errors().clone();
                 let root = source.node.as_deref();
+                let mut settled = std::rc::Rc::new(crate::every_overload::Settled::default());
                 if crate::every_overload::enabled()
                     && let Some(root) = root
                 {
@@ -43,7 +45,7 @@ impl RubyChecker for Checker {
                     let after = crate::types::Ty::swap_fresh_counter(counter);
                     let mut own = Cache::default();
                     let mut check = crate::types::subtyping::check::Check::new(hierarchy);
-                    crate::every_overload::leave_out(
+                    settled = std::rc::Rc::new(crate::every_overload::leave_out(
                         &mut errors,
                         root,
                         &source.text,
@@ -53,7 +55,16 @@ impl RubyChecker for Checker {
                                 .clone()
                         },
                         &mut |a, b| one_value_fits(&mut check, a, b),
-                    );
+                    ));
+                    // What the document says of the calls goes with the refusals it lists.
+                    if !settled.is_empty() {
+                        crate::types::Ty::swap_fresh_counter(counter);
+                        let mut own = Cache::default();
+                        typing = settled.typing(|| {
+                            type_check_with_cache(source, &sub, constant_resolver, None, &mut own)
+                        });
+                        crate::every_overload::Settled::reword(&mut errors, &typing.errors());
+                    }
                     crate::types::Ty::swap_fresh_counter(after);
                 }
                 let mut facts = crate::json_facts::recording().then(|| {
@@ -76,13 +87,15 @@ impl RubyChecker for Checker {
                     if !cursors.is_empty() {
                         let after = crate::types::Ty::swap_fresh_counter(counter);
                         let mut own = Cache::default();
-                        let t = type_check_with_cursors(
-                            source,
-                            &sub,
-                            constant_resolver,
-                            cursors.clone(),
-                            &mut own,
-                        );
+                        let t = settled.typing(|| {
+                            type_check_with_cursors(
+                                source,
+                                &sub,
+                                constant_resolver,
+                                cursors.clone(),
+                                &mut own,
+                            )
+                        });
                         let cursor = t.cursor_context();
                         contexts = (0..cursors.len()).map(|i| cursor.context_of(i)).collect();
                         crate::types::Ty::swap_fresh_counter(after);
