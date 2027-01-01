@@ -5,7 +5,22 @@
 use std::process::Command;
 
 /// Each method's body, and whether its result is marked.
-const CASES: [(&str, &str, bool); 22] = [
+const CASES: [(&str, &str, bool); 37] = [
+    ("index", "if (Array(x[:a]) - %w[k]).any?; raise; else; x[:b]; end", false),
+    ("saved_index", "v = Array(x[:a]); v", true),
+    ("index_arg", "Array(x[Array(x)]); x", true),
+    ("index_write", "x[:a] = Array(x); x", true),
+    ("index_block", "Array(x).each { x[:a] }; x", true),
+    ("index_after", "x = Array(x); Array(x[:a]); x", true),
+    ("index_end", "Array(x[:a])", true),
+    ("mutate_index", "Array(x[:a]) << picked(x); x[:a].first", true),
+    ("mutate_arg", "Array(x[:a]).push(picked(x)); x[:a]", true),
+    ("mutate_before", "Array(x[:a]).clear.any?; x[:a]", true),
+    ("mutate_block", "Array(x[:a]).any? { |v| x[:a] = v }; x[:b]", true),
+    ("plain_index", "if Array(x[:a]).any?; raise; else; x[:b]; end", false),
+    ("index_dynamic", "if (Array(x[:a]) - picked(x)).any?; raise; else; x; end", true),
+    ("index_filter", "if (Array(x[:a]) - [picked(x)]).any?; raise; else; x; end", true),
+    ("index_arg_pred", "if Array(x[:a]).any?(picked(x)); raise; else; x; end", true),
     ("last", "Array(x)", true),
     ("dropped", "Array(x); 1", false),
     ("asked", "Array(x).any? ? 1 : 2", false),

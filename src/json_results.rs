@@ -127,7 +127,9 @@ fn chosen_locals<'n>(c: &TypeConstruction, node: &'n Node) -> HashSet<&'n str> {
         .into_iter()
         .map(|part| {
             let mut names = HashSet::default();
-            changed_locals(part, &mut names);
+            if !crate::exact_joins::enabled() || !array_query(c, part) {
+                changed_locals(part, &mut names);
+            }
             (part, names)
         })
         .filter(|(_, names)| !names.is_empty())
@@ -155,6 +157,59 @@ fn statements<'n>(node: &'n Node, found: &mut Vec<&'n Node>) {
             .for_each(|n| statements(n, found)),
         _ => found.push(node),
     }
+}
+
+/// A symbol lookup used in an array predicate runs before Array chooses
+/// its overload. Nothing here passes the choice back to the indexed local.
+/// Check the whole expression: Array can return the very array it was
+/// given, so even a later push on the result can change the indexed value.
+fn array_query(c: &TypeConstruction, node: &Node) -> bool {
+    let calls = |n: &Node, name: &str| {
+        n.ty == "send"
+            && n.children.get(1).and_then(Value::sym) == name.split_once('#').map(|(_, method)| method)
+            && c.typing.call_of(n).is_ok_and(|call| {
+                matches!(&call.kind, CallKind::Typed { method_decls, .. }
+                    if method_decls.len() == 1 && method_decls[0].method_name.to_string() == name)
+            })
+    };
+    if node.children.len() != 2 || !calls(node, "::Array#any?") {
+        return false;
+    }
+    let Some(mut value) = node.child_node(0) else {
+        return false;
+    };
+    if value.ty == "begin" && value.children.len() == 1 {
+        let Some(inner) = value.child_node(0) else {
+            return false;
+        };
+        value = inner;
+    }
+    if value.children.len() == 3 && calls(value, "::Array#-") {
+        let Some(keys) = value.child_node(2) else {
+            return false;
+        };
+        if keys.ty != "array"
+            || !keys.children.iter().all(|k| k.node().is_some_and(|n| n.ty == "str"))
+        {
+            return false;
+        }
+        let Some(receiver) = value.child_node(0) else {
+            return false;
+        };
+        value = receiver;
+    }
+    value.children.len() == 3
+        && value.child_node(0).is_none()
+        && calls(value, "::Kernel#Array")
+        && value.child_node(2).is_some_and(symbol_index)
+}
+
+fn symbol_index(node: &Node) -> bool {
+    node.ty == "send"
+        && node.children.len() == 3
+        && node.children[1].sym() == Some("[]")
+        && node.child_node(0).is_some_and(|r| r.ty == "lvar")
+        && node.child_node(2).is_some_and(|k| k.ty == "sym")
 }
 
 fn changed_locals<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
