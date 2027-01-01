@@ -462,9 +462,12 @@ fn a_block_has_to_reach_the_result_that_another_overload_offers() {
         "box.text { n = box.at(x); -> { raise if n.is_a?(String) }; n }",
         "box.text { n = box.at(x); begin; raise if n.is_a?(String); rescue; end; n }",
         "box.text { n = box.at(x); 0.times { raise if n.is_a?(String) }; n }",
+        "box.text { n = box.at(x); c &&= (raise if n.is_a?(String)); n }",
+        "box.text { n = box.at(x); next 'ok' if c; raise if n.is_a?(String); n }",
+        "box.text { n = box.at(x); c && (raise if n.is_a?(String)); n }",
     ];
     for (flags, expected) in [
-        (&[][..], &[0, 1, 2, 3, 5, 6, 7, 8][..]),
+        (&[][..], &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11][..]),
         (&["--every-overload"][..], &[0, 1, 2][..]),
     ] {
         let Some(document) = check("block-exits", &bodies, flags) else {

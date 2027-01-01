@@ -957,14 +957,24 @@ impl<'n> Refusal<'_, 'n> {
         if guard <= block {
             return false;
         }
-        let way = &path[block + 1..=guard];
-        !sometimes(way) && way.iter().all(|n| {
-            !matches!(n.ty, "block" | "numblock" | "itblock")
-                || !next && n.child_node(0).is_some_and(|call| {
+        // A preceding next can supply the result on a path that never
+        // gets to this guard. Do not rule out that overload.
+        let mut earlier = false;
+        walk(path[block], &mut |n| {
+            earlier |= matches!(n.ty, "next" | "break")
+                && n.loc.expression.is_some_and(|r| r.start < exit.start);
+        });
+        // Only cross straight-line code. In particular, an assignment
+        // such as c &&= (raise if ...) need not evaluate its right side.
+        !earlier
+            && path[block + 1..guard].iter().all(|n| match n.ty {
+                "begin" | "kwbegin" | "send" => true,
+                "block" | "numblock" | "itblock" => !next && n.child_node(0).is_some_and(|call| {
                     call.ty == "send"
                         && matches!(call.children.get(1), Some(Value::Sym(name)) if name == "tap")
-                })
-        })
+                }),
+                _ => false,
+            })
     }
 
     fn verdict(
