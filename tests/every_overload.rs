@@ -375,6 +375,7 @@ const TYPES: &str = "class Box
   def at: (Integer) -> Integer | (String) -> String
   def all: (Integer) -> Integer | (String) -> Array[String]
   def held: (text: String) -> Integer | (text: nil) -> nil
+  def text: () { () -> String } -> String
   def pair: (Integer, String) -> void
   def some: (String, ?String) -> String
   def names: () -> Array[String]
@@ -447,6 +448,38 @@ fn a_refusal_goes_where_another_overload_makes_the_call_right() {
     let weighed = check("every-overload-on", &bodies, &["--every-overload"]).unwrap();
     let stays: Vec<usize> = all.into_iter().filter(|i| CHOICES[*i].1).collect();
     assert_eq!(refused(&weighed), stays, "{weighed}");
+}
+
+#[test]
+fn a_block_has_to_reach_the_result_that_another_overload_offers() {
+    let bodies = [
+        "box.text { n = box.at(x); raise unless n.is_a?(Integer); n }",
+        "box.text { n = box.at(x); next 1 if n.is_a?(String); n }",
+        "box.text { box.at(x).tap { |n| raise if n.is_a?(String) }.freeze }",
+        "box.text { n = box.at(x); next 'ok' if n.is_a?(String); n }",
+        "box.text { n = box.at(x); raise if n.is_a?(Integer); n }",
+        "box.text { box.at(x) }",
+        "box.text { n = box.at(x); -> { raise if n.is_a?(String) }; n }",
+        "box.text { n = box.at(x); begin; raise if n.is_a?(String); rescue; end; n }",
+        "box.text { n = box.at(x); 0.times { raise if n.is_a?(String) }; n }",
+        "box.text { n = box.at(x); c &&= (raise if n.is_a?(String)); n }",
+        "box.text { n = box.at(x); next 'ok' if c; raise if n.is_a?(String); n }",
+        "box.text { n = box.at(x); c && (raise if n.is_a?(String)); n }",
+    ];
+    for (flags, expected) in [
+        (&[][..], &[0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11][..]),
+        (&["--every-overload"][..], &[0, 1, 2][..]),
+    ] {
+        let Some(document) = check("block-exits", &bodies, flags) else {
+            return;
+        };
+        let blocks = document
+            .lines()
+            .filter(|line| line.contains("\"code\":\"Ruby::BlockBodyTypeMismatch\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(refused(&blocks), expected, "{blocks}");
+    }
 }
 
 #[test]

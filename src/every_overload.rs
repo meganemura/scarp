@@ -104,6 +104,8 @@ struct Reading {
     idle: usize,
     /// Where a value may be nil, and the typing goes on with what else it may be.
     nil_passed: HashSet<Range>,
+    /// Forced exits paired with whether they can supply a block result via next.
+    exits: HashSet<(Range, bool)>,
     /// Where nothing that a value may be answers a method.
     lacking: HashSet<Range>,
     parted: Vec<Parted>,
@@ -868,6 +870,7 @@ struct Outcome {
     met: Rc<Met>,
     ran: Rc<HashMap<Range, Reach>>,
     nil_passed: HashSet<Range>,
+    exits: HashSet<(Range, bool)>,
     lacking: HashSet<Range>,
     parted: Vec<Parted>,
 }
@@ -937,6 +940,43 @@ fn answers(root: &Node, outcome: &Outcome, error: &RubyDiagnostic, by: &Met) -> 
 }
 
 impl<'n> Refusal<'_, 'n> {
+    /// Only the guard itself is known to take its branch. An enclosing
+    /// condition or rescue can still let the block return normally. A
+    /// nested block need not run, except that tap yields its receiver.
+    fn exits_block(&self, exit: Range, next: bool) -> bool {
+        let path = path_to(self.root, exit);
+        let Some(block) = path.iter().rposition(|n| {
+            matches!(n.ty, "block" | "numblock" | "itblock")
+                && n.loc.expression.is_some_and(|r| within(self.own.0, r))
+        }) else {
+            return false;
+        };
+        let Some(guard) = path.iter().rposition(|n| n.ty == "if") else {
+            return false;
+        };
+        if guard <= block {
+            return false;
+        }
+        // A preceding next can supply the result on a path that never
+        // gets to this guard. Do not rule out that overload.
+        let mut earlier = false;
+        walk(path[block], &mut |n| {
+            earlier |= matches!(n.ty, "next" | "break")
+                && n.loc.expression.is_some_and(|r| r.start < exit.start);
+        });
+        // Only cross straight-line code. In particular, an assignment
+        // such as c &&= (raise if ...) need not evaluate its right side.
+        !earlier
+            && path[block + 1..guard].iter().all(|n| match n.ty {
+                "begin" | "kwbegin" | "send" => true,
+                "block" | "numblock" | "itblock" => !next && n.child_node(0).is_some_and(|call| {
+                    call.ty == "send"
+                        && matches!(call.children.get(1), Some(Value::Sym(name)) if name == "tap")
+                }),
+                _ => false,
+            })
+    }
+
     fn verdict(
         &self,
         outcome: &Outcome,
@@ -944,6 +984,20 @@ impl<'n> Refusal<'_, 'n> {
         start: &Outcome,
         fits: &mut dyn FnMut(&Ty, &Ty) -> bool,
     ) -> Verdict {
+        if self.own.1 == "Ruby::BlockBodyTypeMismatch"
+            && outcome.exits.difference(&start.exits).any(|(exit, next)| {
+                // A matching next supplies a valid result of its own.
+                within(*exit, self.own.0)
+                    && self.exits_block(*exit, *next)
+                    && (!next
+                        || outcome.errors.iter().any(|error| {
+                            matches!(error.kind, Kind::BreakTypeMismatch { .. })
+                                && error.location == Some(*exit)
+                        }))
+            })
+        {
+            return Verdict::Wrong;
+        }
         // The refused call itself may still meet a nil. The nil is noted at the
         // argument or the receiver, and an unresolved overload is noted at the
         // whole call, so a nil inside the refused place counts as well.
@@ -1190,6 +1244,17 @@ fn leaves_early(way: &[&Node]) -> bool {
 /// Whether only some runs come to the end of a way.
 fn sometimes(way: &[&Node]) -> bool {
     way.windows(2).any(|pair| only_sometimes(pair[0], pair[1]))
+}
+
+/// A forced exit can make the final expression look right even though the
+/// new overload never reaches it.
+pub(crate) fn forced_exit(branch: &Node) {
+    if matches!(branch.ty, "send" | "next")
+        && leaves(branch, false)
+        && let Some(range) = branch.loc.expression
+    {
+        reading(|r| r.exits.insert((range, branch.ty == "next")));
+    }
 }
 
 /// Whether nothing runs after a node in the code around it.
@@ -1535,6 +1600,7 @@ fn read(
         met: shared(r.met, first.map(|o| &o.met)),
         ran: shared(r.ran, first.map(|o| &o.ran)),
         nil_passed: r.nil_passed,
+        exits: r.exits,
         lacking: r.lacking,
         parted: r.parted,
     }

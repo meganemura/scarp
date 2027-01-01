@@ -1506,6 +1506,21 @@ impl<'c, 'a> TypeConstruction<'c, 'a> {
         let interpreter = constr.interpreter();
         let (truthy, falsy) = interpreter.eval(constr.type_env(), cond);
 
+        if crate::every_overload::in_reading() && !constr.type_env().dead {
+            if truthy.unreachable
+                && !falsy.unreachable
+                && let Some(branch) = false_clause
+            {
+                crate::every_overload::forced_exit(branch);
+            }
+            if falsy.unreachable
+                && !truthy.unreachable
+                && let Some(branch) = true_clause
+            {
+                crate::every_overload::forced_exit(branch);
+            }
+        }
+
         let true_pair = true_clause.map(|c| {
             constr
                 .update_type_env(truthy.env.clone())
