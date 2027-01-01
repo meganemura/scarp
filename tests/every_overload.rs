@@ -568,11 +568,11 @@ fn a_sure_refusal_stays_when_a_block_or_a_nil_cannot_fit() {
     );
     write(
         "p.rbs",
-        "class Pair\n  def mixed: (String, String) -> String | (nil, nil) -> nil\nend\nclass Box\n  def find: (untyped) -> (Order | Array[Order])\n  def pick: (untyped) -> Order | (untyped) -> Array[Order]\nend\nclass Order\n  def id: () -> Integer\n  def mark: (Integer) -> Integer\n  def maybe: () -> Integer | (Integer) -> Integer\nend\nclass P\n  def number: (Integer? size) -> untyped\n  def one_pair: (String? text, String? other) -> untyped\n  def question: (String? text) -> untyped\n  def calls: (untyped ids) -> untyped\n  def picks: (untyped ids) -> untyped\nend\n",
+        "class Pair\n  def mixed: (String, String) -> String | (nil, nil) -> nil\nend\nclass Box\n  def find: (untyped) -> (Order | Array[Order])\n  def pick: (untyped) -> Order | (untyped) -> Array[Order]\n  def many: (untyped) -> Array[Order] | (untyped) -> Order\nend\nclass Order\n  def id: () -> Integer\n  def mark: (Integer) -> Integer\n  def maybe: () -> Integer | (Integer) -> Integer\nend\nclass P\n  def number: (Integer? size) -> untyped\n  def one_pair: (String? text, String? other) -> untyped\n  def question: (String? text) -> untyped\n  def calls: (untyped ids) -> untyped\n  def picks: (untyped ids) -> untyped\nend\n",
     );
     write(
         "p.rb",
-        "class P\n  def number(size)\n    1 + size\n  end\n\n  def one_pair(text, other)\n    Pair.new.mixed(text, other)\n  end\n\n  def question(text)\n    /a/.match?(text)\n  end\n\n  def calls(ids)\n    wanted = Box.new.find(ids)\n    wanted.map(&42)\n    wanted.map(&:nmae)\n    wanted.each_with_index(&:id)\n  end\n\n  def picks(ids)\n    wanted = Box.new.pick(ids)\n    wanted.each_with_index(&:id)\n    wanted.map(&:id)\n    wanted.each_with_index(&:mark)\n    wanted.each_with_index(&:maybe)\n  end\nend\n",
+        "class P\n  def number(size)\n    1 + size\n  end\n\n  def one_pair(text, other)\n    Pair.new.mixed(text, other)\n  end\n\n  def question(text)\n    /a/.match?(text)\n  end\n\n  def calls(ids)\n    wanted = Box.new.find(ids)\n    wanted.map(&42)\n    wanted.map(&:nmae)\n    wanted.each_with_index(&:id)\n  end\n\n  def picks(ids)\n    wanted = Box.new.pick(ids)\n    wanted.each_with_index(&:id)\n    wanted.map(&:id)\n    wanted.each_with_index(&:mark)\n    wanted.each_with_index(&:maybe)\n    rows = Box.new.many(ids)\n    rows.map(&42)\n  end\nend\n",
     );
     let run = |flags: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_scarp"))
@@ -604,8 +604,30 @@ fn a_sure_refusal_stays_when_a_block_or_a_nil_cannot_fit() {
         found.dedup();
         found
     };
-    assert_eq!(lines(&plain), [3, 7, 11, 16, 17, 18, 23, 24, 25, 26], "{plain}");
-    assert_eq!(lines(&weighed), [3, 7, 16, 17, 18, 23], "{weighed}");
+    assert_eq!(
+        lines(&plain),
+        [3, 7, 11, 16, 17, 18, 23, 24, 25, 26, 28],
+        "{plain}"
+    );
+    assert_eq!(lines(&weighed), [3, 7, 16, 17, 18, 23, 28], "{weighed}");
+    // Choosing the array first must reject the block itself, not just
+    // report a missing map on the other receiver.
+    for document in [&plain, &weighed] {
+        for (line, code) in [
+            (3, "Ruby::UnresolvedOverloading"),
+            (7, "Ruby::UnresolvedOverloading"),
+            (28, "Ruby::BlockTypeMismatch"),
+        ] {
+            let start = format!("\"start\":{{\"line\":{line},");
+            let kind = format!("\"code\":\"{code}\"");
+            assert!(
+                document
+                    .lines()
+                    .any(|row| row.contains(&start) && row.contains(&kind)),
+                "{document}"
+            );
+        }
+    }
 }
 
 /// An unconditional break leaves no elements from the original array.
