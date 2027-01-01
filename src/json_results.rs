@@ -127,7 +127,7 @@ fn chosen_locals<'n>(c: &TypeConstruction, node: &'n Node) -> HashSet<&'n str> {
         .into_iter()
         .map(|part| {
             let mut names = HashSet::default();
-            changed_locals(part, &mut names);
+            changed_locals(part, &mut names, crate::exact_joins::enabled());
             (part, names)
         })
         .filter(|(_, names)| !names.is_empty())
@@ -157,7 +157,7 @@ fn statements<'n>(node: &'n Node, found: &mut Vec<&'n Node>) {
     }
 }
 
-fn changed_locals<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
+fn changed_locals<'n>(node: &'n Node, names: &mut HashSet<&'n str>, first: bool) {
     let changed = match node.ty {
         "lvasgn" => Some(node),
         "send" | "csend" if node.children.len() > 2 => {
@@ -166,10 +166,26 @@ fn changed_locals<'n>(node: &'n Node, names: &mut HashSet<&'n str>) {
         _ => None,
     };
     names.extend(changed.and_then(|n| n.children.first().and_then(Value::sym)));
-    node.children
-        .iter()
-        .filter_map(Value::node)
-        .for_each(|n| changed_locals(n, names));
+    // In Array(x[:key]), the lookup has already run when the argument
+    // selects an overload of Array. Its literal key cannot carry that
+    // choice back into x. Only follow the first expression evaluated:
+    // inside a block or after another argument a choice may precede it.
+    for (i, child) in node.children.iter().enumerate() {
+        let Some(n) = child.node() else { continue };
+        if first && node.ty == "send" && node.child_node(0).is_none() && i == 2 && symbol_index(n) {
+            continue;
+        }
+        let first_child = first && i == 0 && matches!(node.ty, "send" | "begin");
+        changed_locals(n, names, first_child);
+    }
+}
+
+fn symbol_index(node: &Node) -> bool {
+    node.ty == "send"
+        && node.children.len() == 3
+        && node.children[1].sym() == Some("[]")
+        && node.child_node(0).is_some_and(|r| r.ty == "lvar")
+        && node.child_node(2).is_some_and(|k| k.ty == "sym")
 }
 
 fn reads(node: &Node, names: &HashSet<&str>) -> bool {

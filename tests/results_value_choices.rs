@@ -5,7 +5,14 @@
 use std::process::Command;
 
 /// Each method's body, and whether its result is marked.
-const CASES: [(&str, &str, bool); 22] = [
+const CASES: [(&str, &str, bool); 29] = [
+    ("index", "if (Array(x[:a]) - %w[k]).any?; raise; else; x[:b]; end", false),
+    ("saved_index", "v = Array(x[:a]); v", true),
+    ("index_arg", "Array(x[Array(x)]); x", true),
+    ("index_write", "x[:a] = Array(x); x", true),
+    ("index_block", "Array(x).each { x[:a] }; x", true),
+    ("index_after", "x = Array(x); Array(x[:a]); x", true),
+    ("index_end", "Array(x[:a])", true),
     ("last", "Array(x)", true),
     ("dropped", "Array(x); 1", false),
     ("asked", "Array(x).any? ? 1 : 2", false),
