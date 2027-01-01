@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.14] - 2027-01-01
+
+### Added
+
+- `scarp check --pattern-writes` gives a local that a rightward assignment of a literal writes the type of that literal at the call right after it, as in `1 => v; v.upcase` at the end of a method. Only a direct call without arguments qualifies. Without the flag nothing changes
 
 ### Changed
 
